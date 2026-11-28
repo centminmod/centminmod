@@ -1,3 +1,6 @@
+source "${BASH_SOURCE[0]%/*}/php_pgo_trainer.inc"
+source "${BASH_SOURCE[0]%/*}/php_pgo_install_guard.inc"
+
 #############################################################
 # Function: check_openssl_shared_libraries
 # Purpose: Auto-rebuild OpenSSL with shared libraries when
@@ -717,6 +720,8 @@ oniguruma_check() {
 }
 
 function funct_phpconfigure {
+CMM_PHP_OPT_PAIR_READY=n
+CMM_PHP_BOLT_FLAGS=n
 # set locale temporarily to english
 # for php compile due to some non-english
 # locale compilation issues i.e. Turkish 
@@ -2259,6 +2264,13 @@ if [[ "$CENTOS_SEVEN" = '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9'
     done
   fi  
 
+fi
+
+# Preserve the existing one-CPU policy and report an unfulfilled explicit replay.
+if [[ "$PHP_PGO" = [yY] && "${PHP_PGO_TRAINER:-legacy}" != legacy && "$PHP_PGO_ALWAYS" != [yY] ]] &&
+   [[ "$(grep -c processor /proc/cpuinfo)" -lt 2 ]]; then
+  php_trainer_error 'FPM replay requires two CPUs or the existing PHP_PGO_ALWAYS override'
+  return 1
 fi
 
 # set_intelflags
@@ -4898,13 +4910,18 @@ if [[ "$PHPCONFIGURE_ERR" -ne 0 ]]; then
 fi
 sar_call
 
-if [[ "$PHP_PGO" = [yY] ]]; then
+if [[ "$PHP_PGO" = [yY] && "${PHP_PGO_TRAINER:-legacy}" != legacy ]]; then
+  php_trainer_check_build || return 1
+elif [[ "$PHP_PGO" = [yY] ]]; then
   if [ -d /opt/php-pgo-data ]; then
     # clear old PGO profiling data first
     rm -rf /opt/php-pgo-data
   fi
   sed -i 's|PROF_FLAGS=-fprofile-generate|PROF_FLAGS="-fprofile-generate=/opt/php-pgo-data -fprofile-dir=/opt/php-pgo-data"|' Makefile
   sed -i 's|PROF_FLAGS=-fprofile-use|PROF_FLAGS="-fprofile-use=/opt/php-pgo-data -fprofile-dir=/opt/php-pgo-data -fprofile-correction"|' Makefile
+fi
+if [[ "${PHP_BOLT:-n}" = [yY] ]]; then
+  php_trainer_bolt_flags || return 1
 fi
 if [[ "$IMAGEMAGICK_SEVEN" = [yY] ]]; then
   # rogue buggy rpath is set when PHP 8.3+ used with ImageMagick7 builds
@@ -4948,7 +4965,10 @@ fi
     echo
     echo "php_configure.inc make${MAKETHREADS_PHP}"
     echo "PHP_PGO = $PHP_PGO"
-    if [[ "$PHP_PGO" = [yY] ]] && [[ "$PHPMVER" = '7.0' || "$PHPMVER" = '7.1' || "$PHPMVER" = '7.2' || "$PHPMVER" = '7.3' || "$PHPMVER" = '7.4' || "$PHPMVER" = '8.0' || "$PHPMUVER" = '8.0' || "$PHPMVER" = '8.1' || "$PHPMUVER" = '8.1' || "$PHPMVER" = '8.2' || "$PHPMUVER" = '8.2' || "$PHPMVER" = '8.3' || "$PHPMUVER" = '8.3' || "$PHPMVER" = '8.4' || "$PHPMUVER" = '8.4' || "$PHPMVER" = '8.5' || "$PHPMUVER" = '8.5' || "$PHPVER_ID" -ge '80000' ]]; then
+    if [[ "$PHP_PGO" = [yY] && "${PHP_PGO_TRAINER:-legacy}" != legacy ]]; then
+        php_trainer_build initial || return 1
+        CMM_PHP_OPT_PAIR_READY=y
+    elif [[ "$PHP_PGO" = [yY] ]] && [[ "$PHPMVER" = '7.0' || "$PHPMVER" = '7.1' || "$PHPMVER" = '7.2' || "$PHPMVER" = '7.3' || "$PHPMVER" = '7.4' || "$PHPMVER" = '8.0' || "$PHPMUVER" = '8.0' || "$PHPMVER" = '8.1' || "$PHPMUVER" = '8.1' || "$PHPMVER" = '8.2' || "$PHPMUVER" = '8.2' || "$PHPMVER" = '8.3' || "$PHPMUVER" = '8.3' || "$PHPMVER" = '8.4' || "$PHPMUVER" = '8.4' || "$PHPMVER" = '8.5' || "$PHPMUVER" = '8.5' || "$PHPVER_ID" -ge '80000' ]]; then
         # get cpu core to fix for PGO training for optimal cpu cache access
         pgo_cpurange=$(echo $(($(nproc)-1)))
         pgo_cpulist=$(seq 1 $pgo_cpurange)
@@ -5108,6 +5128,9 @@ fi
       sar_call
     fi
     
+    if [[ "$CMM_PHP_BOLT_FLAGS" = y ]]; then
+      php_trainer_bolt || return $?
+    fi
     echo "php_configure.inc make install"
     if [[ "$FPM_PHPFPM_INSTALLDIR_ENABLE" = [yY] ]]; then
       [[ "$FPM_PHPFPM_INSTALLDIR" = /* && ! "$FPM_PHPFPM_INSTALLDIR" =~ ^/+$ && "$FPM_PHPFPM_INSTALLDIR" != *$'\n'* ]] || return 1
@@ -5136,10 +5159,14 @@ fi
           echo
       fi
     fi
-    time make install || return 1
+    if [[ "${CMM_PHP_OPT_PAIR_READY:-n}" = y ]]; then
+        time cmm_php_optimized_install || return $?
+    else
+        time make install || return 1
+    fi
     sar_call
    
-    if [[ "$STRIPPHP" = [yY] && "$PHPDEBUGMODE" != [yY] ]]; then
+    if [[ "${CMM_PHP_OPT_PAIR_READY:-n}" != y && "$STRIPPHP" = [yY] && "$PHPDEBUGMODE" != [yY] ]]; then
         echo
         echo "strip PHP binary..."
         ls -lah /usr/local/bin/php

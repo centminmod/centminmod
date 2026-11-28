@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='508'
+SCRIPT_INCREMENTVER='509'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -583,6 +583,11 @@ CLANG_APC='n'                 # APC Cache
 CLANG_MEMCACHED='n'           # Memcached menu option 10 routine
 GCCINTEL_PHP='y'              # enable PHP-FPM GCC compiler with Intel cpu optimizations
 PHP_PGO='n'                   # Profile Guided Optimization https://software.intel.com/en-us/blogs/2015/10/
+PHP_PGO_TRAINER='legacy'      # legacy CGI or replay using a local staging manifest
+PHP_PGO_REPLAY_MANIFEST=''    # absolute path to an operator-owned staging replay manifest
+PHP_PGO_TRAINER_ARCHIVE=''    # optional local copy of the pinned trainer release
+PHP_BOLT='n'                  # experimental post-link PHP-FPM optimization, independent of PHP_PGO
+PHP_BOLT_REPLAY_MANIFEST=''   # required for BOLT alone, otherwise inherits the selected FPM workload
 PHP_PGO_FALLBACK_GCC='y'      # GCC 13+ to GCC 12 fallback if PHP_PGO='y' set to workaround GCC 13+ bug09/pgo-let-it-go-php
 PHP_PGO_FALLBACK_GCC11='n'    # Ultra-conservative GCC 11 fallback for PHP <=8.1 (overrides PHP_PGO_FALLBACK_GCC)
 PHP_PATCH_OPENSSL_THREE='y'   # workaround compatibility patches for PHP 7.4 & 8.0 for EL9 system's OpenSSL 3.0 system library
@@ -4026,6 +4031,7 @@ if [[ "$1" = 'install' ]]; then
     fi
     
     cmm_php_fatal_clear
+    if [[ "$PHP_INSTALL" = [yY] ]]; then php_trainer_lock_build install || exit $?; fi
     dlstarttime=$(TZ=UTC date +%s.%N)
     {    
     alldownloads || exit $?
@@ -4059,6 +4065,7 @@ if [[ "$1" = 'install' ]]; then
     ls -lah "${CENTMINLOGDIR}/centminmod_downloadtimes_${DT}.log"
 
     funct_centmininstall || exit $?
+    php_trainer_unlock_build
 
     # setup command shortcut aliases 
     # given the known download location
@@ -4210,6 +4217,7 @@ else
             fi
             
             cmm_php_fatal_clear
+            if [[ "$PHP_INSTALL" = [yY] ]]; then php_trainer_lock_build install || exit $?; fi
             alldownloads || exit $?
             if cmm_php_fatal_pending; then
               echo
@@ -4229,6 +4237,7 @@ else
               exit 1
             fi
             funct_centmininstall || exit $?
+            php_trainer_unlock_build
 
     # setup command shortcut aliases 
     # given the known download location
@@ -4786,6 +4795,7 @@ fi
         # setramdisk
         diskalert
         cmm_php_fatal_clear
+        if [[ "$PHP_INSTALL" = [yY] ]]; then php_trainer_lock_build install || exit $?; fi
         alldownloads || exit $?
         if cmm_php_fatal_pending; then
           echo
@@ -4804,6 +4814,7 @@ fi
           exit 1
         fi
         funct_centmininstall || exit $?
+        php_trainer_unlock_build
         unsetramdisk
         echo "$SCRIPT_VERSION" > /etc/centminmod-release
         echo "$SCRIPT_VERSION #`date`" >> /etc/centminmod-versionlog

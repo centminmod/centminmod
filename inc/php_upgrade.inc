@@ -511,17 +511,19 @@ php_upgrade_failed() {
 
 funct_phpupgrade() {
   local status previous_trap
+  php_trainer_lock_build || return 1
   php_upgrade_stage=prepare php_upgrade_reported=n php_maintenance_active=n php_libs_updated=n
   export CMM_PHPFPM_RESTART_DEFERRED=y
   # helpers that abort with exit still get the report
   previous_trap=$(trap -p EXIT)
-  trap 'php_upgrade_failed $?' EXIT
+  trap 'status=$?; php_trainer_unlock_build; php_upgrade_failed "$status"' EXIT
   # PHP builds never install from the MariaDB repo, so a broken or blocked
   # MariaDB mirror must not fail PHP dependency installs
   yum() { command yum --disablerepo=mariadb "$@"; }
   dnf() { command dnf --disablerepo=mariadb "$@"; }
   php_upgrade_main "$@"
   status=$?
+  php_trainer_unlock_build
   unset -f yum dnf
   unset CMM_PHPFPM_RESTART_DEFERRED
   eval "${previous_trap:-trap - EXIT}"
@@ -1027,7 +1029,10 @@ fi
     echo "PHPMUVER = $PHPMUVER"
     echo "PHP_PGO = $PHP_PGO"
     # Issue #2 Fix: Add explicit PHP 8.2, 8.3, 8.4 checks
-    if [[ "$PHP_PGO" = [yY] ]] && [[ "$PHPMUVER" = '7.0' || "$PHPMUVER" = '7.1' || "$PHPMUVER" = '7.2' || "$PHPMUVER" = '7.3' || "$PHPMUVER" = '7.4' || "$PHPMUVER" = '8.0' || "$PHPMUVER" = '8.1' || "$PHPMUVER" = '8.2' || "$PHPMUVER" = '8.3' || "$PHPMUVER" = '8.4' || "$PHPVER_ID" -ge '80000' ]]; then
+    if [[ "$PHP_PGO" = [yY] && "${PHP_PGO_TRAINER:-legacy}" != legacy ]]; then
+        php_trainer_build upgrade || return 1
+        CMM_PHP_OPT_PAIR_READY=y
+    elif [[ "$PHP_PGO" = [yY] ]] && [[ "$PHPMUVER" = '7.0' || "$PHPMUVER" = '7.1' || "$PHPMUVER" = '7.2' || "$PHPMUVER" = '7.3' || "$PHPMUVER" = '7.4' || "$PHPMUVER" = '8.0' || "$PHPMUVER" = '8.1' || "$PHPMUVER" = '8.2' || "$PHPMUVER" = '8.3' || "$PHPMUVER" = '8.4' || "$PHPVER_ID" -ge '80000' ]]; then
         # Issue #5 Fix: Display PGO risk assessment before compilation
         if type -t check_pgo_risks >/dev/null 2>&1; then
             check_pgo_risks
@@ -1193,6 +1198,9 @@ fi
         figlet -ckf standard "PHP: Make Install"
     fi
 
+    if [[ "$CMM_PHP_BOLT_FLAGS" = y ]]; then
+      php_trainer_bolt || return $?
+    fi
     echo "make install"
     if [[ "$FPM_PHPFPM_INSTALLDIR_ENABLE" = [yY] ]]; then
       [[ "$FPM_PHPFPM_INSTALLDIR" = /* && ! "$FPM_PHPFPM_INSTALLDIR" =~ ^/+$ && "$FPM_PHPFPM_INSTALLDIR" != *$'\n'* ]] || return 1
@@ -1234,10 +1242,14 @@ fi
     fi
 
     php_upgrade_stage=install
-    time make install
+    if [[ "${CMM_PHP_OPT_PAIR_READY:-n}" = y ]]; then
+        time cmm_php_optimized_install
+    else
+        time make install
+    fi
     ERR=$?
 
-if [[ "$ERR" -eq 0 && "$STRIPPHP" = [yY] && "$PHPDEBUGMODE" != [yY] ]]; then
+if [[ "$ERR" -eq 0 && "${CMM_PHP_OPT_PAIR_READY:-n}" != y && "$STRIPPHP" = [yY] && "$PHPDEBUGMODE" != [yY] ]]; then
     echo
     echo "strip PHP binary..."
     ls -lah /usr/local/bin/php

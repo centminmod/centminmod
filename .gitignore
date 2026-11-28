@@ -30,3 +30,6 @@ exports/
 .env.local
 .env.*.local
 .env
+
+# Local trainer experiments and server orchestration. The released trainer lives separately.
+/tools/php-pgo-trainer/
