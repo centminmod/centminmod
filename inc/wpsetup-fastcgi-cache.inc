@@ -3874,8 +3874,24 @@ if [ -f "${SCRIPT_DIR}/tools/autoprotect.sh" ]; then
   "${SCRIPT_DIR}/tools/autoprotect.sh"
 fi
 
-# a site on a PHP slot: point its vhost files at the slot once autoprotect has written its include
-[[ -z "${WP_PHPSLOT_ID:-}" ]] || php_slot_vhost_switch "$vhostname" "$WP_PHPSLOT_ID" --no-reload || return 1
+# a site on a PHP slot: point its vhost files at the slot once autoprotect has written its include.
+# WordPress is installed by now, so a failed switch leaves the site on the primary PHP
+wp_fpm_unit=php-fpm
+if [[ -n "${WP_PHPSLOT_ID:-}" ]]; then
+  # under the phpslot lock (waiting up to 2 minutes for another phpslot command), so a
+  # phpslot remove of this slot cannot run meanwhile; the switch reloads nginx and checks it
+  if php_slot_lock 120 && php_slot_vhost_switch "$vhostname" "$WP_PHPSLOT_ID"; then
+    wp_fpm_unit="php${WP_PHPSLOT_ID}-fpm"
+  else
+    cecho "WARNING: $vhostname stays on the primary PHP; to move it later: centmin-cli.sh phpslot switch $vhostname $WP_PHPSLOT_ID" $boldyellow
+    # the PHP check before the install covered the slot, not the primary PHP
+    wp_primary_phpid=$(/usr/local/bin/php -n -r 'echo PHP_VERSION_ID;' 2>/dev/null)
+    if [[ ! "$wp_primary_phpid" =~ ^[0-9]+$ ]] || (( wp_primary_phpid < 70400 )); then
+      cecho "WARNING: the primary PHP is not PHP 7.4 or newer, which WordPress 7 needs: move $vhostname to the slot before using it" $boldyellow
+    fi
+  fi
+  php_slot_unlock
+fi
 
 cmservice nginx reload
 echo
@@ -3891,7 +3907,7 @@ if systemctl is-active fail2ban >/dev/null 2>&1; then
   fi
 fi
 
-cmservice php-fpm restart
+cmservice "$wp_fpm_unit" restart
 if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
   cmservice pure-ftpd restart
 fi

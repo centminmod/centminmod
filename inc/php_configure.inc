@@ -78,6 +78,13 @@ php_customssl_openssl_ensure() {
     [[ "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]] || return 0
     [[ "$PHPVER_ID" -ge '70400' && "$PHPVER_ID" -lt '80100' ]] || return 0
     [[ "$OPENSSL_VERSION" = 1.1.1* && "$LIBRESSL_SWITCH" = [nN] && "$BORINGSSL_SWITCH" = [nN] ]] || return 0
+    php_customssl_openssl_prev_ours=n php_customssl_openssl_building=n
+    # a build killed during an earlier rebuild left a partial OpenSSL in place and the previous
+    # one in .prev: put that back first
+    if [[ ! -e "${OPENSSL_CUSTOMPATH}/lib/libssl.so.1.1" && -e "${OPENSSL_CUSTOMPATH}.prev/lib/libssl.so.1.1" ]]; then
+        echo "restoring ${OPENSSL_CUSTOMPATH} from ${OPENSSL_CUSTOMPATH}.prev, left by an interrupted OpenSSL rebuild"
+        rm -rf "$OPENSSL_CUSTOMPATH" && mv -f "${OPENSSL_CUSTOMPATH}.prev" "$OPENSSL_CUSTOMPATH" || return 1
+    fi
     # a static-only build is rebuilt too: linked into php-fpm, its exported symbols would also
     # serve the system OpenSSL 3 libraries PHP loads
     if [[ -x "${OPENSSL_CUSTOMPATH}/bin/openssl" && -e "${OPENSSL_CUSTOMPATH}/lib/libssl.so.1.1" ]] && ! openssl_alma_patches_pending; then
@@ -88,6 +95,8 @@ php_customssl_openssl_ensure() {
     # keep a copy, so a rebuild that fails, or exits part way, can be put back
     if [[ -e "${OPENSSL_CUSTOMPATH}/lib/libssl.so.1.1" ]]; then
         rm -rf "${OPENSSL_CUSTOMPATH}.prev" && cp -a "$OPENSSL_CUSTOMPATH" "${OPENSSL_CUSTOMPATH}.prev" || return 1
+        # recovery only ever restores or drops a snapshot this build took
+        php_customssl_openssl_prev_ours=y
     fi
     saved_pwd="$(pwd)"
     if [[ ! -f "${DIR_TMP}/${OPENSSL_LINKFILE}" ]]; then
@@ -96,28 +105,43 @@ php_customssl_openssl_ensure() {
     # installopenssl builds OPENSSL_CUSTOMPATH only on its default branch, not the ones for Nginx
     # with system OpenSSL, quicTLS (/opt/openssl-quic) or AWS-LC (/opt/aws-lc-install), and skips
     # an installed version unless forced
+    # installopenssl's status is its last command's, so only an unfinished rebuild is known bad
+    php_customssl_openssl_building=y
     OPENSSL_SYSTEM_USE='n' NGINX_QUIC_SUPPORT='n' AWS_LC_SWITCH='n' ngver='' OPENSSL_FORCECOMPILE='y' installopenssl
+    php_customssl_openssl_building=n
     cd "$saved_pwd" || return 1
     php_customssl_openssl_recover || return 1
     [[ -x "${OPENSSL_CUSTOMPATH}/bin/openssl" ]]
 }
 
-# Restore the OpenSSL snapshot php_customssl_openssl_ensure took when the rebuilt
-# OpenSSL lacks libssl.so.1.1, else drop the snapshot. Returns 1 after a restore.
+# Restore the OpenSSL snapshot php_customssl_openssl_ensure took when the rebuild did not
+# finish or lacks libssl.so.1.1, else drop the snapshot. Returns 1 after a restore.
 php_customssl_openssl_recover() {
-    local prev="${OPENSSL_CUSTOMPATH:-/opt/openssl}.prev" php
-    [[ -d "$prev" ]] || return 0
-    if [[ -x "${OPENSSL_CUSTOMPATH}/bin/openssl" && -e "${OPENSSL_CUSTOMPATH}/lib/libssl.so.1.1" ]]; then
-        rm -rf "$prev"
-        # PHP 7.4/8.0 installs that run on this OpenSSL must still start
+    local prev="${OPENSSL_CUSTOMPATH:-/opt/openssl}.prev" php bad=''
+    [[ "${php_customssl_openssl_prev_ours:-n}" = y && -d "$prev" ]] || return 0
+    # a rebuild that has not finished (the build was interrupted) is never trusted over the snapshot
+    if [[ "${php_customssl_openssl_building:-n}" != y && -x "${OPENSSL_CUSTOMPATH}/bin/openssl" && -e "${OPENSSL_CUSTOMPATH}/lib/libssl.so.1.1" ]]; then
+        php_customssl_openssl_prev_ours=n
+        # PHP 7.4/8.0 installs that run on this OpenSSL must still start: keep the snapshot if not
         for php in /usr/local/bin/php /usr/local/php[0-9][0-9]/bin/php; do
             [[ -x "$php" ]] && ldd "$php" 2>/dev/null | grep -qF "${OPENSSL_CUSTOMPATH}/lib/" || continue
-            "$php" -n -v >/dev/null 2>&1 || echo "WARNING: $php no longer starts after the OpenSSL rebuild in ${OPENSSL_CUSTOMPATH}"
+            "$php" -n -v >/dev/null 2>&1 || bad+=" $php"
         done
+        if [[ -n "$bad" ]]; then
+            echo "WARNING:$bad no longer start after the OpenSSL rebuild in ${OPENSSL_CUSTOMPATH}; the previous build is kept in $prev"
+            echo "WARNING: to go back to it: rm -rf ${OPENSSL_CUSTOMPATH} && mv $prev ${OPENSSL_CUSTOMPATH}"
+        else
+            rm -rf "$prev"
+        fi
         return 0
     fi
-    echo "OpenSSL rebuild in ${OPENSSL_CUSTOMPATH} failed: restoring the previous build"
-    rm -rf "$OPENSSL_CUSTOMPATH" && mv -f "$prev" "$OPENSSL_CUSTOMPATH"
+    # restore first: the message may go to a log pipe that is already gone
+    if rm -rf "$OPENSSL_CUSTOMPATH" && mv -f "$prev" "$OPENSSL_CUSTOMPATH"; then
+        php_customssl_openssl_prev_ours=n
+        echo "OpenSSL rebuild in ${OPENSSL_CUSTOMPATH} failed: restored the previous build"
+    else
+        echo "OpenSSL rebuild in ${OPENSSL_CUSTOMPATH} failed, and the previous build could not be restored from $prev"
+    fi
     return 1
 }
 
@@ -482,17 +506,18 @@ php_imagemagick_seven_detected_libzip() {
     LIBZIP_RPATH=' -Wl,-rpath,/opt/remi/libzip/lib64'
     LIBZIP_PKG_CONFIG_PATH="/opt/remi/libzip/lib64/pkgconfig:"
     libzip_remove
-    if [ -f /etc/ld.so.conf.d/libzip.conf ]; then
+    if [[ -z "${CMM_PHP_SLOT:-}" && -f /etc/ld.so.conf.d/libzip.conf ]]; then
       rm -f /etc/ld.so.conf.d/libzip.conf
       ldconfig
     fi
   else
     # remove both system libzip and remi libzip for source compiled version
-    if rpm libzip-devel -qa | grep -qw libzip-devel; then
+    # a PHP slot build never erases libzip packages the primary PHP may link
+    if [[ -z "${CMM_PHP_SLOT:-}" ]] && rpm libzip-devel -qa | grep -qw libzip-devel; then
       rpm -e libzip libzip-devel
       ldconfig
     fi
-    if rpm -qa | grep -qw remi-libzip-devel; then
+    if [[ -z "${CMM_PHP_SLOT:-}" ]] && rpm -qa | grep -qw remi-libzip-devel; then
       $YUMDNFBIN -y remove remi-libzip remi-libzip-devel --enablerepo=remi
       ldconfig
     fi
@@ -2003,7 +2028,8 @@ if [[ "$PHPMVER" = '7.0' || "$PHPMUVER" = '7.0' || "$PHPMVER" = '7.1' || "$PHPMU
       sar_call
   elif [[ "$CENTOS_EIGHT" = '8' && -f /etc/yum.repos.d/remi.repo && ! -f /etc/yum.repos.d/rpmforge.repo ]] &&
        { [[ -z "${CMM_PHP_SLOT:-}" ]] || ! rpm -q libicu-devel >/dev/null 2>&1; }; then
-      # a PHP slot build keeps the installed ICU that the primary PHP links
+      # a PHP slot build reuses an installed libicu-devel; when this install replaces the
+      # primary PHP's ICU headers package, phpslot reinstalls it after the slot build
       echo "yum -y install libicu libicu-devel --allowerasing --enablerepo=remi --disablerepo=epel"
       yum -y install libicu libicu-devel --allowerasing --enablerepo=remi --disablerepo=epel
       if [[ ! -f /usr/bin/icu-config ]]; then
@@ -4311,7 +4337,7 @@ if [[ "$PHPMVER" = '7.3' || "$PHPMUVER" = '7.3' || "$PHPMVER" = '7.4' || "$PHPMU
     LIBZIP_LD_PATH="/opt/remi/libzip/lib64:"
     LIBZIP_RPATH=' -Wl,-rpath,/opt/remi/libzip/lib64'
     LIBZIP_PKG_CONFIG_PATH="/opt/remi/libzip/lib64/pkgconfig:"
-    if [ -f /etc/ld.so.conf.d/libzip.conf ]; then
+    if [[ -z "${CMM_PHP_SLOT:-}" && -f /etc/ld.so.conf.d/libzip.conf ]]; then
       rm -f /etc/ld.so.conf.d/libzip.conf
       ldconfig
     fi
@@ -4500,7 +4526,7 @@ if [[ "$PHP_LIBZIP" = [yY] || "$PHP_ARGON" = [yY] ]] && [[ "$PHPMVER" = '7.2' ||
       LIBZIP_LD_PATH="/opt/remi/libzip/lib64:"
       LIBZIP_RPATH=' -Wl,-rpath,/opt/remi/libzip/lib64'
       LIBZIP_PKG_CONFIG_PATH="/opt/remi/libzip/lib64/pkgconfig:"
-      if [ -f /etc/ld.so.conf.d/libzip.conf ]; then
+      if [[ -z "${CMM_PHP_SLOT:-}" && -f /etc/ld.so.conf.d/libzip.conf ]]; then
         rm -f /etc/ld.so.conf.d/libzip.conf
         ldconfig
       fi
@@ -4525,7 +4551,7 @@ if [[ "$PHP_LIBZIP" = [yY] || "$PHP_ARGON" = [yY] ]] && [[ "$PHPMVER" = '7.2' ||
       LIBZIP_LD_PATH="/opt/remi/libzip/lib64:"
       LIBZIP_RPATH=' -Wl,-rpath,/opt/remi/libzip/lib64'
       LIBZIP_PKG_CONFIG_PATH="/opt/remi/libzip/lib64/pkgconfig:"
-      if [ -f /etc/ld.so.conf.d/libzip.conf ]; then
+      if [[ -z "${CMM_PHP_SLOT:-}" && -f /etc/ld.so.conf.d/libzip.conf ]]; then
         rm -f /etc/ld.so.conf.d/libzip.conf
         ldconfig
       fi
@@ -4549,7 +4575,7 @@ if [[ "$PHP_LIBZIP" = [yY] || "$PHP_ARGON" = [yY] ]] && [[ "$PHPMVER" = '7.2' ||
       LIBZIP_LD_PATH="/opt/remi/libzip/lib64:"
       LIBZIP_RPATH=' -Wl,-rpath,/opt/remi/libzip/lib64'
       LIBZIP_PKG_CONFIG_PATH="/opt/remi/libzip/lib64/pkgconfig:"
-      if [ -f /etc/ld.so.conf.d/libzip.conf ]; then
+      if [[ -z "${CMM_PHP_SLOT:-}" && -f /etc/ld.so.conf.d/libzip.conf ]]; then
         rm -f /etc/ld.so.conf.d/libzip.conf
         ldconfig
       fi
@@ -4664,8 +4690,8 @@ if [[ "$PHP_LIBZIP" = [yY] || "$PHP_ARGON" = [yY] ]] && [[ "$PHPMVER" = '7.2' ||
       export LIBSODIUM_CFLAGS='-I/usr/local/include'
       export LIBSODIUM_LIBS="-L/usr/local/${LIBDIR_ARGONSODIUM} -lsodium"
     fi
-    # clean up older libsodium versions if they are detected
-    if [[ "$(uname -m)" = 'x86_64' ]] && [[ -f /usr/local/lib/libsodium.so || -f /usr/local/lib/libsodium.so.23 || -f /usr/local/lib/libsodium.so.23.0.0 ]]; then
+    # clean up older libsodium versions if they are detected (primary builds only)
+    if [[ -z "${CMM_PHP_SLOT:-}" && "$(uname -m)" = 'x86_64' ]] && [[ -f /usr/local/lib/libsodium.so || -f /usr/local/lib/libsodium.so.23 || -f /usr/local/lib/libsodium.so.23.0.0 ]]; then
       rm -f /usr/local/lib/libsodium.so.23
       rm -f /usr/local/lib/libsodium.so
       rm -f /usr/local/lib/libsodium.so.23.0.0
@@ -4734,13 +4760,13 @@ if [[ "$PHP_LIBZIP" = [yY] || "$PHP_ARGON" = [yY] ]] && [[ "$PHPMVER" = '7.2' ||
       export ARGON2_CFLAGS='-I/usr/local/include'
       export ARGON2_LIBS="-L/usr/local/${LIBDIR_ARGONSODIUM} -largon2"
     fi
-    # clean up older libargon2 versions if they are detected
-    if [[ "$(uname -m)" = 'x86_64' ]] && [[ -f /usr/local/lib/libargon2.so.0 || -f /usr/local/lib/libargon2.so || -f /usr/local/lib/libargon2.a ]]; then
+    # clean up older libargon2 versions if they are detected (primary builds only)
+    if [[ -z "${CMM_PHP_SLOT:-}" && "$(uname -m)" = 'x86_64' ]] && [[ -f /usr/local/lib/libargon2.so.0 || -f /usr/local/lib/libargon2.so || -f /usr/local/lib/libargon2.a ]]; then
       rm -f /usr/local/lib/libargon2.so
       rm -f /usr/local/lib/libargon2.so.0
       rm -f /usr/local/lib/libargon2.a
     fi
-    if [[ "$(uname -m)" = 'x86_64' ]] && [[ -f /usr/lib/libargon2.so || -f /usr/lib/libargon2.so.0 ]]; then
+    if [[ -z "${CMM_PHP_SLOT:-}" && "$(uname -m)" = 'x86_64' ]] && [[ -f /usr/lib/libargon2.so || -f /usr/lib/libargon2.so.0 ]]; then
       rm -f /usr/lib/libargon2.so.0
       rm -f /usr/lib/libargon2.so
     fi

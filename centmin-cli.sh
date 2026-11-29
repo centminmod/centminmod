@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='519'
+SCRIPT_INCREMENTVER='520'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -49,7 +49,11 @@ DISCLAIMER='This software is provided "as is" in the hope that it will be useful
 #####################################################
 SCRIPT_DIR=$(readlink -f $(dirname ${BASH_SOURCE[0]}))
 # CMM_PHP_SLOT is set only by "phpslot" for its child phpupgrade build (inc/php_slot.inc)
-[[ "${1:-}" = phpupgrade ]] || unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED
+[[ "${1:-}" = phpupgrade ]] || unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED CMM_PHP_SLOT_LOCK_FD
+# a lock descriptor is this shell's own only once php_slot_lock opens it
+unset PHP_SLOT_LOCK_FD
+# a slot build derives these itself; inherited values must never steer a primary build
+unset CMM_PHP_PREFIX CMM_PHP_CONFIG CMM_PHP_INI CMM_PHPFPM_CONF CMM_PHPFPM_UNIT CMM_PHP_SLOT_STRIP
 
 if [ "$(id -u)" != 0 ]; then
   echo "script needs to be run as root user" >&2
@@ -5170,7 +5174,12 @@ fi
         echo "$0 php-update 7.4.15"
         echo "$0 php-update-all 7.4.15"
         echo "$0 phpslot add 7.4.33"
+        echo "$0 phpslot upgrade 7.4.33"
         echo "$0 phpslot list"
+        echo "$0 phpslot switch example.com 74"
+        echo "$0 phpslot switch example.com primary"
+        echo "$0 phpslot remove 74"
+        echo "$0 phpslot sync"
         echo "$0 compress-update"
         
         ;;

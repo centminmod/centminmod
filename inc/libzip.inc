@@ -59,6 +59,12 @@ libzip_remove() {
 }
 
 libzip_install() {
+  # a PHP slot build uses the libzip an earlier primary build installed, so the host's
+  # libzip changes only with a primary menu 5 run
+  if [[ -n "${CMM_PHP_SLOT:-}" && -f /etc/ld.so.conf.d/libzip.conf && -f /usr/local/include/zip.h ]]; then
+    echo "PHP slot build: using the installed libzip"
+    return 0
+  fi
   check_pythonthree_six
   if [ ! -f /usr/bin/cmake3 ]; then
       echo
@@ -66,7 +72,8 @@ libzip_install() {
       yum -y install cmake3
       echo
   fi
-  if [[ "$(rpm -ql libzip5-devel | grep -o 'libzip.so' )" = 'libzip.so' ]]; then
+  # a PHP slot build never removes packages the primary PHP may link
+  if [[ -z "${CMM_PHP_SLOT:-}" && "$(rpm -ql libzip5-devel | grep -o 'libzip.so' )" = 'libzip.so' ]]; then
       yum -y remove libzip5 libzip5-devel --enablerepo=remi
   fi
   pushd "$DIR_TMP"

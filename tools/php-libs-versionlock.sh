@@ -82,7 +82,11 @@ php_targets() {
     for f in "/usr/local/php$xy/sbin/php-fpm" "/usr/local/php$xy/bin/php"; do
       [[ -x "$f" ]] && echo "$f"
     done
-    extdir=$("/usr/local/php$xy/bin/php-config" --extension-dir 2>/dev/null) || continue
+    # as for the primary: a lock set without this slot's extensions would be incomplete
+    extdir=$("/usr/local/php$xy/bin/php-config" --extension-dir 2>/dev/null) || {
+      echo "error: PHP slot $xy has no working php-config; cannot discover its extensions" >&2
+      return 127
+    }
     for f in "$extdir"/*.so; do
       [[ -f "$f" ]] || continue
       [[ " $SKIP_EXTENSIONS " = *" ${f##*/} "* ]] && continue

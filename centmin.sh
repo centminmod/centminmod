@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='519'
+SCRIPT_INCREMENTVER='520'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -49,7 +49,9 @@ DISCLAIMER='This software is provided "as is" in the hope that it will be useful
 #####################################################
 SCRIPT_DIR=$(readlink -f $(dirname ${BASH_SOURCE[0]}))
 # PHP slot builds run only through centmin-cli.sh phpslot (inc/php_slot.inc)
-unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED
+unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED CMM_PHP_SLOT_LOCK_FD PHP_SLOT_LOCK_FD
+# a slot build derives these itself; inherited values must never steer a primary build
+unset CMM_PHP_PREFIX CMM_PHP_CONFIG CMM_PHP_INI CMM_PHPFPM_CONF CMM_PHPFPM_UNIT CMM_PHP_SLOT_STRIP
 
 if [ "$(id -u)" != 0 ]; then
   echo "script needs to be run as root user" >&2

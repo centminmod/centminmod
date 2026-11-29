@@ -230,6 +230,9 @@ GSED = shutil.which("gsed")
 if sys.platform == "darwin" and GSED:
     STUBS += f"sed() {{ {GSED} \"$@\"; }}\n"
 GNU_SED = sys.platform != "darwin" or bool(GSED)
+# phpslot remove archives with GNU tar --ignore-failed-read; macOS bsdtar needs gtar
+GTAR = shutil.which("gtar")
+GNU_TAR = sys.platform != "darwin" or bool(GTAR)
 
 
 def slot_shell(code, **env):
@@ -246,7 +249,8 @@ def check_slot_wiring():
         assert "unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED" in src.split("\n", 60)[-1] or \
             "unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED" in "\n".join(src.split("\n")[:60]), rel
     cli = read("centmin-cli.sh")
-    assert '[[ "${1:-}" = phpupgrade ]] || unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED' in cli
+    assert '[[ "${1:-}" = phpupgrade ]] || unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED CMM_PHP_SLOT_LOCK_FD' in cli
+    assert "unset PHP_SLOT_LOCK_FD" in cli and "CMM_PHP_SLOT_LOCK_FD PHP_SLOT_LOCK_FD" in read("centmin.sh")
     assert '        phpslot)\n        php_slot_main "${@:2}"\n        exit $?\n' in cli
     ok("php_slot.inc is sourced by centmin.sh and centmin-cli.sh; only phpupgrade keeps CMM_PHP_SLOT")
 
@@ -287,42 +291,293 @@ def check_render():
 def check_admit():
     tmp = tempfile.mkdtemp()
     try:
-        Path(tmp, "81.conf").write_text("SLOT=81\n")
+        for xy in ("81", "83"):
+            Path(tmp, f"{xy}.conf").write_text(f"SLOT={xy}\n")
+        # a stub primary php-config (PHP 8.3) replaces the host's, so the host's own PHP cannot change a result
+        Path(tmp, "php-config").write_text("#!/bin/sh\necho 8.3.30\n")
+        Path(tmp, "php-config").chmod(0o755)
+        Path(tmp, "php82-fpm.service").write_text("Description=PHP 8.2 FastCGI Process Manager (Centmin Mod PHP slot 82)\n")
+        Path(tmp, "php84-fpm.service").write_text("Description=someone else's PHP 8.4 service\n")
+        Path(tmp, "logrotate-php85").write_text("/var/log/my-php85/*.log {\n}\n")
         # slot prefixes and units live under the temp dir, so a real slot on the host cannot change a result
-        base = (f"PHP_SLOT_REG_DIR={tmp}; uname() {{ echo x86_64; }}; ss() {{ :; }}; systemctl() {{ :; }}\n"
+        base = (f"PHP_SLOT_REG_DIR={tmp}; CMM_PHP_CONFIG={tmp}/php-config; CONFIGSCANBASE=/etc/centminmod; PHP_EXTRAOPTS=''\n"
+                "uname() { echo x86_64; }; ss() { :; }; systemctl() { :; }\n"
                 "eval \"$(declare -f php_slot_paths | sed '1s/php_slot_paths/php_slot_paths_real/')\"\n"
                 f"php_slot_paths() {{ php_slot_paths_real \"$1\" || return 1; slot_prefix={tmp}/php$1; "
-                f"slot_unitfile={tmp}/php$1-fpm.service; }}\n"
-                "try() { ( unset CENTOS_EIGHT CENTOS_NINE CENTOS_TEN; eval \"$1\"; if php_slot_admit \"$2\" \"$3\" \"$4\" >/dev/null 2>&1;"
-                " then echo \"$5 ok\"; else echo \"$5 refused\"; fi ); }\n")
+                f"slot_unitfile={tmp}/php$1-fpm.service; slot_logrotate={tmp}/logrotate-php$1; }}\n"
+                "try() { ( unset CENTOS_EIGHT CENTOS_NINE CENTOS_TEN; eval \"$1\"; if php_slot_admit \"$2\" \"$3\" >/dev/null 2>&1;"
+                " then echo \"$4 ok\"; else echo \"$4 refused\"; fi ); }\n")
         cases = (
-            ("CENTOS_EIGHT=8", "add", "7.2.34", "n", "el8-72", "refused"),
-            ("CENTOS_EIGHT=8", "add", "7.2.34", "y", "el8-72-force", "ok"),
-            ("CENTOS_EIGHT=8", "add", "7.1.33", "y", "el8-71", "refused"),
-            ("CENTOS_NINE=9", "add", "7.3.33", "y", "el9-73", "refused"),
-            ("CENTOS_NINE=9", "add", "7.4.33", "n", "el9-74", "ok"),
-            ("CENTOS_TEN=10", "add", "7.4.33", "n", "el10-74", "refused"),
-            ("CENTOS_TEN=10", "add", "7.4.33", "y", "el10-74-force", "ok"),
-            ("CENTOS_TEN=10", "add", "8.0.30", "n", "el10-80", "ok"),
-            ("CENTOS_TEN=10", "add", "8.6.0", "n", "el10-86", "ok"),
-            ("CENTOS_TEN=10", "add", "7.5.0", "y", "branch-75", "refused"),
-            ("CENTOS_TEN=10", "add", "8.5.0RC1", "n", "rc", "refused"),
-            ("CENTOS_TEN=10", "add", "8.5", "n", "no-patch", "refused"),
-            ("CENTOS_SEVEN=7", "add", "7.4.33", "n", "el7", "refused"),
-            ("CENTOS_NINE=9; uname() { echo aarch64; }", "add", "7.4.33", "n", "arm", "refused"),
-            ("CENTOS_NINE=9", "add", "8.1.34", "n", "add-existing", "refused"),
-            ("CENTOS_NINE=9", "upgrade", "8.1.34", "n", "upgrade-existing", "ok"),
-            ("CENTOS_NINE=9", "upgrade", "8.0.30", "n", "upgrade-missing", "refused"),
-            ("CENTOS_NINE=9; ss() { echo LISTEN; }", "add", "7.4.33", "n", "port-busy", "refused"),
+            ("CENTOS_EIGHT=8", "add", "7.2.34", "el8-72", "ok"),
+            ("CENTOS_EIGHT=8", "add", "7.3.33", "el8-73", "ok"),
+            ("CENTOS_EIGHT=8", "add", "7.1.33", "el8-71", "refused"),
+            ("CENTOS_NINE=9", "add", "7.3.33", "el9-73", "refused"),
+            ("CENTOS_NINE=9", "add", "7.4.33", "el9-74", "ok"),
+            ("CENTOS_TEN=10", "add", "7.3.33", "el10-73", "refused"),
+            ("CENTOS_TEN=10", "add", "7.4.33", "el10-74", "ok"),
+            ("CENTOS_TEN=10", "add", "8.0.30", "el10-80", "ok"),
+            ("CENTOS_TEN=10", "add", "8.6.0", "el10-86", "ok"),
+            ("CENTOS_TEN=10", "add", "7.5.0", "branch-75", "refused"),
+            ("CENTOS_TEN=10", "add", "8.5.0RC1", "rc", "refused"),
+            ("CENTOS_TEN=10", "add", "8.5", "no-patch", "refused"),
+            ("CENTOS_SEVEN=7", "add", "7.4.33", "el7", "refused"),
+            ("CENTOS_NINE=9; uname() { echo aarch64; }", "add", "7.4.33", "arm", "refused"),
+            ("CENTOS_NINE=9", "add", "8.1.34", "add-existing", "refused"),
+            ("CENTOS_NINE=9", "upgrade", "8.1.34", "upgrade-existing", "ok"),
+            ("CENTOS_NINE=9", "upgrade", "8.0.30", "upgrade-missing", "refused"),
+            ("CENTOS_NINE=9; ss() { echo LISTEN; }", "add", "7.4.33", "port-busy", "refused"),
+            ("CENTOS_NINE=9; ss() { return 1; }", "add", "7.4.33", "ss-failed", "refused"),
+            ("CENTOS_NINE=9; systemctl() { return 1; }", "add", "7.4.33", "no-systemd", "refused"),
+            ("CENTOS_NINE=9", "add", "8.3.31", "primary-branch-add", "refused"),
+            ("CENTOS_NINE=9", "upgrade", "8.3.31", "primary-branch-upgrade", "ok"),
+            ("CENTOS_NINE=9", "add", "8.2.30", "retry-own-unit", "ok"),
+            ("CENTOS_NINE=9", "add", "8.4.20", "foreign-unit", "refused"),
+            ("CENTOS_NINE=9", "add", "8.5.3", "foreign-logrotate", "refused"),
+            ("CENTOS_NINE=9; CMM_PHP_CONFIG=/nonexistent/php-config", "add", "7.4.33", "primary-unknown", "refused"),
+            ('CENTOS_NINE=9; PHP_EXTRAOPTS=" --with-xsl --prefix=/opt/x"', "add", "7.4.33", "extraopts-prefix", "refused"),
+            ("CENTOS_NINE=9; CONFIGSCANBASE=/opt/cmm", "add", "7.4.33", "scanbase-moved", "refused"),
         )
-        code = base + "\n".join(f"try '{s}' {m} {v} {f} {name}" for s, m, v, f, name, _ in cases) + "\n"
+        code = base + "\n".join(f"try '{s}' {m} {v} {name}" for s, m, v, name, _ in cases) + "\n"
         r = slot_shell(code)
         got = dict(l.split() for l in r.stdout.strip().split("\n"))
         for *_, name, want in cases:
             assert got.get(name) == want, (name, got.get(name), r.stdout, r.stderr)
+        # only the exact Description line marks a unit as phpslot's, not the text in a comment
+        Path(tmp, "u.service").write_text("# copied from (Centmin Mod PHP slot 80)\nDescription=mine\n")
+        r = slot_shell(f"php_slot_paths 80; slot_unitfile={tmp}/u.service; php_slot_unit_ours && echo ours || echo not\n")
+        assert r.stdout.strip() == "not", r.stdout
     finally:
         shutil.rmtree(tmp)
-    ok(f"admission: {len(cases)} OS/version/registry cases follow the per-OS gate and --force rules")
+    ok(f"admission: {len(cases)} OS/version/registry cases follow the per-OS gate")
+
+
+def check_icu_restore():
+    # yum and rpm are stubs: only libicu-devel counts as installed
+    code = ("rpm() { [[ \"$1 $2\" = '-q libicu-devel' ]]; }\nyum() { echo \"yum $*\"; }\n"
+            "php_slot_icu_restore libicu73-devel libicu-devel; echo rc=$?\n"
+            "php_slot_icu_restore; echo rc=$?\n"
+            "yum() { return 1; }; php_slot_icu_restore libicu73-devel; echo rc=$?\n")
+    r = slot_shell(code)
+    out = r.stdout.strip().split("\n")
+    assert out[1] == ("yum -y -q install libicu73-devel --allowerasing --enablerepo=remi --disablerepo=epel "
+                      "--disablerepo=mariadb"), out
+    assert sum(l.startswith("yum ") for l in out) == 1 and out.count("rc=0") == 3, out
+    assert "could not reinstall libicu73-devel" in r.stderr, r.stderr
+    # the parent lists the ICU devel packages before the child build and restores them right after
+    # it, and from a trap when the build is interrupted
+    build = block(SLOT_INC, "php_slot_build() {", "}")
+    steps = ["rpm -qa --qf '%{NAME}\\n' 'libicu*-devel'", "trap 'php_slot_build_interrupted 130' INT",
+             "trap 'php_slot_build_interrupted 148' TSTP", "trap 'php_slot_build_interrupted 131' QUIT",
+             'phpupgrade "$ver"', 'rc=$?\n  php_slot_icu_restore "${PHP_SLOT_TX_ICU[@]}"', "php_slot_activate"]
+    pos = [build.find(s) for s in steps]
+    assert -1 not in pos and pos == sorted(pos), (pos, build)
+    handler = block(SLOT_INC, "php_slot_build_interrupted() {", "}")
+    hpos = [handler.find(s) for s in ("trap '' $PHP_SLOT_SIGS", 'php_slot_paths "$PHP_SLOT_TX_XY"',
+                                      'php_slot_icu_restore "${PHP_SLOT_TX_ICU[@]}"')] + [handler.rfind('exit "${1:-130}"')]
+    assert -1 not in hpos and hpos == sorted(hpos), handler
+    ok("ICU restore: an ICU headers package the slot build erased is reinstalled after the build or an interrupt")
+
+
+def build_env(tmp, child_rc, activate_rc, active=False, child_extra="", activate_body=None, live=True):
+    """php_slot_build with every step stubbed except its snapshot, rollback and interrupt logic."""
+    pfx, scan = Path(tmp, "php74"), Path(tmp, "php74.d")
+    for d in (pfx / "sbin", pfx / "bin", scan):
+        d.mkdir(parents=True, exist_ok=True)
+    (pfx / "sbin" / "php-fpm").write_text("old build\n")
+    (pfx / "sbin" / "php-fpm").chmod(0o755)
+    # the live slot's php reports the recorded version, or does not run at all
+    (pfx / "bin" / "php").write_text("#!/bin/sh\necho 7.4.32\n" if live else "#!/bin/sh\nexit 1\n")
+    (pfx / "bin" / "php").chmod(0o755)
+    (scan / "zendopcache.ini").write_text("old ini\n")
+    (Path(tmp, "74.conf")).write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\n")
+    child = Path(tmp, "centmin-cli.sh")
+    # the stub child installs a new build over the slot, then exits with child_rc
+    child.write_text(f"#!/bin/sh\necho 'new build' > {pfx}/sbin/php-fpm\necho 'new ini' > {scan}/zendopcache.ini\n"
+                     f"{child_extra}\nexit {child_rc}\n")
+    child.chmod(0o755)
+    activate = activate_body if activate_body is not None else f"return {activate_rc};"
+    return (f"SCRIPT_DIR={tmp}; PHP_SLOT_REG_DIR={tmp}; CENTMINLOGDIR={tmp}/logs\n"
+            "eval \"$(declare -f php_slot_paths | sed '1s/php_slot_paths/php_slot_paths_real/')\"\n"
+            f"php_slot_paths() {{ php_slot_paths_real \"$1\" || return 1; slot_prefix={pfx}; slot_scandir={scan}; "
+            f"slot_reg={tmp}/$1.conf; slot_unitfile={tmp}/php$1-fpm.service; }}\n"
+            "php_slot_admit() { php_slot_paths 74; }; php_slot_lock() { :; }; php_slot_prepare() { :; }\n"
+            "rpm() { :; }; php_slot_render_unit() { :; }; php_slot_healthy() { :; }\n"
+            "php_slot_add_cleanup() { echo add-cleanup; }\n"
+            f"systemctl() {{ [[ \"$1\" = is-active ]] && return {0 if active else 1}; echo \"systemctl $*\"; }}\n"
+            f"php_slot_activate() {{ {activate} }}\n")
+
+
+def check_remove():
+    tmp = tempfile.mkdtemp()
+    try:
+        t = Path(tmp)
+        ngx = t / "nginx"
+        for d in ("conf.d", "wpincludes/b.test", "sites"):
+            (ngx / d).mkdir(parents=True)
+        for f in ("php74.conf", "php74-wpsc.conf"):
+            (ngx / f).write_text("# generated by centmin-cli.sh phpslot from php.conf\nfastcgi_pass 127.0.0.1:9074;\n")
+        a, b = ngx / "conf.d" / "a.test.conf", ngx / "wpincludes" / "b.test" / "wpsecure_b.test.conf"
+        a.write_text("server {\n  include  /usr/local/nginx/conf/php74.conf ;\n}\n")
+        b.write_text("location ~ x {\tinclude\t/usr/local/nginx/conf/php74-wpsc.conf;\n}\n")
+        (ngx / "conf.d" / "c.test.conf").write_text("  #include /usr/local/nginx/conf/php74.conf;\n")
+        (ngx / "conf.d" / "d.test.conf-20261129").write_text("  include /usr/local/nginx/conf/php74.conf;\n")
+        pfx = t / "php74"
+        (pfx / "etc").mkdir(parents=True)
+        (pfx / ".centminmod-phpslot").write_text("Centmin Mod PHP slot 74\n")
+        (pfx / "etc" / "php-fpm.conf").write_text("[www74]\n")
+        (t / "php74.d").mkdir()
+        (t / "74.conf").write_text("SLOT=74\nVERSION=7.4.33\nPORT=9074\n")
+        (t / "php74-fpm.service").write_text("Description=PHP 7.4 FastCGI Process Manager (Centmin Mod PHP slot 74)\n")
+        (t / "php84-fpm.service").write_text("Description=someone else's service\n")
+        (t / "82.conf").write_text("SLOT=82\nVERSION=8.2.30\nPORT=9082\n")
+        (t / "php82-fpm.service").write_text("Description=PHP 8.2 edited by hand\n")
+        env = (f"PHP_SLOT_NGINX={ngx}; PHP_SLOT_REG_DIR={t}; CENTMINLOGDIR={t}/logs\n"
+               "eval \"$(declare -f php_slot_paths | sed '1s/php_slot_paths/php_slot_paths_real/')\"\n"
+               f"php_slot_paths() {{ php_slot_paths_real \"$1\" || return 1; slot_prefix={t}/php$1; slot_scandir={t}/php$1.d; "
+               f"slot_conf={t}/php$1/etc/php-fpm.conf; slot_ini={t}/php$1/lib/php.ini; slot_unitfile={t}/php$1-fpm.service; "
+               f"slot_logrotate={t}/logrotate-php$1; slot_logdir={t}/log-php$1; slot_reg={t}/$1.conf; }}\n"
+               "php_slot_lock() { :; }; php_slot_ports_apply() { :; }; php_libs_lock_warn() { :; }\n"
+               # php82-fpm runs; every other unit is stopped
+               "systemctl() { if [[ \"$1\" = is-active ]]; then [[ \"${*: -1}\" = php82-fpm ]] && return 0; "
+               "[[ \"$2\" = --quiet ]] || echo inactive; return 3; fi; echo \"systemctl $*\"; }\n"
+               # nginx -T prints every file under sites/, and php74.conf when a sites file includes it,
+               # directly or through a wildcard
+               f"nginx() {{ [[ \"$1\" = -T ]] || return 0; local f; for f in {ngx}/sites/*.conf; do [[ -f \"$f\" ]] || continue; "
+               "echo \"# configuration file $f:\"; cat \"$f\"; done; "
+               f"if grep -qsE 'php7(4|[?])[.]conf' {ngx}/sites/*.conf && [[ -f {ngx}/php74.conf ]]; then "
+               f"echo \"# configuration file {ngx}/php74.conf:\"; cat {ngx}/php74.conf; fi; }}\n")
+        # 1. includes written with extra spaces or tabs keep the slot; comments and backup copies do not
+        r = slot_shell(env + "php_slot_remove 74; echo rc=$?\n")
+        assert "rc=1" in r.stdout and str(a) in r.stderr and str(b) in r.stderr, (r.stdout, r.stderr)
+        assert "c.test.conf" not in r.stderr and "d.test.conf-20261129" not in r.stderr, r.stderr
+        a.unlink()
+        b.unlink()
+        # 2. a wildcard include of the slot's files, outside conf.d: nginx -T shows nginx loads them
+        (ngx / "sites" / "x.conf").write_text("include /usr/local/nginx/conf/php7?.conf;\n")
+        r = slot_shell(env + "php_slot_remove 74; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "php74.conf (a slot 74 include nginx loads)" in r.stderr, (r.stdout, r.stderr)
+        assert (ngx / "php74.conf").is_file() and (t / "74.conf").is_file(), "clones or registry lost"
+        (ngx / "sites" / "x.conf").unlink()
+        # 2b. a direct fastcgi_pass to the slot port anywhere nginx loads; commented, quoted text and
+        # another port do not count
+        (ngx / "sites" / "legacy.conf").write_text("location /old { add_header X \"#\"; fastcgi_pass 127.0.0.1:9074; }\n")
+        (ngx / "sites" / "quiet.conf").write_text("# fastcgi_pass 127.0.0.1:9074;\nreturn 200 \"127.0.0.1:9074;\";\nfastcgi_pass 127.0.0.1:90741;\n")
+        r = slot_shell(env + "php_slot_remove 74; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "legacy.conf" in r.stderr and "quiet.conf" not in r.stderr, (r.stdout, r.stderr)
+        assert "passes PHP to 127.0.0.1:9074" in r.stderr, r.stderr
+        (ngx / "sites" / "legacy.conf").unlink()
+        # 3. a failed archive, or one that cannot be read back, removes nothing
+        for stub in ("tar() { return 2; }\n", "tar() { if [[ \"$1\" = czf ]]; then : > \"$2\"; return 0; fi; return 2; }\n"):
+            r = slot_shell(env + stub + "php_slot_remove 74; echo rc=$?\n")
+            assert "rc=1" in r.stdout and "nothing was removed" in r.stderr, (stub, r.stdout, r.stderr)
+            assert (ngx / "php74.conf").is_file() and pfx.is_dir() and (t / "74.conf").is_file()
+        # 4. a lone unit file that phpslot did not write is not a slot, and is left alone
+        r = slot_shell(env + "php_slot_remove 84; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "there is no PHP slot 84" in r.stderr and (t / "php84-fpm.service").is_file()
+        # 4b. a registered slot whose unit is no longer phpslot's and is running: refused
+        r = slot_shell(env + "php_slot_remove 82; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "was not made by phpslot and php82-fpm is running" in r.stderr, (r.stdout, r.stderr)
+        # 5a. a service that does not stop: nothing else goes, and it is enabled again
+        r = slot_shell(env + "systemctl() { if [[ \"$1\" = is-active ]]; then echo active; return 0; fi; echo \"systemctl $*\"; }\n"
+                       "php_slot_remove 74; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "could not stop php74-fpm (state: active)" in r.stderr, (r.stdout, r.stderr)
+        assert "systemctl enable --quiet php74-fpm" in r.stdout, r.stdout
+        assert pfx.is_dir() and (t / "74.conf").is_file() and (ngx / "php74.conf").is_file()
+        # 5. a clean removal: archive, service, prefix, scan dir, clones and registry
+        r = slot_shell(env + "php_slot_remove 74; echo rc=$?\n")
+        assert "rc=0" in r.stdout and "systemctl disable --now --quiet php74-fpm" in r.stdout, (r.stdout, r.stderr)
+        arch = list((t / "logs" / "phpslot").glob("php74-removed-*.tar.gz"))
+        assert arch, "no archive"
+        for gone in (pfx, t / "php74.d", t / "74.conf", t / "php74-fpm.service", ngx / "php74.conf", ngx / "php74-wpsc.conf"):
+            assert not gone.exists(), gone
+    finally:
+        shutil.rmtree(tmp)
+    ok("remove: in-use includes (also wildcard ones) and slot backends anywhere nginx loads keep the slot; "
+       "failed archives, foreign running units and failed stops remove nothing")
+
+
+def check_rollback():
+    tmp = tempfile.mkdtemp()
+    try:
+        for child_rc, activate_rc, name in ((1, 0, "failed build"), (0, 1, "failed start")):
+            r = slot_shell(build_env(tmp, child_rc, activate_rc) + "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+            assert "rc=0" not in r.stdout, (name, r.stdout)
+            assert Path(tmp, "php74", "sbin", "php-fpm").read_text() == "old build\n", (name, r.stdout, r.stderr)
+            assert Path(tmp, "php74.d", "zendopcache.ini").read_text() == "old ini\n", name
+            assert "back on its previous PHP 7.4.32 build" in r.stdout, (name, r.stdout)
+            assert "systemctl restart php74-fpm" in r.stdout, (name, r.stdout)
+            assert not Path(tmp, "php74.phpslot-prev").exists() and not Path(tmp, "php74.d.phpslot-prev").exists()
+        r = slot_shell(build_env(tmp, 0, 0) + "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert "rc=0" in r.stdout and Path(tmp, "php74", "sbin", "php-fpm").read_text() == "new build\n", r.stdout
+        assert not Path(tmp, "php74.phpslot-prev").exists(), "snapshot left behind after a good upgrade"
+        prev = Path(tmp, "php74.phpslot-prev")
+        # a running unit: a failed start restarts it onto the restored build; a failure before the
+        # restart, or a failed build, does not
+        r = slot_shell(build_env(tmp, 0, 1, active=True, activate_body="PHP_SLOT_RESTARTED=y; return 1;") +
+                       "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert "systemctl restart php74-fpm" in r.stdout and "back on its previous PHP 7.4.32" in r.stdout, r.stdout
+        r = slot_shell(build_env(tmp, 0, 1, active=True) + "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert "systemctl restart" not in r.stdout and "back on its previous PHP 7.4.32" in r.stdout, r.stdout
+        r = slot_shell(build_env(tmp, 1, 0, active=True) + "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert "systemctl restart" not in r.stdout and "back on its previous PHP 7.4.32" in r.stdout, r.stdout
+        # copies an earlier upgrade left: dropped when the live slot runs its recorded version...
+        prev.mkdir()
+        Path(tmp, "php74.d.phpslot-prev").mkdir()
+        r = slot_shell(build_env(tmp, 0, 0) + "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert "rc=0" in r.stdout and not prev.exists(), (r.stdout, r.stderr)
+        # ...and kept, with the upgrade refused, when the live slot does not run
+        prev.mkdir()
+        r = slot_shell(build_env(tmp, 0, 0, live=False) + "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "stopped before its copy" in r.stderr and prev.is_dir(), (r.stdout, r.stderr)
+        assert Path(tmp, "php74", "sbin", "php-fpm").read_text() == "old build\n", "upgrade ran over an unrestored slot"
+        shutil.rmtree(prev)
+        # Ctrl-C during the child build: the slot comes back and the command stops with 130
+        r = slot_shell(build_env(tmp, 0, 0, child_extra="kill -INT $PPID") + "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert r.returncode == 130 and "rc=" not in r.stdout, (r.returncode, r.stdout, r.stderr)
+        assert Path(tmp, "php74", "sbin", "php-fpm").read_text() == "old build\n" and not prev.exists(), r.stdout
+        # Ctrl-C once the upgrade is recorded: the new build stays, the copies go
+        r = slot_shell(build_env(tmp, 0, 0, activate_body="PHP_SLOT_COMMITTED=y; kill -INT $$; return 0;") +
+                       "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert r.returncode == 130 and "back on its previous" not in r.stdout, (r.returncode, r.stdout)
+        assert Path(tmp, "php74", "sbin", "php-fpm").read_text() == "new build\n" and not prev.exists()
+        # Ctrl-Z and Ctrl-\\ during the child build roll back too, with their own exit status
+        for sig, code in (("TSTP", 148), ("QUIT", 131), ("TERM", 143)):
+            r = slot_shell(build_env(tmp, 0, 0, child_extra=f"kill -{sig} $PPID") + "trap 'exit 1' TSTP\n"
+                           "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+            assert r.returncode == code and "back on its previous PHP 7.4.32" in r.stdout, (sig, r.returncode, r.stdout, r.stderr)
+            assert Path(tmp, "php74", "sbin", "php-fpm").read_text() == "old build\n" and not prev.exists(), sig
+        # a signal while the registry is written: ignored, so the build is either recorded or not
+        r = slot_shell(build_env(tmp, 0, 0, activate_body="php_slot_write_registry() { echo VERSION=7.4.33 > $slot_reg; kill -INT $$; }; "
+                                 "php_slot_commit 7.4.33; echo committed=$PHP_SLOT_COMMITTED; return 0;") +
+                       "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert "committed=y" in r.stdout and "rc=0" in r.stdout, (r.returncode, r.stdout, r.stderr)
+        # an interrupt inside a helper with its own local slot_* (another slot's): the handler
+        # still works on this slot's paths
+        other = Path(tmp, "php73.phpslot-prev")
+        other.mkdir()
+        r = slot_shell(build_env(tmp, 0, 0, activate_body="PHP_SLOT_COMMITTED=y; f() { local slot_prefix=" + str(Path(tmp, "php73")) +
+                                 " slot_scandir=" + str(Path(tmp, "php73.d")) + "; kill -TERM $$; }; f; return 0;") +
+                       "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert r.returncode == 143 and other.is_dir() and not prev.exists(), (r.returncode, r.stdout, r.stderr)
+        other.rmdir()
+        # copies left with no recorded version are kept and restore commands are printed per copy
+        Path(tmp, "74.conf").write_text("SLOT=74\nPORT=9074\n")
+        prev.mkdir()
+        r = slot_shell("eval \"$(declare -f build_env_unused 2>/dev/null)\"\n" + build_env(tmp, 0, 0).replace(
+            'write_text("SLOT=74', 'x') + "printf 'SLOT=74\\nPORT=9074\\n' > " + str(Path(tmp, "74.conf")) +
+            "\nphp_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert "rc=1" in r.stdout and f"rm -rf {Path(tmp, 'php74')} && mv {prev} {Path(tmp, 'php74')}" in r.stderr, (r.stdout, r.stderr)
+        assert "php74.d &&" not in r.stderr and prev.is_dir(), r.stderr
+        shutil.rmtree(prev)
+        # Ctrl-C during an add: its service is taken out again
+        r = slot_shell(build_env(tmp, 0, 0, child_extra="kill -INT $PPID") + "php_slot_build add 7.4.33; echo rc=$?\n")
+        assert r.returncode == 130 and "add-cleanup" in r.stdout, (r.returncode, r.stdout, r.stderr)
+        # a centmin-cli.sh trap set before the build is back afterwards
+        r = slot_shell(build_env(tmp, 0, 0) + "trap 'echo mine' TSTP HUP\nphp_slot_build upgrade 7.4.33 >/dev/null; trap -p HUP TSTP\n")
+        assert "trap -- 'echo mine' SIGHUP" in r.stdout and "trap -- 'echo mine' SIGTSTP" in r.stdout, r.stdout
+    finally:
+        shutil.rmtree(tmp)
+    ok("upgrade rollback: a failed build or start restores the slot; stale copies, interrupts and caller traps handled")
 
 
 def check_force_toggles():
@@ -331,7 +586,9 @@ def check_force_toggles():
     cases = ((" --with-xsl", "ok"), (" --with-xsl --without-pear", "ok"), (" --with-xsl --sbindir=/usr/local/sbin", "refused"),
              (" --includedir=/usr/local/include", "refused"), (" --program-suffix=74", "refused"),
              (" --with-config-file-path=/etc", "refused"), (" --with-pear=/usr/local/lib/php", "refused"),
-             (" --prefix /usr/local", "refused"), (" --with-curl --enable-intl", "ok"))
+             (" --prefix /usr/local", "refused"), (" --with-curl --enable-intl", "ok"),
+             (" --with-layout=GNU", "refused"), (" EXTENSION_DIR=/opt/ext", "refused"), (" --disable-opcache", "refused"),
+             (" --disable-opcache-jit", "ok"), (" --enable-opcache=no", "refused"))
     code += "\n".join(f"t '{opt}'" for opt, _ in cases)
     code += "\nt ' --with-xsl'; printf '%s|%s|%s|%s|%s\\n' \"$OPCACHEOPT\" \"$STRIPPHP\" \"$CMM_PHP_SLOT_STRIP\" \"$PHP_PGO_TRAINER\" \"$CONFIGSCANDIR\"\n"
     r = slot_shell(code)
@@ -340,27 +597,38 @@ def check_force_toggles():
     assert lines[-1] == "|n|y|legacy|/etc/centminmod/php74.d", lines[-1]
     r = slot_shell("CMM_PHP_SLOT=74; PHP_EXTRAOPTS=' --with-xsl'; export EXTENSION_DIR=/x; php_slot_force_toggles; echo rc=$?")
     assert "rc=1" in r.stdout, r.stdout
+    r = slot_shell("CMM_PHP_SLOT=74; PHP_EXTRAOPTS=''; export INSTALL_ROOT=/stage; php_slot_force_toggles; echo \"rc=$? [${INSTALL_ROOT:-}]\"")
+    assert "rc=0 []" in r.stdout, r.stdout
     ok("force_toggles: directory and program-name options in PHP_EXTRAOPTS are refused; toggles forced")
 
 
 def check_env_apply():
     tmp = tempfile.mkdtemp()
     try:
-        code = (f"php_slot_paths() {{ slot_xy=$1; slot_prefix={tmp}; slot_scandir={tmp}; slot_conf={tmp}/c; "
+        # the parent's lock descriptor 9 is open on the lock file and lockable (flock stubbed)
+        code = ("flock() { return 0; }; readlink() { echo /run/centminmod-phpslot.lock; }\n"
+                f"php_slot_paths() {{ slot_xy=$1; slot_prefix={tmp}; slot_scandir={tmp}; slot_conf={tmp}/c; "
                 f"slot_ini={tmp}/i; slot_unit=php$1-fpm; }}\n: > {tmp}/c; : > {tmp}/i; CONFIGSCANBASE=/etc/centminmod\n"
                 "t() { ( eval \"$1\"; if php_slot_env_apply \"$2\" >/dev/null 2>&1; then echo \"ok $CMM_PHP_INI $CONFIGSCANDIR\"; "
                 "else echo refused; fi ); }\n"
+                "L='CMM_PHP_SLOT=74 CMM_PHP_SLOT_PREPARED=74 CMM_PHP_SLOT_LOCK_FD=9'\n"
+                "t \"$L\" 7.4.33\n"
+                "t \"$L ENABLE_MENU=y\" 7.4.33\n"
+                "t \"$L INITIALINSTALL=y\" 7.4.33\n"
+                "t \"$L\" 8.0.30\n"
+                "t 'CMM_PHP_SLOT=74 CMM_PHP_SLOT_LOCK_FD=9' 7.4.33\n"
+                "t \"$L CONFIGSCANBASE=/opt/cmm\" 7.4.33\n"
+                # another process holds the lock, no descriptor was passed, or it is open on another file
+                "t \"$L; flock() { return 1; }\" 7.4.33\n"
                 "t 'CMM_PHP_SLOT=74 CMM_PHP_SLOT_PREPARED=74' 7.4.33\n"
-                "t 'CMM_PHP_SLOT=74 CMM_PHP_SLOT_PREPARED=74 ENABLE_MENU=y' 7.4.33\n"
-                "t 'CMM_PHP_SLOT=74 CMM_PHP_SLOT_PREPARED=74 INITIALINSTALL=y' 7.4.33\n"
-                "t 'CMM_PHP_SLOT=74 CMM_PHP_SLOT_PREPARED=74' 8.0.30\n"
-                "t 'CMM_PHP_SLOT=74' 7.4.33\n"
-                "t 'CMM_PHP_SLOT=74 CMM_PHP_SLOT_PREPARED=74 CONFIGSCANBASE=/opt/cmm' 7.4.33\n")
+                "t \"$L; readlink() { echo /tmp/other; }\" 7.4.33\n"
+                "t \"$L CONFIGSCANBASE=/etc/centminmod/\" 7.4.33\n")
         r = slot_shell(code)
-        assert r.stdout.strip().split("\n") == [f"ok {tmp}/i {tmp}"] + ["refused"] * 5, (r.stdout, r.stderr)
+        assert r.stdout.strip().split("\n") == [f"ok {tmp}/i {tmp}"] + ["refused"] * 8 + [f"ok {tmp}/i {tmp}"], (r.stdout, r.stderr)
     finally:
         shutil.rmtree(tmp)
-    ok("env_apply: refuses menu runs, installs, version mismatch, unprepared slots and a moved CONFIGSCANBASE")
+    ok("env_apply: refuses menu runs, installs, version mismatch, unprepared slots, a build without the "
+       "parent's lock descriptor and a moved CONFIGSCANBASE")
 
 
 def check_preinstall():
@@ -405,24 +673,26 @@ def check_preinstall():
 def check_ports():
     tmp = tempfile.mkdtemp()
     try:
-        reg, proc, conf = Path(tmp, "reg"), Path(tmp, "proc"), Path(tmp, "99-phpslots.conf")
+        reg, proc, conf = Path(tmp, "reg"), Path(tmp, "proc"), Path(tmp, "zz-phpslots.conf")
+        oldconf = Path(tmp, "99-phpslots.conf")
         reg.mkdir()
         src = read(SLOT_INC).replace("/proc/sys/net/ipv4/ip_local_reserved_ports", str(proc)) \
-                            .replace("/etc/sysctl.d/99-centminmod-phpslots.conf", str(conf))
+                            .replace("/etc/sysctl.d/zz-centminmod-phpslots.conf", str(conf)) \
+                            .replace("/etc/sysctl.d/99-centminmod-phpslots.conf", str(oldconf))
         Path(tmp, "slot.inc").write_text(src)
         # sysctl stub: -p loads the value from the file, -w sets it; the kernel then joins adjacent ports
         sysctl = (f"sysctl() {{ local v; if [[ \"$2\" = -p ]]; then v=$(sed -n 's/^net.ipv4.ip_local_reserved_ports = //p' \"$3\");"
                   f" else v=${{3#*=}}; fi; printf '%s\\n' \"$v\" | sed 's/9080,9081/9080-9081/' > {proc}; }}\n")
         step = (STUBS + sysctl + f"source {tmp}/slot.inc\nPHP_SLOT_REG_DIR={reg}\n"
-                f"php_slot_ports_apply; printf '%s|' \"$(cat {proc})\"; [[ -f {conf} ]] && echo file || echo nofile\n")
+                f"php_slot_ports_apply ARG; printf '%s|' \"$(cat {proc})\"; [[ -f {conf} ]] && echo file || echo nofile\n")
 
-        def run(ports, before):
+        def run(ports, before, arg=""):
             for f in reg.glob("*.conf"):
                 f.unlink()
             for p in ports:
                 Path(reg, f"{p[2:]}.conf").write_text(f"SLOT={p[2:]}\nPORT={p}\n")
             proc.write_text(before + "\n")
-            r = shell(step)
+            r = shell(step.replace(" ARG;", f" {arg};"))
             assert r.returncode == 0, r.stderr
             return r.stdout.strip()
 
@@ -431,9 +701,40 @@ def check_ports():
         assert run(["9074", "9080"], "9000-9005,9074,9080-9081") == "9000-9005,9074,9080|file"
         assert run(["9074", "9080"], "9000-9005,9074,9080,10000-10010") == "9000-9005,9074,9080,10000-10010|file"
         assert run([], "9000-9005,9074,9080,10000-10010") == "9000-9005,10000-10010|nofile"
+        # a slot port the admin had reserved before the slot existed stays reserved after remove
+        assert run(["9074"], "9000-9005,9074") == "9000-9005,9074|file"
+        assert "# phpslot ports: \n" in conf.read_text(), conf.read_text()
+        assert run([], "9000-9005,9074") == "9000-9005,9074|nofile"
+        # a new slot's port is reserved before its registry entry exists (before the first start)
+        assert run([], "9000-9005", "9086") == "9000-9005,9086|file"
+        assert "# phpslot ports: 9086\n" in conf.read_text(), conf.read_text()
+        # the kernel joined slot 80's port to an admin range (9080-9200): removing the slot
+        # releases 9080 and keeps the admin's 9081-9200
+        conf.write_text("# phpslot ports: 9080\n")
+        got = run([], "9000-9005,9080-9200")
+        assert got == "9000-9005," + ",".join(str(n) for n in range(9081, 9100)) + ",9100-9200|nofile", got
+        # the file phpslot wrote under its old name: its port list carries over and the old file goes
+        if conf.exists():
+            conf.unlink()
+        oldconf.write_text("# phpslot ports: 9080\nnet.ipv4.ip_local_reserved_ports = 9000-9005,9080\n")
+        assert run([], "9000-9005,9080") == "9000-9005|nofile" and not oldconf.exists()
+        # an admin range covering the slot port before the slot existed: the port is not phpslot's
+        assert run(["9080"], "9000-9005,9050-9150").startswith("9000-9005,9050,")
+        assert "# phpslot ports: \n" in conf.read_text(), conf.read_text()
+        # a read-only /proc/sys (LXC, Docker, nspawn): nothing to do (root can write it anyway)
+        if os.geteuid() != 0:
+            proc.write_text("9000-9005\n")
+            proc.chmod(0o444)
+            r = shell(step.replace(" ARG;", " 9086;"))
+            assert r.returncode == 0 and r.stdout.startswith("9000-9005|"), (r.stdout, r.stderr)
+            proc.chmod(0o644)
+        # no ip_local_reserved_ports (OpenVZ, some containers): nothing to do
+        proc.unlink()
+        r = shell(step.replace(" ARG;", ";").replace(f"printf '%s|' \"$(cat {proc})\"; ", ""))
+        assert r.returncode == 0, r.stderr
     finally:
         shutil.rmtree(tmp)
-    ok("ports: slot ports are reserved and released one by one; 9000-9005 and foreign ranges stay")
+    ok("ports: slot ports are reserved before the first start and released one by one; admin ranges stay")
 
 
 def check_openssl_recover():
@@ -449,19 +750,35 @@ def check_openssl_recover():
             (path / "bin" / "openssl").chmod(0o755)
             if good:
                 (path / "lib" / "libssl.so.1.1").write_text("good")
+        ours = "php_customssl_openssl_prev_ours=y\n"
         # 1. a rebuild that exited part way: the snapshot comes back from the EXIT trap path
         tree(Path(tmp, "openssl.prev"))
         o.mkdir()
-        r = shell(prelude + "( trap php_customssl_openssl_recover EXIT; exit 1 ); echo rc=$?\n")
+        r = shell(prelude + ours + "( trap php_customssl_openssl_recover EXIT; exit 1 ); echo rc=$?\n")
         assert (o / "lib" / "libssl.so.1.1").read_text() == "good" and not Path(tmp, "openssl.prev").exists(), r.stdout
-        assert "restoring the previous build" in r.stdout, r.stdout
+        assert "restored the previous build" in r.stdout, r.stdout
         # 2. a good rebuild: the snapshot is dropped
         shutil.copytree(o, Path(tmp, "openssl.prev"))
-        r = shell(prelude + "php_customssl_openssl_recover; echo rc=$?\n")
+        r = shell(prelude + ours + "php_customssl_openssl_recover; echo rc=$?\n")
         assert "rc=0" in r.stdout and not Path(tmp, "openssl.prev").exists(), r.stdout
         # 3. no snapshot: nothing to do
-        r = shell(prelude + "php_customssl_openssl_recover; echo rc=$?\n")
+        r = shell(prelude + ours + "php_customssl_openssl_recover; echo rc=$?\n")
         assert "rc=0" in r.stdout, r.stdout
+        # 3b. a .prev this build did not take is neither restored nor deleted
+        tree(Path(tmp, "openssl.prev"), good=False)
+        shutil.rmtree(o / "lib")
+        r = shell(prelude + "php_customssl_openssl_recover; echo rc=$?\n")
+        assert "rc=0" in r.stdout and Path(tmp, "openssl.prev").is_dir() and not (o / "lib").exists(), r.stdout
+        shutil.rmtree(Path(tmp, "openssl.prev"))
+        (o / "lib").mkdir()
+        (o / "lib" / "libssl.so.1.1").write_text("good")
+        # 3c. an interrupted rebuild with files in place: the snapshot wins
+        shutil.copytree(o, Path(tmp, "openssl.prev"))
+        (Path(tmp, "openssl.prev") / "lib" / "libssl.so.1.1").write_text("snapshot")
+        r = shell(prelude + ours + "php_customssl_openssl_building=y\n"
+                  "( trap '' PIPE; php_customssl_openssl_recover ) | true; echo done\n")
+        assert (o / "lib" / "libssl.so.1.1").read_text() == "snapshot" and not Path(tmp, "openssl.prev").exists(), r.stdout
+        (o / "lib" / "libssl.so.1.1").write_text("good")
         # 4. ensure takes the snapshot before installopenssl and restores after a failed rebuild
         ens = block("inc/php_configure.inc", "php_customssl_openssl_ensure() {", "}")
         r = shell(prelude + ens + "PHP_CUSTOMSSL=y PHP_CUSTOMSSL_FORCE=n CENTOS_NINE=9 PHPVER_ID=70433 OPENSSL_VERSION=1.1.1w\n"
@@ -470,6 +787,14 @@ def check_openssl_recover():
                   f"installopenssl() {{ rm -rf {o}; mkdir -p {o}/bin; }}\n"
                   "php_customssl_openssl_ensure; echo rc=$?\n")
         assert "rc=1" in r.stdout and (o / "lib" / "libssl.so.1.1").read_text() == "good", (r.stdout, r.stderr)
+        # 5. a build killed mid-rebuild left a partial OpenSSL and the snapshot: the next build puts
+        # the snapshot back before deciding anything
+        shutil.copytree(o, Path(tmp, "openssl.prev"))
+        (o / "lib" / "libssl.so.1.1").unlink()
+        r = shell(prelude + ens + "PHP_CUSTOMSSL=y PHP_CUSTOMSSL_FORCE=n CENTOS_NINE=9 PHPVER_ID=70433 OPENSSL_VERSION=1.1.1w\n"
+                  "LIBRESSL_SWITCH=n BORINGSSL_SWITCH=n\nopenssl_alma_patches_pending() { return 1; }\n"
+                  "php_customssl_openssl_ensure; echo rc=$?\n")
+        assert "rc=0" in r.stdout and (o / "lib" / "libssl.so.1.1").read_text() == "good" and not Path(tmp, "openssl.prev").exists(), r.stdout
     finally:
         shutil.rmtree(tmp)
     ok("OpenSSL snapshot: a failed or interrupted /opt/openssl rebuild restores the previous build")
@@ -568,9 +893,27 @@ def check_clone_sync():
             "fastcgi_index  index.php;", "fastcgi_index  index.php;\n    fastcgi_pass 127.0.0.1:9001;"))
         r = slot_shell(slot_env(tmp, ngx, tools, reg) + "php_slot_nginx_sync; echo rc=$?\n")
         assert "rc=1" in r.stdout and "customised fastcgi_pass" in r.stdout + r.stderr, r.stdout
+        # a second fastcgi_pass inline in a location block counts too
+        (ngx / "php.conf").write_text(read("config/nginx/php.conf").replace(
+            "fastcgi_index  index.php;", "fastcgi_index  index.php; location /x { fastcgi_pass 127.0.0.1:9001; }"))
+        r = slot_shell(slot_env(tmp, ngx, tools, reg) + "php_slot_nginx_sync; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "customised fastcgi_pass" in r.stdout + r.stderr, r.stdout
+        # slots without the primary php.conf: sync reports it instead of succeeding
+        (ngx / "php.conf").rename(ngx / "php.conf.away")
+        r = slot_shell(slot_env(tmp, ngx, tools, reg) + "php_slot_nginx_sync; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "php.conf is missing" in r.stderr, (r.stdout, r.stderr)
+        (ngx / "php.conf.away").rename(ngx / "php.conf")
+        # a hand-made php74.conf is reported and kept; the other slots are still regenerated
+        (ngx / "php.conf").write_text(read("config/nginx/php.conf"))
+        (ngx / "php74.conf").write_text("# my own php74.conf\n")
+        (ngx / "php80.conf").unlink()
+        r = slot_shell(slot_env(tmp, ngx, tools, reg) + "php_slot_nginx_sync; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "was not made by phpslot" in r.stdout + r.stderr, (r.stdout, r.stderr)
+        assert (ngx / "php74.conf").read_text() == "# my own php74.conf\n", "hand-made clone overwritten"
+        assert (ngx / "php80.conf").read_text().startswith("# generated by centmin-cli.sh phpslot"), "later slot skipped"
     finally:
         shutil.rmtree(tmp)
-    ok("sync: phpXY.conf, phpXY-wpsc.conf and phpXY-rediscache.conf change only fastcgi_pass; a customised php.conf stops")
+    ok("sync: clones change only fastcgi_pass; a customised php.conf or a hand-made clone is reported, other slots still sync")
 
 
 def check_switch():
@@ -616,9 +959,79 @@ def check_switch():
         r = slot_shell(env + "php_slot_vhost_switch example.test 99; echo rc=$?\n"
                        "php_slot_vhost_switch '../x' 74; echo rc=$?\n")
         assert r.stdout.count("rc=1") == 2, r.stdout
+        orig = Path(tmp, "logs", "phpslot", "example.test.fcgi-orig")
+        # a failed switch back keeps the stored fastcgi_pass line, so the retry restores it
+        r = slot_shell(env + "php_slot_vhost_switch example.test 74 --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and orig.is_file(), r.stdout
+        r = slot_shell(slot_env(tmp, ngx, tools, reg, nginx_ok=False) +
+                       "php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
+        assert "rc=1" in r.stdout and orig.is_file(), "stored fastcgi_pass line lost after a failed switch back"
+        r = slot_shell(env + "php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and not orig.exists(), r.stdout
+        for f in files:
+            assert f.read_text() == original[f], f"{f.name} not restored after a retried switch back"
+        # without the stored line, switching back restores the stock wpfcgi_cache_php upstream
+        r = slot_shell(env + "php_slot_vhost_switch example.test 74 --no-reload; echo rc=$?\n")
+        orig.unlink()
+        r = slot_shell(env + "php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and "stock wpfcgi_cache_php" in r.stdout, r.stdout
+        assert files[3].read_text() == original[files[3]], files[3].read_text()
+        # an HTTPS-default vhost has only domain.ssl.conf
+        files[0].unlink()
+        r = slot_shell(env + "php_slot_vhost_switch example.test 74 --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and "php74.conf;" in files[1].read_text(), (r.stdout, r.stderr)
+        r = slot_shell(env + "php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and files[1].read_text() == original[files[1]], r.stdout
+        # 7.4 means slot 74, as for remove
+        r = slot_shell(env + "php_slot_vhost_switch example.test 7.4 --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and "php74.conf;" in files[1].read_text(), (r.stdout, r.stderr)
+        # the stored line lost while on slot 74: moving on to slot 80 stores the stock upstream, never 9074
+        orig.unlink()
+        r = slot_shell(env + "php_slot_vhost_switch example.test 80 --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and "wpfcgi_cache_php" in orig.read_text() and "9074" not in orig.read_text(), orig.read_text()
+        r = slot_shell(env + "php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and files[3].read_text() == original[files[3]], files[3].read_text()
+        # an unusable stored line (an empty file after a full disk) gives the stock upstream
+        r = slot_shell(env + "php_slot_vhost_switch example.test 74 --no-reload; echo rc=$?\n")
+        orig.write_text("")
+        r = slot_shell(env + "php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and "not usable" in r.stdout and files[3].read_text() == original[files[3]], r.stdout
+        # a failed nginx reload puts the files back, so they match what nginx still runs
+        r = slot_shell(env + "cmservice() { return 1; }\nphp_slot_vhost_switch example.test 74; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "did not reload" in r.stderr, (r.stdout, r.stderr)
+        for f in files[1:]:
+            assert f.read_text() == original[f], f"{f.name} changed after a failed reload"
+        assert not orig.exists(), "stored line kept after a switch that did not happen"
+        fcf = files[3]
+        # a hand-made backend line with a trailing comment comes back as it was
+        fcf.write_text(original[fcf].replace("    fastcgi_pass    wpfcgi_cache_php;", "    fastcgi_pass admin_pool; # keep"))
+        r = slot_shell(env + "php_slot_vhost_switch example.test 74 --no-reload; php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and "    fastcgi_pass admin_pool; # keep" in fcf.read_text(), (r.stdout, fcf.read_text())
+        # a saved line left from earlier is replaced by the line the site uses now
+        fcf.write_text(original[fcf])
+        orig.write_text("    fastcgi_pass old_pool;\n")
+        r = slot_shell(env + "php_slot_vhost_switch example.test 74 --no-reload; php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and fcf.read_text() == original[fcf], fcf.read_text()
+        # a quoted slot endpoint is a slot, never saved as the primary line
+        fcf.write_text(original[fcf].replace("wpfcgi_cache_php;", '"127.0.0.1:9074";'))
+        r = slot_shell(env + "php_slot_vhost_switch example.test 80 --no-reload; php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and fcf.read_text() == original[fcf], fcf.read_text()
+        # an inline second fastcgi_pass in the cache include stops the switch
+        fcf.write_text(original[fcf] + "location /x { fastcgi_pass 127.0.0.1:9000; }\n")
+        r = slot_shell(env + "php_slot_vhost_switch example.test 74 --no-reload; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "exactly one active fastcgi_pass" in r.stderr, (r.stdout, r.stderr)
+        fcf.write_text(original[fcf])
+        # nginx stopped: the files change, no reload is attempted
+        r = slot_shell(env + "systemctl() { [[ \"$*\" = 'is-active --quiet nginx' ]] && return 3; return 0; }\n"
+                       "cmservice() { echo reload-attempted; return 1; }\n"
+                       "php_slot_vhost_switch example.test 74; echo rc=$?\n")
+        assert "rc=0" in r.stdout and "nginx is not running" in r.stdout and "reload-attempted" not in r.stdout, r.stdout
+        r = slot_shell(env + "php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and fcf.read_text() == original[fcf], r.stdout
     finally:
         shutil.rmtree(tmp)
-    ok("switch: includes, FastCGI cache pass and wp_updater move to a slot and back byte for byte; nginx -t failure restores")
+    ok("switch: includes, FastCGI pass and wp_updater move and return byte for byte; failed switch back or reload, "
+       "lost or unusable stored line, X.Y targets and HTTPS-default vhosts handled")
 
 
 def check_wp_select():
@@ -636,12 +1049,48 @@ def check_wp_select():
         assert lines[0] == "rc=0 74 php74.conf 9074 /usr/local/php74/bin/php", lines
         assert lines[1] == "env=127.0.0.1:9074", lines
         assert (ngx / "php74.conf").exists()
+        r = slot_shell(env + "WP_PHPSLOT=7.4 wp_php_select >/dev/null; echo \"rc=$? $WP_PHPSLOT_ID\"\n")
+        assert r.stdout.strip() == "rc=0 74", r.stdout
         r = slot_shell(env + "for s in 72 99 'x;y'; do ( WP_PHPSLOT=$s wp_php_select >/dev/null 2>&1; echo rc=$? ); done\n"
                        "WP_PHPSLOT=primary wp_php_select; echo \"rc=$? [${WP_PHPSLOT_ID:-}]\"\n")
         assert r.stdout.strip().split("\n") == ["rc=1", "rc=1", "rc=1", "rc=0 []"], r.stdout
     finally:
         shutil.rmtree(tmp)
     ok("menu 22 selector: silent without slots; WP_PHPSLOT picks a running PHP 7.4+ slot, others are refused")
+
+
+def check_main():
+    code = ("php_slot_build() { echo \"build $*\"; }; php_slot_remove() { echo \"remove $*\"; }\n"
+            "php_slot_list() { echo list; }; php_slot_lock() { :; }; php_slot_vhost_switch() { echo \"switch $*\"; }\n"
+            "php_slot_nginx_sync() { :; }\n"
+            "t() { local out; if out=$(php_slot_main \"$@\" 2>/dev/null); then echo \"${out%%$'\\n'*}\"; else echo usage; fi; }\n"
+            "t add 7.4.33; t add 7.4.33 --force; t add 7.4.33 --dry-run; t upgrade; t list; t list x\n"
+            "t remove 74; t remove 74 --dry-run; t switch a.test 74; t switch a.test 74 --no-reload; t sync x; t bogus\n")
+    r = slot_shell(code)
+    assert r.stdout.strip().split("\n") == ["build add 7.4.33", "build add 7.4.33", "usage", "usage", "list", "usage",
+                                            "remove 74", "usage", "switch a.test 74", "usage", "usage", "usage"], r.stdout
+    ok("phpslot arguments: an extra or missing argument (remove 74 --dry-run) stops the command; --force is ignored")
+
+
+def check_wp_backends():
+    if not shutil.which("perl"):
+        print("SKIP: WordPress PHP backend check (no perl)")
+        return
+    # the function ends after its perl heredoc, whose own closing braces sit at column 0
+    fn = block("inc/wpsetup.inc", "wp_php_config_backends() {", "WP_PHP_BACKENDS") + "}\n"
+    tmp = tempfile.mkdtemp()
+    try:
+        mixed, slot = Path(tmp, "mixed.conf"), Path(tmp, "slot.conf")
+        mixed.write_text("location ~ \\.php$ {\n  fastcgi_pass 127.0.0.1:9074;\n  location /a { fastcgi_pass 127.0.0.1:9000; }\n}\n")
+        slot.write_text("location ~ \\.php$ {\n  fastcgi_pass 127.0.0.1:9074;\n}\n")
+        r = shell(fn + f"wp_php_config_backends {slot} php; echo rc=$?\nwp_php_config_backends {mixed} php; echo rc=$?\n",
+                  WP_PHP_BACKEND="127.0.0.1:9074")
+        assert r.stdout.split()[:2] == ["127.0.0.1:9074", "rc=0"] and r.stdout.split()[2] != "rc=0", (r.stdout, r.stderr)
+        r = shell(fn + f"wp_php_config_backends {slot} php; echo rc=$?\n")
+        assert len(r.stdout.split()) == 1 and r.stdout.split()[0] != "rc=0", r.stdout
+    finally:
+        shutil.rmtree(tmp)
+    ok("menu 22 preflight: a slot site must pass PHP to its slot only, never to the primary as well")
 
 
 def main():
@@ -656,6 +1105,9 @@ def main():
     check_slot_wiring()
     check_render()
     check_admit()
+    check_icu_restore()
+    check_rollback()
+    check_remove()
     check_force_toggles()
     check_env_apply()
     check_preinstall()
@@ -665,6 +1117,8 @@ def main():
     check_clone_sync()
     check_switch()
     check_wp_select()
+    check_main()
+    check_wp_backends()
     print(f"{len(PASSED)} PHP slot checks passed")
 
 

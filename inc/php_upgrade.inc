@@ -174,7 +174,8 @@ fi
 # Lock PHP's non-base libraries after a successful build. The build is already
 # installed, so a failure warns with the command to rerun instead of aborting.
 php_libs_lock_warn() {
-  [[ "$PHP_LIBS_VERSIONLOCK" = [yY] && -f "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" ]] || return 0
+  # a slot build child skips this: phpslot locks once the slot is registered
+  [[ -z "${CMM_PHP_SLOT:-}" && "$PHP_LIBS_VERSIONLOCK" = [yY] && -f "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" ]] || return 0
   # report PHP-FPM slots that a library update already broke (inc/php_slot.inc)
   bash "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" lock && { ! declare -F php_slot_libs_check >/dev/null || php_slot_libs_check; return 0; }
   cecho "WARNING: PHP library version locks were not updated (status $?)." $boldyellow
@@ -483,6 +484,9 @@ php_upgrade_failed() {
   local status=$1 versionlock="${SCRIPT_DIR}/tools/php-libs-versionlock.sh"
   [[ "$php_upgrade_reported" = y ]] && return 0
   php_upgrade_reported=y
+  # Ctrl-C or a hangup also ends the tee that logs this build: writing to it must not
+  # kill this handler before the OpenSSL restore below
+  trap '' PIPE
   # an OpenSSL rebuild for PHP 7.4/8.0 that exited part way leaves its snapshot behind
   ! declare -F php_customssl_openssl_recover >/dev/null || php_customssl_openssl_recover
   [[ "$status" -eq 0 && "$php_maintenance_active" != y ]] && return 0
@@ -491,11 +495,16 @@ php_upgrade_failed() {
   case "$php_upgrade_stage" in
     prepare) cecho "  PHP files were not changed; the running PHP-FPM was not restarted." $boldyellow ;;
     install|installed) cecho "  New PHP files may be on disk; PHP-FPM was not restarted onto them." $boldyellow
-      cecho "  Rerun centmin.sh menu 5 after fixing the error; avoid restarting php-fpm until then." $boldyellow ;;
+      if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
+        cecho "  centmin-cli.sh phpslot puts an upgraded slot back on its previous build, or removes the service of a new one, next." $boldyellow
+      else
+        cecho "  Rerun centmin.sh menu 5 after fixing the error; avoid restarting php-fpm until then." $boldyellow
+      fi ;;
     restart) cecho "  The PHP-FPM restart onto the new build failed." $boldyellow ;;
     live) cecho "  The new PHP-FPM is running; a later step failed, see the log above." $boldyellow ;;
   esac
-  if ! php_fpm_serving; then
+  # a slot's service is started, restored or removed by its centmin-cli.sh phpslot parent
+  if [[ -z "${CMM_PHP_SLOT:-}" ]] && ! php_fpm_serving; then
     cecho "  WARNING: ${CMM_PHPFPM_UNIT:-php-fpm} is not running. After fixing the error, run: systemctl start ${CMM_PHPFPM_UNIT:-php-fpm}" $boldyellow
   fi
   if [[ "$php_libs_updated" = y || "$php_upgrade_stage" != prepare ]] && [[ -f "$versionlock" ]]; then
@@ -521,18 +530,19 @@ funct_phpupgrade() {
   export CMM_PHPFPM_RESTART_DEFERRED=y
   # helpers that abort with exit still get the report
   previous_trap=$(trap -p EXIT)
-  trap 'status=$?; php_trainer_unlock_build; php_upgrade_failed "$status"' EXIT
+  # the report runs the OpenSSL recovery, so it runs before the build lock is released
+  trap 'status=$?; php_upgrade_failed "$status"; php_trainer_unlock_build' EXIT
   # PHP builds never install from the MariaDB repo, so a broken or blocked
   # MariaDB mirror must not fail PHP dependency installs
   yum() { command yum --disablerepo=mariadb "$@"; }
   dnf() { command dnf --disablerepo=mariadb "$@"; }
   php_upgrade_main "$@"
   status=$?
-  php_trainer_unlock_build
   unset -f yum dnf
   unset CMM_PHPFPM_RESTART_DEFERRED
   eval "${previous_trap:-trap - EXIT}"
   [[ "$status" -eq 0 ]] || php_upgrade_failed "$status"
+  php_trainer_unlock_build
   return "$status"
 }
 
@@ -1266,11 +1276,12 @@ fi
     if [[ "${CMM_PHP_OPT_PAIR_READY:-n}" = y ]]; then
         time cmm_php_optimized_install
     else
-        time make install
+        # a slot installs into its own prefix only: INSTALL_ROOT from the environment or MAKEFLAGS is cleared
+        time make install ${CMM_PHP_SLOT:+INSTALL_ROOT=}
     fi
     ERR=$?
 
-if [[ "$ERR" -eq 0 && "${CMM_PHP_OPT_PAIR_READY:-n}" != y && "$STRIPPHP" = [yY] && "$PHPDEBUGMODE" != [yY] ]]; then
+if [[ "$ERR" -eq 0 && -z "${CMM_PHP_SLOT:-}" && "${CMM_PHP_OPT_PAIR_READY:-n}" != y && "$STRIPPHP" = [yY] && "$PHPDEBUGMODE" != [yY] ]]; then
     echo
     echo "strip PHP binary..."
     ls -lah /usr/local/bin/php
@@ -1904,7 +1915,7 @@ fi
 
 [[ -n "${CMM_PHP_SLOT:-}" ]] || phpiadmin
 
-if [[ "$zendopcacheon" = [yY] && "$OLD_OPCACHEPHP" != [yY] ]]; then
+if [[ -z "${CMM_PHP_SLOT:-}" && "$zendopcacheon" = [yY] && "$OLD_OPCACHEPHP" != [yY] ]]; then
     if [ -f "${CENTMINLOGDIR}/zendopcache_passfile.txt" ]; then
         cat "${CENTMINLOGDIR}/zendopcache_passfile.txt"
     fi

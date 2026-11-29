@@ -237,6 +237,14 @@ if [[ "$zendopcacheon" = [yY] ]]; then
 
 ZOPLUSSOCHECK=$(grep 'opcache.so' ${CONFIGSCANDIR}/zendopcache.ini)
 
+# a new PHP slot has no zendopcache.ini to carry over: start from the primary PHP's size
+# rather than the 40/80 MB template default, which the interned strings buffer fills
+if [[ -n "${CMM_PHP_SLOT:-}" && -z "$ZENDOPCACHE_EXISTMEMSIZE" && -f /etc/centminmod/php.d/zendopcache.ini ]]; then
+  # spaces around = are valid ini; the last setting PHP reads wins, zz-*.ini overrides included
+  ZENDOPCACHE_EXISTMEMSIZE=$(awk -F '=' '{ k = $1; gsub(/[[:space:]]/, "", k) } k == "opcache.memory_consumption" { v = $2; gsub(/[[:space:]]/, "", v); m = v + 0 } END { if (m) print m }' /etc/centminmod/php.d/*.ini)
+  [[ "$ZENDOPCACHE_EXISTMEMSIZE" =~ ^[1-9][0-9]*$ ]] || ZENDOPCACHE_EXISTMEMSIZE=''
+fi
+
 if [[ -z "$ZOPLUSSOCHECK" ]]; then
 
   echo
@@ -269,7 +277,10 @@ else
   fi  
   sed -i "s|^opcache.memory_consumption=.*|opcache.memory_consumption=$ZENDOPCACHE_EXISTMEMSIZE|" ${CONFIGSCANDIR}/zendopcache.ini
 
-# PHP 8.5+ has opcache built-in, comment out zend_extension line (after template copy)
+
+fi # lesszendopcachemem
+
+# PHP 8.5+ has opcache built-in, comment out zend_extension line (after either template copy)
 if [[ "$PHPMUVER" = '8.5' || "$PHPMUVER" = '8.6' ]]; then
   if [ -f ${CONFIGSCANDIR}/zendopcache.ini ]; then
     if grep -q '^zend_extension=.*opcache' ${CONFIGSCANDIR}/zendopcache.ini 2>/dev/null; then
@@ -279,13 +290,14 @@ if [[ "$PHPMUVER" = '8.5' || "$PHPMUVER" = '8.6' ]]; then
   fi
 fi
 
-fi # check if opcache.so exists in zendopcache.ini
-
   # PHP 7.2 and older carve interned strings and their hash table out of
   # opcache.memory_consumption, so a template interned_strings_buffer=64 with
   # a smaller transferred memory size fails with cannot allocate buffer for
-  # interned strings. Cap it at a quarter of opcache.memory_consumption
-  if [[ "$PHPMUVER" = 5.* || "$PHPMUVER" = '7.0' || "$PHPMUVER" = '7.1' || "$PHPMUVER" = '7.2' ]] && [[ "$ZENDOPCACHE_EXISTMEMSIZE" =~ ^[0-9]+$ ]]; then
+  # interned strings. Cap it at a quarter of opcache.memory_consumption.
+  # PHP slots get the same cap on every branch: newer PHP takes the buffer out of the
+  # same memory, and on AL8 a PHP 7.4 slot with 80 MB and a 64 MB buffer had none left
+  # for scripts
+  if [[ -n "${CMM_PHP_SLOT:-}" || "$PHPMUVER" = 5.* || "$PHPMUVER" = '7.0' || "$PHPMUVER" = '7.1' || "$PHPMUVER" = '7.2' ]] && [[ "$ZENDOPCACHE_EXISTMEMSIZE" =~ ^[0-9]+$ ]]; then
     ZENDOPCACHE_ISB=$(awk -F '=' '/^opcache.interned_strings_buffer=/ {print $2}' ${CONFIGSCANDIR}/zendopcache.ini)
     ZENDOPCACHE_ISB_MAX=$((ZENDOPCACHE_EXISTMEMSIZE / 4))
     if [[ "$ZENDOPCACHE_ISB" =~ ^[0-9]+$ && "$ZENDOPCACHE_ISB" -gt "$ZENDOPCACHE_ISB_MAX" ]]; then
@@ -294,7 +306,19 @@ fi # check if opcache.so exists in zendopcache.ini
     fi
   fi
 
-fi # zendopcacheon
+fi # check if opcache.so exists in zendopcache.ini
+
+# an existing PHP slot keeps its zendopcache.ini, which needs the same cap: read both
+# sizes from that file
+if [[ -n "${CMM_PHP_SLOT:-}" && -n "$ZOPLUSSOCHECK" && -f ${CONFIGSCANDIR}/zendopcache.ini ]]; then
+  ZENDOPCACHE_SLOTMEM=$(awk -F '=' '{ k = $1; gsub(/[[:space:]]/, "", k) } k == "opcache.memory_consumption" { v = $2 + 0 } END { print v + 0 }' ${CONFIGSCANDIR}/zendopcache.ini)
+  ZENDOPCACHE_ISB=$(awk -F '=' '{ k = $1; gsub(/[[:space:]]/, "", k) } k == "opcache.interned_strings_buffer" { v = $2 + 0 } END { print v + 0 }' ${CONFIGSCANDIR}/zendopcache.ini)
+  ZENDOPCACHE_ISB_MAX=$((ZENDOPCACHE_SLOTMEM / 4))
+  if [[ "$ZENDOPCACHE_SLOTMEM" -gt 0 && "$ZENDOPCACHE_ISB" -gt "$ZENDOPCACHE_ISB_MAX" ]]; then
+    echo -e "PHP slot $CMM_PHP_SLOT: capping opcache.interned_strings_buffer $ZENDOPCACHE_ISB -> $ZENDOPCACHE_ISB_MAX for opcache.memory_consumption=$ZENDOPCACHE_SLOTMEM\n"
+    sed -i -E "s|^opcache\.interned_strings_buffer[[:space:]]*=.*|opcache.interned_strings_buffer=$ZENDOPCACHE_ISB_MAX|" ${CONFIGSCANDIR}/zendopcache.ini
+  fi
+fi
 
     # cmservice php-fpm restart
     echo "*************************************************"
