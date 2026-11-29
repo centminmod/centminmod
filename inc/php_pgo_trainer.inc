@@ -4,10 +4,10 @@ php_trainer_error() {
   return 1
 }
 
-# Source preparation, configure and install all mutate the shared PHP tree.
-# Ordinary EL10 builds can share this lock. Replay/BOLT need exclusive use.
+# Source preparation, configure and install all mutate the shared PHP tree and
+# /opt/php-pgo-data. Ordinary builds on every EL version share this lock, so they
+# never block each other. Replay/BOLT need exclusive use.
 php_trainer_lock_build() {
-  [[ "${CENTOS_TEN:-}" = 10 ]] || return 0
   local lock=/run/centminmod-php-build.lock mode=-s replay=n
   if [[ ( "${PHP_PGO:-n}" = [yY] || "${PHP_PGO_ALWAYS:-n}" = [yY] ) && "${PHP_PGO_TRAINER:-legacy}" != legacy ]]; then
     replay=y
