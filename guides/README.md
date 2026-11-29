@@ -15,6 +15,7 @@ Practical guides for common Centmin Mod configurations and workflows.
 | [Anubis Bot Challenge for Nginx](nginx-anubis.md) | Nginx & Bots | 2026-11-09 | 2026-11-18 |
 | [MCP / SSE / LLM Reverse Proxy](nginx-mcp-proxy.md) | Nginx & AI | 2026-11-09 | 2026-11-09 |
 | [XenForo Guest Page Cache](xenforo-guest-page-cache.md) | Nginx & XenForo | 2026-11-19 | 2026-11-19 |
+| [Multiple PHP-FPM Versions (PHP-FPM Slots)](php-fpm-multi-version.md) | PHP | 2026-11-29 | 2026-11-29 |
 
 ---
 
@@ -168,3 +169,24 @@ Serve XenForo 2.3 pages to guests from a cache, with nginx's FastCGI cache or Xe
 - Checking HIT and BYPASS with curl, clearing and removing the cache
 - XenForo's page cache with its own Redis context
 - The shared CSRF token trade-off, and pitfalls such as turning off XenForo's gzip
+
+---
+
+### Multiple PHP-FPM Versions (PHP-FPM Slots)
+
+**File:** [php-fpm-multi-version.md](php-fpm-multi-version.md)
+
+Run extra PHP versions beside the main PHP, built by the same source compile as centmin.sh menu 5, and choose the PHP per site.
+
+**Use cases covered:**
+- An end-of-life PHP 7.4 or 8.0 for an older application next to PHP 8.5 for everything else
+- Testing a site on a newer PHP before upgrading the main PHP
+- New WordPress sites on a chosen PHP version through centmin.sh menu 22
+
+**Topics include:**
+- Supported PHP 7.2 to 8.6 versions per OS (EL8, EL9, EL10)
+- `centmin-cli.sh phpslot` add, upgrade, list, switch, sync and remove
+- Switching a vhost or WordPress site to a slot and back
+- Menu 22 slot choice and `WP_PHPSLOT`
+- Per-slot php.ini settings, OpenSSL and curl for PHP 7.4/8.0, reserved ports and library locks
+- Keeping end-of-life slots patched, limitations and troubleshooting
