@@ -225,6 +225,13 @@ if [[ ! -f /proc/user_beancounters ]]; then
             # centos 7
             touch /etc/sysctl.d/101-sysctl.conf
             if [[ "$(grep 'centminmod added' /etc/sysctl.d/101-sysctl.conf >/dev/null 2>&1; echo $?)" != '0' ]]; then
+              # nf_conntrack_helper defaults to 0 from kernel 4.7 and is gone from 6.0,
+              # so only EL7's 3.10 kernel needs it set. tcp_tw_recycle is not written:
+              # it was removed in kernel 4.12 and was already 0 by default on EL7.
+              NF_CTHELPER_SYSCTL=''
+              if [[ "$CENTOS_SEVEN" = '7' ]]; then
+                NF_CTHELPER_SYSCTL='net.netfilter.nf_conntrack_helper=0'
+              fi
 cat >> "/etc/sysctl.d/101-sysctl.conf" <<EOF
 # centminmod added
 kernel.pid_max=$TCP_PID_MAX
@@ -249,7 +256,6 @@ net.ipv4.tcp_max_syn_backlog=$TCP_BACKLOG
 net.ipv4.tcp_sack=1
 net.ipv4.tcp_syn_retries=3
 net.ipv4.tcp_synack_retries = 2
-net.ipv4.tcp_tw_recycle = 0
 net.ipv4.tcp_tw_reuse = 0
 net.ipv4.tcp_max_tw_buckets = 1440000
 vm.swappiness=10
@@ -272,7 +278,7 @@ net.ipv4.conf.default.secure_redirects = 0
 net.ipv4.conf.default.send_redirects = 0
 net.ipv4.icmp_echo_ignore_broadcasts = 1
 net.ipv4.icmp_ignore_bogus_error_responses = 1
-net.netfilter.nf_conntrack_helper=0
+$NF_CTHELPER_SYSCTL
 net.netfilter.nf_conntrack_max = $NF_CTMAX
 net.netfilter.nf_conntrack_tcp_timeout_established = 28800
 net.netfilter.nf_conntrack_generic_timeout = 60

@@ -2,7 +2,7 @@ phptuning() {
     # more tuning for php-fpm
     if [[ "${PHP_TUNING}" = [yY] && -f /usr/local/etc/php-fpm.conf ]]; then
         PHP_CPUCOUNT=$(grep -c "processor" /proc/cpuinfo)
-        if [[ "${PHP_CPUCOUNT}" -ge '4' && "${PHP_CPUCOUNT}" -lt '6' && "$TOTALMEM" -gt '1049576' && "$TOTALMEM" -le '2097152' ]]; then
+        if [[ "${PHP_CPUCOUNT}" -ge '4' && "${PHP_CPUCOUNT}" -lt '6' && "$TOTALMEM" -gt '1048576' && "$TOTALMEM" -le '2097152' ]]; then
             # min_spare_servers + (max_spare_servers - min_spare_servers) / 2
             # 6-4-2-6 formula
             PHP_MAXCHILDREN=$((${PHP_CPUCOUNT} * 6))
@@ -217,13 +217,13 @@ phpsededit() {
         PHP_UPLOADLIMIT='128M'
         PHP_REALPATHLIMIT='768k'
         PHP_REALPATHTTL='28800'
-    elif [[ "$TOTALMEM_PHP" -gt '524288' && "$TOTALMEM_PHP" -le '1049576' ]]; then
+    elif [[ "$TOTALMEM_PHP" -gt '524288' && "$TOTALMEM_PHP" -le '1048576' ]]; then
         ZOLIMIT='144'
         PHP_MEMORYLIMIT='160M'
         PHP_UPLOADLIMIT='160M'
         PHP_REALPATHLIMIT='768k'
         PHP_REALPATHTTL='28800'
-    elif [[ "$TOTALMEM_PHP" -gt '1049576' && "$TOTALMEM_PHP" -le '2097152' ]]; then
+    elif [[ "$TOTALMEM_PHP" -gt '1048576' && "$TOTALMEM_PHP" -le '2097152' ]]; then
         ZOLIMIT='160'
         PHP_MEMORYLIMIT='320M'
         PHP_UPLOADLIMIT='320M'

@@ -30,12 +30,12 @@ configure_autoptimize() {
 
 fastcgicache_zonesetup() {
   FASTCGICACHE_TOTALMEM=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-  if [[ "$FASTCGICACHE_TOTALMEM" -le '1049576' ]]; then
+  if [[ "$FASTCGICACHE_TOTALMEM" -le '1048576' ]]; then
     FASTCGICACHE_MEMSIZE=20
     FASTCGICACHE_MAXSIZE=30
     FASTCGICACHE_LOADERFILES=500
     FASTCGICACHE_LOADERTHRESHOLD=1000
-  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '1049576' && "$FASTCGICACHE_TOTALMEM" -le '2097152' ]]; then
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '1048576' && "$FASTCGICACHE_TOTALMEM" -le '2097152' ]]; then
     FASTCGICACHE_MEMSIZE=30
     FASTCGICACHE_MAXSIZE=60
     FASTCGICACHE_LOADERFILES=1000
@@ -70,12 +70,12 @@ fastcgicache_zonesetup() {
     FASTCGICACHE_MAXSIZE=480
     FASTCGICACHE_LOADERFILES=1000
     FASTCGICACHE_LOADERTHRESHOLD=2000
-  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '67108864' && "$FASTCGICACHE_TOTALMEM" -le '123217728' ]]; then
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '67108864' && "$FASTCGICACHE_TOTALMEM" -le '134217728' ]]; then
     FASTCGICACHE_MEMSIZE=300
     FASTCGICACHE_MAXSIZE=600
     FASTCGICACHE_LOADERFILES=1000
     FASTCGICACHE_LOADERTHRESHOLD=2000
-  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '123217728' && "$FASTCGICACHE_TOTALMEM" -le '268435456' ]]; then
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '134217728' && "$FASTCGICACHE_TOTALMEM" -le '268435456' ]]; then
     FASTCGICACHE_MEMSIZE=450
     FASTCGICACHE_MAXSIZE=900
     FASTCGICACHE_LOADERFILES=1000
@@ -1365,7 +1365,10 @@ fastcgi_cache_lock         on;
 fastcgi_cache_lock_age     5s;
 fastcgi_cache_lock_timeout 5s;
 fastcgi_cache_use_stale    error timeout invalid_header updating http_500;
-fastcgi_ignore_headers     Cache-Control Expires Set-Cookie;
+# Set-Cookie is not ignored: a response that sets a cookie is never cached,
+# so one visitor's cookie (a plugin session, for example) can't be replayed
+# to others from the cache
+fastcgi_ignore_headers     Cache-Control Expires;
 fastcgi_cache              $fastcgicache_name;
 fastcgi_no_cache           \$no_wpfastcgicache \$wpfcgi_nocachecookie \$wpfcgi_nocacheuri \$wpfcgi_request_nocache \$http_authorization;
 fastcgi_cache_bypass       \$no_wpfastcgicache \$wpfcgi_nocachecookie \$wpfcgi_nocacheuri \$wpfcgi_request_nocache \$http_authorization;

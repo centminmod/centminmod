@@ -4396,10 +4396,15 @@ for my $p (sort keys %active) {
     next unless defined $zone;
     my $new = render($php_template, { fastcgicache_name => $zone });
     my $old = $new; $old =~ s/ \$http_authorization(?=;)//g;
-    if ($safe_cache{$map_path} && matches($s, variants($new), variants($old))) {
+    # also match sites made before the template stopped ignoring Set-Cookie
+    my @stock = ($new, $old);
+    push @stock, map { (my $k = $_) =~ s/^([ \t]*fastcgi_ignore_headers[ \t]+Cache-Control[ \t]+Expires);/$1 Set-Cookie;/m; $k } ($new, $old);
+    if ($safe_cache{$map_path} && matches($s, map { variants($_) } @stock)) {
         $safe_cache{$p} = 1;
         my $changed = $s;
         $changed =~ s/^(\s*fastcgi_(?:no_cache|cache_bypass)\s+[^;\n]*)(;)/$1 . (index($1, '$http_authorization') >= 0 ? '' : ' $http_authorization') . $2/gme;
+        # never cache a response that sets a cookie: it would be replayed to other visitors
+        $changed =~ s/^([ \t]*fastcgi_ignore_headers[ \t]+Cache-Control[ \t]+Expires)[ \t]+Set-Cookie;/$1;/m;
         stage($p, $changed);
     } else { note("skip $p: customized FastCGI configuration or shared map"); }
 }
@@ -4841,6 +4846,13 @@ if [[ ! -f /proc/user_beancounters ]]; then
             # centos 7
             touch /etc/sysctl.d/101-sysctl.conf
             if [[ "$(grep 'centminmod added' /etc/sysctl.d/101-sysctl.conf >/dev/null 2>&1; echo $?)" != '0' ]]; then
+              # nf_conntrack_helper defaults to 0 from kernel 4.7 and is gone from 6.0,
+              # so only EL7's 3.10 kernel needs it set. tcp_tw_recycle is not written:
+              # it was removed in kernel 4.12 and was already 0 by default on EL7.
+              NF_CTHELPER_SYSCTL=''
+              if [[ "$CENTOS_SEVEN" = '7' ]]; then
+                NF_CTHELPER_SYSCTL='net.netfilter.nf_conntrack_helper=0'
+              fi
 cat >> "/etc/sysctl.d/101-sysctl.conf" <<EOF
 # centminmod added
 kernel.pid_max=65536
@@ -4862,7 +4874,6 @@ net.ipv4.tcp_max_syn_backlog=65536
 net.ipv4.tcp_sack=1
 net.ipv4.tcp_syn_retries=3
 net.ipv4.tcp_synack_retries = 2
-net.ipv4.tcp_tw_recycle = 0
 net.ipv4.tcp_tw_reuse = 0
 net.ipv4.tcp_max_tw_buckets = 1440000
 vm.swappiness=10
@@ -4885,7 +4896,7 @@ net.ipv4.conf.default.secure_redirects = 0
 net.ipv4.conf.default.send_redirects = 0
 net.ipv4.icmp_echo_ignore_broadcasts = 1
 net.ipv4.icmp_ignore_bogus_error_responses = 1
-net.netfilter.nf_conntrack_helper=0
+$NF_CTHELPER_SYSCTL
 net.netfilter.nf_conntrack_max = $NF_CTMAX
 net.netfilter.nf_conntrack_tcp_timeout_established = 28800
 net.netfilter.nf_conntrack_generic_timeout = 60
@@ -4953,6 +4964,12 @@ if [[ ! -f /proc/user_beancounters ]]; then
     if [[ -z "$(grep 'net.unix.max_dgram_qlen' /etc/sysctl.d/101-sysctl.conf)" ]]; then
       echo "net.unix.max_dgram_qlen = 4096" >> /etc/sysctl.d/101-sysctl.conf
       /sbin/sysctl --system >/dev/null 2>&1
+    fi
+    # older installs wrote keys that EL8+ kernels lack (tcp_tw_recycle) or
+    # already default to 0 (nf_conntrack_helper); drop them so sysctl stops
+    # reporting errors
+    if [[ "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]] && grep -qE '^net\.(ipv4\.tcp_tw_recycle|netfilter\.nf_conntrack_helper)[[:space:]]*=' /etc/sysctl.d/101-sysctl.conf; then
+      sed -i -E '/^net\.(ipv4\.tcp_tw_recycle|netfilter\.nf_conntrack_helper)[[:space:]]*=/d' /etc/sysctl.d/101-sysctl.conf
     fi
   fi
   if [[ "$CENTOS_SIX" = '6' && -f /etc/sysctl.conf ]]; then

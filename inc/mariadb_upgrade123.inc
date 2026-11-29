@@ -1311,7 +1311,7 @@ query_cache_strip_comments=0
 log_slow_filter =admin,filesort,filesort_on_disk,full_join,full_scan,query_cache,query_cache_miss,tmp_table,tmp_table_on_disk
 
 # Defragmenting unused space on InnoDB tablespace
-# removed in MariaDB 11.4 (MDEV-13529)
+# removed in MariaDB 11.1.0 (MDEV-30545)
 #innodb_defragment=1
 #innodb_defragment_n_pages=7
 #innodb_defragment_stats_accuracy=0
@@ -1360,7 +1360,7 @@ sed -i '/^slow_query_log/d' /etc/my.cnf
 sed -i '/^slow_query_log_file/d' /etc/my.cnf
 sed -i '/^long_query_time/d' /etc/my.cnf
 
-# removed in MariaDB 11.4 (MDEV-13529)
+# removed in MariaDB 11.1.0 (MDEV-30545)
 sed -i 's|^innodb_defragment|#innodb_defragment|g' /etc/my.cnf
 
 # removed deprecated variables in MariaDB 12.3

@@ -1045,6 +1045,7 @@ fi
             # time git clone https://github.com/01org/php_pgo_training_scripts php_pgo_training_scripts
             popd
             GET_ROOT_PASS=$(awk -F "=" '/password/ {print $2}' /root/.my.cnf | sed -e "s|'||g")
+            chmod 600 "$DIR_TMP/php_pgo_training_scripts/constants.php"
             sed -i "s|define('DB_PASSWORD', 'root');|define('DB_PASSWORD', '$GET_ROOT_PASS');|" "$DIR_TMP/php_pgo_training_scripts/constants.php"
             ./sapi/cli/php "$DIR_TMP/php_pgo_training_scripts/init.php"
             # Issue #1 Fix: Use PHP_PGO_TRAINRUNS variable consistently (first run)
@@ -1092,6 +1093,7 @@ fi
             git pull
             popd
             GET_ROOT_PASS=$(awk -F "=" '/password/ {print $2}' /root/.my.cnf | sed -e "s|'||g")
+            chmod 600 "$DIR_TMP/php_pgo_training_scripts/constants.php"
             sed -i "s|define('DB_PASSWORD', 'root');|define('DB_PASSWORD', '$GET_ROOT_PASS');|" "$DIR_TMP/php_pgo_training_scripts/constants.php"
             ./sapi/cli/php "$DIR_TMP/php_pgo_training_scripts/init.php"
             # Issue #1 Fix: Use PHP_PGO_TRAINRUNS variable consistently (subsequent run)
@@ -1127,6 +1129,16 @@ fi
               echo "./sapi/cgi/php-cgi -T20 /opt/phpbench/detailed_benchmark.php"
               time ./sapi/cgi/php-cgi -T20 /opt/phpbench/detailed_benchmark.php
             fi
+        fi
+        # put the DB_PASSWORD placeholder back and drop stashes from earlier
+        # runs (git stash above saved the edited file), so the MySQL root
+        # password doesn't stay in the clone or its .git objects
+        if [ -d "$DIR_TMP/php_pgo_training_scripts/.git" ]; then
+          pushd "$DIR_TMP/php_pgo_training_scripts" >/dev/null
+          git checkout -- constants.php
+          git stash clear
+          git gc --prune=now --quiet
+          popd >/dev/null
         fi
         echo "make prof-clean"
         time make prof-clean || { echo "ERROR: PHP PGO prof-clean failed; installation stopped." >&2; exit 1; }

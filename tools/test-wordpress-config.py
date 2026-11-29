@@ -276,6 +276,7 @@ def check_migration():
         ("FastCGI custom mobile exclusion", "", "fastcgi-custom-mobile"),
         ("FastCGI customized map include", "", "fastcgi-custom-map-include"),
         ("FastCGI legacy keepalive on", "", "fastcgi-legacy-keepconn"),
+        ("FastCGI after Authorization update", "", "fastcgi-auth-done"),
         ("Redis root defaults", "", "redis-default"), ("Redis subdirectory defaults", "/blog", "redis-default"),
         ("root defaults", "", "ok"), ("subdirectory defaults", "/blog", "ok"),
         ("nested defaults", "/sites/news", "ok"), ("custom wpsecure", "", "custom-security"),
@@ -412,7 +413,10 @@ def check_migration():
             if mode == "fastcgi-custom-map-include":
                 put("wpfastcgi_cache_map_include_mobile.conf", "~CustomMobile 1;\n")
             php = render(heredoc(fastcgi, "php-fastcgicache.conf", "HFF"))
-            old_php = php.replace(" $http_authorization;", ";")
+            # stock sites were made while the template still ignored Set-Cookie
+            stock_php = re.sub(r"^(\s*fastcgi_ignore_headers\s+Cache-Control Expires);", r"\1 Set-Cookie;", php, count=1, flags=re.M)
+            assert stock_php != php, "historical Set-Cookie fixture not applied"
+            old_php = stock_php if mode == "fastcgi-auth-done" else stock_php.replace(" $http_authorization;", ";")
             if mode == "fastcgi-legacy-keepconn":
                 # sites made before the template commented out fastcgi_keep_conn
                 old_php = re.sub(r"^(\s*)#(fastcgi_keep_conn\s+on;)", r"\1\2", old_php, flags=re.M)
@@ -519,13 +523,18 @@ def check_migration():
                 if mode == "custom-php":
                     expected -= {php_path}
                 if mode in ("ok", "redis-default", "comments", "include-comment", "include-text", "compat-tail", "custom-map", "custom-redis", "custom-php", "upstream-256k",
-                            "ssl-default", "ssl-live", "tcp-wpsc", "tcp-all", "fastcgi-default", "fastcgi-mobile", "fastcgi-legacy-keepconn"):
+                            "ssl-default", "ssl-live", "tcp-wpsc", "tcp-all", "fastcgi-default", "fastcgi-mobile", "fastcgi-legacy-keepconn",
+                            "fastcgi-auth-done"):
                     expected.add(secure)
             assert updated == expected, (label, sorted(map(str, updated)), sorted(map(str, expected)), result.stdout, result.stderr)
             if mode == "fastcgi-legacy-keepconn":
                 migrated = php_path.read_text(encoding="utf-8")
                 assert re.search(r"^\s*fastcgi_keep_conn\s+on;", migrated, re.M), label
                 assert "$http_authorization" in migrated, label
+            if php_path in updated:
+                migrated = php_path.read_text(encoding="utf-8")
+                assert re.search(r"^\s*fastcgi_ignore_headers\s+Cache-Control Expires;$", migrated, re.M), (label, "Set-Cookie still ignored")
+                assert migrated.count("$http_authorization") == 2, (label, "Authorization bypass missing or doubled")
             assert result.stderr == "", (label, result.stderr)
             assert not (base / "python-called").exists(), label
             if mode in ("stopped", "disabled", "locked", "no-wordpress"):

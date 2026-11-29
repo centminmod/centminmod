@@ -2250,6 +2250,12 @@ if [[ ! -f /proc/user_beancounters ]]; then
             if [[ "$(grep 'hashsize' /etc/rc.local >/dev/null 2>&1; echo $?)" != '0' ]]; then
               echo "echo 65536 > /sys/module/nf_conntrack/parameters/hashsize" >> /etc/rc.local
             fi
+            # nf_conntrack_helper defaults to 0 from kernel 4.7 and is gone from 6.0,
+            # so only EL7's 3.10 kernel needs it set (tcp_tw_recycle is gated below).
+            NF_CTHELPER_SYSCTL=''
+            if [[ "$CENTOS_SEVEN" = '7' ]]; then
+              NF_CTHELPER_SYSCTL='net.netfilter.nf_conntrack_helper=0'
+            fi
 cat >> "/etc/sysctl.d/101-sysctl.conf" <<EOF
 # centminmod added
 kernel.pid_max=$TCP_PID_MAX
@@ -2293,7 +2299,7 @@ net.ipv4.conf.default.secure_redirects = 0
 net.ipv4.conf.default.send_redirects = 0
 net.ipv4.icmp_echo_ignore_broadcasts = 1
 net.ipv4.icmp_ignore_bogus_error_responses = 1
-net.netfilter.nf_conntrack_helper=0
+$NF_CTHELPER_SYSCTL
 net.nf_conntrack_max = 524288
 net.netfilter.nf_conntrack_tcp_timeout_established = 28800
 net.netfilter.nf_conntrack_generic_timeout = 60

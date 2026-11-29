@@ -4007,6 +4007,24 @@ gcc -c -Q -march=${march_flag}${PHPEXTRA_CFLAGS} --help=target | grep -E 'mtune|
     export CFLAGS="-O2 $PHP_MTUNEOPT -pipe${SET_PHPEXTRA_CFLAGS}"
     echo "export CXXFLAGS=\"$CFLAGS\""
     export CXXFLAGS="$CFLAGS"
+  elif [[ "$(uname -m)" = 'x86_64' && "$CPUVENDOR" = 'AuthenticAMD' ]] && [[ "$CLANG_PHP" = [nN] ]]; then
+    # AMD models without a znver rule above (Zen 5 and newer, bdver*) get the
+    # same -march as znver1-4 and nginx instead of the generic -O2 fallback.
+    # Explicit CFLAGS/CXXFLAGS are kept, as in that fallback.
+    CCM=64
+    PHP_MTUNEOPT="-m${CCM} -march=${MARCH_TARGET}"
+    PHP_AMD_OPTLEVEL='-O3'
+    # if only 1 or 2 cpu threads use -O2 to keep compile times sane
+    if [[ "$(grep -c "processor" /proc/cpuinfo)" -le '2' ]]; then
+      PHP_AMD_OPTLEVEL='-O2'
+    fi
+    PHP_AMD_FLAGS="${PHP_AMD_OPTLEVEL} $PHP_MTUNEOPT -pipe${SET_PHPEXTRA_CFLAGS}"
+    # each default comes from the generated flags, so a C-only option in an
+    # explicit CFLAGS (e.g. -std=gnu17) never reaches CXXFLAGS
+    export CFLAGS="${CFLAGS:-$PHP_AMD_FLAGS}"
+    export CXXFLAGS="${CXXFLAGS:-$PHP_AMD_FLAGS}"
+    echo "export CFLAGS=\"$CFLAGS\""
+    echo "export CXXFLAGS=\"$CXXFLAGS\""
   else
     PHP_MTUNEOPT=""
     if [[ "$CLANG_PHP" != [yY] ]]; then
@@ -4982,6 +5000,7 @@ fi
             GET_ROOT_PASS=$(awk -F "=" '/password/ {print $2}' /root/.my.cnf | sed -e "s|'||g")
             echo "ls -lah $DIR_TMP/php_pgo_training_scripts"
             ls -lah "$DIR_TMP/php_pgo_training_scripts"
+            chmod 600 "$DIR_TMP/php_pgo_training_scripts/constants.php"
             sed -i "s|define('DB_PASSWORD', 'root');|define('DB_PASSWORD', '$GET_ROOT_PASS');|" "$DIR_TMP/php_pgo_training_scripts/constants.php"
             ./sapi/cli/php "$DIR_TMP/php_pgo_training_scripts/init.php"
 
@@ -5052,6 +5071,7 @@ fi
             git pull
             popd
             GET_ROOT_PASS=$(awk -F "=" '/password/ {print $2}' /root/.my.cnf | sed -e "s|'||g")
+            chmod 600 "$DIR_TMP/php_pgo_training_scripts/constants.php"
             sed -i "s|define('DB_PASSWORD', 'root');|define('DB_PASSWORD', '$GET_ROOT_PASS');|" "$DIR_TMP/php_pgo_training_scripts/constants.php"
             ./sapi/cli/php "$DIR_TMP/php_pgo_training_scripts/init.php"
 
@@ -5110,6 +5130,16 @@ fi
                 time ./sapi/cgi/php /opt/phpbench/detailed_benchmark.php
               fi
             fi
+        fi
+        # put the DB_PASSWORD placeholder back and drop stashes from earlier
+        # runs (git stash above saved the edited file), so the MySQL root
+        # password doesn't stay in the clone or its .git objects
+        if [ -d "$DIR_TMP/php_pgo_training_scripts/.git" ]; then
+          pushd "$DIR_TMP/php_pgo_training_scripts" >/dev/null
+          git checkout -- constants.php
+          git stash clear
+          git gc --prune=now --quiet
+          popd >/dev/null
         fi
         echo "make prof-clean"
         time make prof-clean || { echo "ERROR: PHP PGO prof-clean failed; installation stopped." >&2; return 1; }

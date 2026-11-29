@@ -23,10 +23,15 @@ read -ep "Zend OPCache: minimise Zend OPcache memory usage ? Recommended if less
 fi
 
 	else
-	lessmem='y'
-	lessphpmem='y'
-	lessxcachemem='y'
-	lessapcmem='y'
-	lesszendopcachemem='y'
+	# Unattended installs use the full php-fpm.conf and zendopcache.ini
+	# templates; phpfpm_children_auto then sizes pm.max_children by CPU
+	# threads. ./centmin.sh install (the installer path) never kept the old
+	# 'y' values because questions() runs in its own '{ alldownloads } | tee'
+	# subshell, so only menu installs got the 8-child min templates.
+	lessmem='n'
+	lessphpmem='n'
+	lessxcachemem='n'
+	lessapcmem='n'
+	lesszendopcachemem='n'
 	fi #unattended
 }
