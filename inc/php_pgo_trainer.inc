@@ -154,7 +154,7 @@ php_trainer_artifact() (
 )
 
 php_trainer_bundle() {
-  local work=$1 mode=$2 version=0.1.0-rc.3 digest='97d62463738cc13c96a18632f30a5791ec5bf92dfe4bc89432f8f270828106a7'
+  local work=$1 mode=$2 version=0.1.0-rc.4 digest='29c90e0943c86000d38614d16983d7dcf20db7ce182676591adf1bba932c2b37'
   local name="php-pgo-trainer-$version" archive url
   url="https://github.com/centminmod-org/php-pgo-trainer/releases/download/v$version/$name.tar.gz"
   archive=$(php_trainer_artifact /var/cache/centminmod/php-pgo-trainer "$name.tar.gz" \

@@ -4544,46 +4544,35 @@
 # 23. PHP PGO & PERFORMANCE SETTINGS
 ################################################################################
 
-# PHP Profile Guided Optimization (PGO)
-# Enable PGO for 5-15% PHP performance improvement via training-based optimization
-# REQUIREMENTS:
-#   - Minimum: 2+ CPU cores (override with PHP_PGO_ALWAYS='y')
-#   - Memory: 4GB+ recommended for PGO compilation
-#   - Time: ~2-3x longer compilation (includes training runs)
-# AUTO-BEHAVIOR:
-#   - PHP 7.0-8.1: Falls back to GCC 12 (workaround GCC 13+ PGO bug)
-#   - PHP 8.2+: Uses GCC 13/14 with PGO fixes
-#   - Version Label: Appends "-pgo" to PHP version string (controlled by PHP_PGO_APPEND_LABEL)
-# GCC VERSION SELECTION (Auto-selected):
-#   - EL8 PHP <=8.1: gcc-toolset-12 (PHP_PGO_FALLBACK_GCC='y')
-#   - EL9 PHP <=8.1: gcc-toolset-12 (PHP_PGO_FALLBACK_GCC='y')
-#   - EL10 PHP <=8.1: gcc-toolset-12 (PHP_PGO_FALLBACK_GCC='y')
-#   - Ultra-conservative: gcc-toolset-11 (PHP_PGO_FALLBACK_GCC11='y')
-# TRAINING PROCESS:
-#   - Training Runs: Controlled by PHP_PGO_TRAINRUNS (default: 10 iterations)
-#   - Profile Data: Stored in .gcda files during training
-#   - Recompilation: Optimizes binary using collected profile data
-# Reference: https://software.intel.com/en-us/blogs/2015/10/09/pgo-let-it-go-php
-# Related: PHP_PGO_FALLBACK_GCC, PHP_PGO_FALLBACK_GCC11, PHP_PGO_TRAINRUNS, PHP_PGO_APPEND_LABEL
-# Git History: First added 2016-10-01 (8add4514), Last modified 2024-09-29 (43264a84)
-#PHP_PGO='n'  
+# PHP profile-guided optimization (PGO)
+# PGO is off by default. Setting PHP_PGO='y' alone selects the legacy CGI
+# trainer. PHP_PGO_TRAINRUNS controls its training iterations. PGO normally
+# requires two logical CPUs. PHP_PGO_ALWAYS='y' also enables it on one CPU.
+#
+# To train through PHP-FPM and OPcache, add the three settings below to
+# /etc/centminmod/custom_config.inc before installing PHP or using menu 5.
+# Replay supports PHP 8.3.x through 8.6.x with GCC 15 on x86-64 EL10.
+# Use your own absolute path to a manifest for a disposable staging copy.
+# Choose representative guest routes and reserve other pages for evaluation.
+#PHP_PGO='y'
+#PHP_PGO_TRAINER='replay'
+#PHP_PGO_REPLAY_MANIFEST='/srv/php-training/guest.json'
+#
+# Optional BOLT pass on the final PHP-FPM binary. With replay PGO, BOLT
+# uses the same manifest. For BOLT alone, set PHP_BOLT_REPLAY_MANIFEST too.
+# The build checks for perf, perf2bolt, llvm-bolt and usable user-space
+# branch stacks. The build log reports whether BOLT was applied or skipped.
+#PHP_BOLT='y'
+#PHP_BOLT_REPLAY_MANIFEST='/srv/php-training/guest.json'
+#
+# For an offline build, supply the exact trainer release pinned by Centmin Mod.
+#PHP_PGO_TRAINER_ARCHIVE='/srv/php-training/php-pgo-trainer-0.1.0-rc.4.tar.gz'
 
-# PHP PGO Fallback to GCC 12
-# Use gcc-toolset-12 instead of GCC 13+ for PHP PGO builds (workaround GCC 13+ PGO bug)
-# AUTO-BEHAVIOR:
-#   - EL8 >=8.7: Falls back to gcc-toolset-12 for PHP 7.0-8.4 PGO builds
-#   - EL9 >=9.1: Falls back to gcc-toolset-12 for PHP 7.4-8.4 PGO builds
-#   - EL10: Falls back to gcc-toolset-12 for PHP 7.4-8.4 PGO builds
-# KNOWN ISSUES WITH GCC 13+:
-#   - PGO training corruption on PHP 7.4-8.1
-#   - Profile data misalignment causing segfaults
-#   - GCC 12 provides stable PGO for all PHP versions
-# OVERRIDES:
-#   - PHP_PGO_FALLBACK_GCC11='y': Ultra-conservative fallback to gcc-toolset-11 (PHP <=8.1)
-#   - Takes precedence over PHP_PGO_FALLBACK_GCC if both enabled
-# DEFAULT STATE: 'y' (enabled) for maximum PGO reliability
-# Related: PHP_PGO, PHP_PGO_FALLBACK_GCC11, DEVTOOLSETTWELVE
-# Git History: Added 2024-09-29 (43264a84)
+# GCC 12 fallback for legacy PGO
+# This setting applies when PHP uses the older compiler-selection path.
+# With GCC Toolset 15 selected for PHP 8.3.x through 8.6.x, the default 'y'
+# here still permits a GCC 15 build. FPM replay checks the configured compiler.
+# For older PHP builds, PHP_PGO_FALLBACK_GCC11 can take precedence (see below).
 #PHP_PGO_FALLBACK_GCC='y'  
 
 # PHP PGO Fallback to GCC 11
@@ -4620,8 +4609,8 @@
 # Git History: Added 2019-04-04 (b67d33ad)
 #PHP_PGO_ALWAYS='n'  
 
-# PHP PGO Training Runs
-# Number of training iterations during PGO profile collection phase
+# Legacy CGI PGO training runs
+# FPM replay takes route weights and round counts from its staging manifest.
 # TRAINING PROCESS:
 #   - Each run executes PHP test suite to collect execution profiles
 #   - Profile data merged across all runs for optimization
@@ -4635,7 +4624,7 @@
 #   - 5 runs: ~30-45 minutes total PGO compilation
 #   - 10 runs: ~45-60 minutes total PGO compilation
 #   - 20 runs: ~60-90 minutes total PGO compilation
-# APPLIES TO: PHP 7.0+ PGO builds
+# APPLIES TO: Legacy CGI PGO builds
 # Related: PHP_PGO, PHP_PGO_ALWAYS, LOWMEM_INSTALL
 # Git History: Added 2018-12-02 (a65b2806)
 #PHP_PGO_TRAINRUNS='10'  
