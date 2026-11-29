@@ -196,6 +196,25 @@ def check_php_preflight():
             (conf / "default_phpupstream.conf").write_text(upstream_stock.replace("server 127.0.0.1:9000;", "server " + upstream), encoding="utf-8")
             result = shell(helper + "\nwp_php_preflight\n", **{**defaults, **overrides})
             assert (result.returncode == 0) == allowed, (label, result.stdout, result.stderr)
+        # PHP-FPM slot backends (inc/php_slot.inc wp_php_select sets WP_PHP_*)
+        slot_php = php_stock.replace("fastcgi_pass dft_php;", "fastcgi_pass 127.0.0.1:9074;")
+        slot = {"WP_PHP_CLI": str(base / "bin/php"), "WP_PHP_CONF": "php74.conf", "WP_PHP_PORT": "9074",
+                "WP_PHP_FPM": "/usr/local/php74/sbin/php-fpm", "WP_PHP_BACKEND": "127.0.0.1:9074",
+                "FPM_EXE_TARGET": "/usr/local/php74/sbin/php-fpm", "CLI_VERSION": "70433",
+                "FPM_VERSION": "PHP 7.4.33 (fpm-fcgi) (built: test)",
+                "SS_OUTPUT": 'LISTEN 0 128 127.0.0.1:9074 0.0.0.0:* users:(("php-fpm",pid=4242,fd=8))'}
+        slot_cases = (
+            ("PHP slot backend", True, {}, slot_php),
+            ("PHP slot include on another slot port", False, {}, slot_php.replace("9074;", "9080;")),
+            ("PHP slot backend without WP_PHP_BACKEND", False, {"WP_PHP_BACKEND": ""}, slot_php),
+            ("PHP slot backend is compared, not matched", False, {"WP_PHP_BACKEND": "127.0.0.1:90.*"}, slot_php),
+            ("PHP slot port served by the primary binary", False, {"FPM_EXE_TARGET": "/usr/local/sbin/php-fpm"}, slot_php),
+            ("PHP slot listener only on the primary port", False, {"SS_OUTPUT": defaults["SS_OUTPUT"]}, slot_php),
+        )
+        for label, allowed, overrides, text in slot_cases:
+            (conf / "php74.conf").write_text(text, encoding="utf-8")
+            result = shell(helper + "\nwp_php_preflight\n", **{**defaults, **slot, **overrides})
+            assert (result.returncode == 0) == allowed, (label, result.stdout, result.stderr)
         variants = (
             ("stock upstream", True, php_stock, upstream_stock, {}),
             ("enabled FastCGI keepalive", True, php_stock.replace("#fastcgi_keep_conn on;", "fastcgi_keep_conn on;"), upstream_stock, {}),

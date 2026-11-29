@@ -6128,6 +6128,12 @@
 # Git History: First added 2015-12-02 (a5fdbce7), Last modified 2016-02-15 (7240145c)
 #WPPLUGINS_ALL='n'  
 
+# WordPress PHP-FPM Slot
+# PHP for new menu 22 WordPress sites when PHP-FPM slots exist (centmin-cli.sh phpslot):
+# a slot number such as '74' serves the site from that slot's PHP-FPM, 'primary' from the
+# main PHP. Unset, menu 22 asks when a running slot of PHP 7.4 or newer exists.
+#WP_PHPSLOT='74'
+
 # WordPress Cache Enabler Query String
 # Cache Enabler plugin cache query string inclusion/exclusion
 # Reference: https://community.centminmod.com/posts/85893/

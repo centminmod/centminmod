@@ -5491,6 +5491,10 @@ if [[ "$INITIALINSTALL" != [yY] ]]; then
   cmsec_prewarm_cronsetup
   autoupdate_cronsetup
   fix_wordpress_accept_encoding
+  # PHP-FPM slots (inc/php_slot.inc): regenerate their nginx includes after a php.conf change
+  if [[ -d /etc/centminmod/php-slots ]] && declare -F php_slot_nginx_sync >/dev/null; then
+    php_slot_nginx_sync >/dev/null 2>&1 || echo "warning: PHP slot nginx includes not regenerated; run: centmin-cli.sh phpslot sync"
+  fi
   normalize_accept_encoding
   elnine_perl_check
   rsync_backport_install

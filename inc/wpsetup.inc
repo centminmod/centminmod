@@ -28,7 +28,7 @@ while (pos($text) < length($text)) {
                 @args == 1 && $args[0] eq '/usr/local/nginx/conf/503include-only.conf';
         } elsif ($name eq 'fastcgi_pass' || ($mode eq 'upstream' && $name eq 'server')) {
             die "Unverifiable backend in $path\n" unless $end eq ';' && @args &&
-                $args[0] =~ /^(?:127\.0\.0\.1:9000|dft_php)$/ &&
+                ($args[0] =~ /^(?:127\.0\.0\.1:9000|dft_php)$/ || (defined $ENV{WP_PHP_BACKEND} && $args[0] eq $ENV{WP_PHP_BACKEND})) &&
                 ($name ne 'fastcgi_pass' || @args == 1);
             push @backends, $args[0];
         }
@@ -57,7 +57,7 @@ wp_php_config_norm() {
 
 wp_php_preflight() {
   local cli_version fpm_version fpm_pid fpm_exe php_backend upstream_servers stock_php nginx_dump
-  if ! cli_version=$(command php -n -r 'echo PHP_VERSION_ID;' 2>/dev/null) ||
+  if ! cli_version=$(command "${WP_PHP_CLI:-php}" -n -r 'echo PHP_VERSION_ID;' 2>/dev/null) ||
      [[ ! "$cli_version" =~ ^[0-9]{5,6}$ ]] || (( 10#$cli_version < 70400 )); then
     echo "WordPress 7 requires PHP 7.4 or newer for WP-CLI."
     echo "Unable to verify a supported CLI PHP version (PHP_VERSION_ID=${cli_version:-unavailable})."
@@ -66,8 +66,8 @@ wp_php_preflight() {
   fi
 
   # Tuning such as keepalive, timeouts and buffers does not change the backend.
-  if ! php_backend=$(wp_php_config_backends /usr/local/nginx/conf/php.conf php); then
-    echo "Cannot verify every PHP-FPM backend used by php.conf."
+  if ! php_backend=$(wp_php_config_backends "/usr/local/nginx/conf/${WP_PHP_CONF:-php.conf}" php); then
+    echo "Cannot verify every PHP-FPM backend used by ${WP_PHP_CONF:-php.conf}."
     echo "Aborting WordPress setup before creating a site; existing configuration was not changed."
     return 1
   fi
@@ -90,10 +90,10 @@ wp_php_preflight() {
   # Read the executable serving the generated backend, including an old running
   # executable after a PHP upgrade, instead of trusting the installed binary.
   # Older iproute2 prints ("php-fpm",PID,FD), without the pid=/fd= labels.
-  fpm_pid=$(ss -lntp 'sport = :9000' 2>/dev/null | awk '$4 == "127.0.0.1:9000" { print; exit }' | sed -n 's/.*users:(("[^"]*",\(pid=\)\{0,1\}\([0-9][0-9]*\),\(fd=\)\{0,1\}[0-9][0-9]*).*/\2/p')
+  fpm_pid=$(ss -lntp "sport = :${WP_PHP_PORT:-9000}" 2>/dev/null | awk -v listener="127.0.0.1:${WP_PHP_PORT:-9000}" '$4 == listener { print; exit }' | sed -n 's/.*users:(("[^"]*",\(pid=\)\{0,1\}\([0-9][0-9]*\),\(fd=\)\{0,1\}[0-9][0-9]*).*/\2/p')
   if [[ "$fpm_pid" =~ ^[0-9]+$ && -x "/proc/$fpm_pid/exe" ]]; then
     fpm_exe=$(readlink "/proc/$fpm_pid/exe" 2>/dev/null) || fpm_exe=''
-    if [[ "$fpm_exe" = '/usr/local/sbin/php-fpm' || "$fpm_exe" = '/usr/local/sbin/php-fpm (deleted)' ]]; then
+    if [[ "$fpm_exe" = "${WP_PHP_FPM:-/usr/local/sbin/php-fpm}" || "$fpm_exe" = "${WP_PHP_FPM:-/usr/local/sbin/php-fpm} (deleted)" ]]; then
       fpm_version=$("/proc/$fpm_pid/exe" -n -v 2>/dev/null) || fpm_version=''
     fi
   fi
@@ -101,7 +101,7 @@ wp_php_preflight() {
      (( 10#${BASH_REMATCH[1]} > 7 || (10#${BASH_REMATCH[1]} == 7 && 10#${BASH_REMATCH[2]} >= 4) )); then
     return 0
   fi
-  echo "WordPress 7 requires PHP-FPM 7.4 or newer at 127.0.0.1:9000."
+  echo "WordPress 7 requires PHP-FPM 7.4 or newer at 127.0.0.1:${WP_PHP_PORT:-9000}."
   echo "Unable to verify a supported running FPM version: ${fpm_version%%$'\n'*}"
   echo "Check the running PHP-FPM service; CLI PHP alone does not establish the web PHP version."
   echo "Aborting WordPress setup before creating a site."
@@ -445,6 +445,8 @@ fi
 }
 
 wpacctsetup() {
+# PHP-FPM slots (inc/php_slot.inc): pick the PHP for this site before the preflight checks it
+declare -F wp_php_select >/dev/null && { wp_php_select || return 1; }
 wp_php_preflight || return 1
 PUREUSER=nginx
 PUREGROUP=nginx
@@ -529,6 +531,8 @@ if [[ "$VPS_IPSIX_CHECK_DISABLE_DEBUG" = [yY] ]]; then
 fi
 
 wpinstall
+# WP-CLI (a phar) runs under the first php in PATH: use the site's PHP slot when one was picked
+[[ -z "${WP_PHPSLOT_ID:-}" ]] || export PATH="/usr/local/php${WP_PHPSLOT_ID}/bin:$PATH"
   WPSALT=$(/usr/bin/openssl rand -base64 21 | tr -dc 'a-zA-Z0-9')
   WPSALTB=$(/usr/bin/openssl rand -base64 14 | tr -dc 'a-zA-Z0-9')
   WPN=$RANDOM
@@ -3416,6 +3420,9 @@ cecho "-------------------------------------------------------------" $boldyello
 if [ -f "${SCRIPT_DIR}/tools/autoprotect.sh" ]; then
   "${SCRIPT_DIR}/tools/autoprotect.sh"
 fi
+
+# a site on a PHP slot: point its vhost files at the slot once autoprotect has written its include
+[[ -z "${WP_PHPSLOT_ID:-}" ]] || php_slot_vhost_switch "$vhostname" "$WP_PHPSLOT_ID" --no-reload || return 1
 
 cmservice nginx reload
 echo

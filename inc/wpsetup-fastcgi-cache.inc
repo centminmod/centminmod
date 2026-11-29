@@ -428,6 +428,8 @@ fi
 }
 
 fc_wpacctsetup() {
+# PHP-FPM slots (inc/php_slot.inc): pick the PHP for this site before the preflight checks it
+declare -F wp_php_select >/dev/null && { wp_php_select || return 1; }
 wp_php_preflight || return 1
 PUREUSER=nginx
 PUREGROUP=nginx
@@ -512,6 +514,8 @@ if [[ "$VPS_IPSIX_CHECK_DISABLE_DEBUG" = [yY] ]]; then
 fi
 
 fc_wpinstall
+# WP-CLI (a phar) runs under the first php in PATH: use the site's PHP slot when one was picked
+[[ -z "${WP_PHPSLOT_ID:-}" ]] || export PATH="/usr/local/php${WP_PHPSLOT_ID}/bin:$PATH"
   WPSALT=$(/usr/bin/openssl rand -base64 21 | tr -dc 'a-zA-Z0-9')
   WPSALTB=$(/usr/bin/openssl rand -base64 14 | tr -dc 'a-zA-Z0-9')
   WPN=$RANDOM
@@ -3869,6 +3873,9 @@ cecho "-------------------------------------------------------------" $boldyello
 if [ -f "${SCRIPT_DIR}/tools/autoprotect.sh" ]; then
   "${SCRIPT_DIR}/tools/autoprotect.sh"
 fi
+
+# a site on a PHP slot: point its vhost files at the slot once autoprotect has written its include
+[[ -z "${WP_PHPSLOT_ID:-}" ]] || php_slot_vhost_switch "$vhostname" "$WP_PHPSLOT_ID" --no-reload || return 1
 
 cmservice nginx reload
 echo
