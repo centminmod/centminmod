@@ -33,6 +33,14 @@ check_pythonthree_six() {
 }
 
 libzip_remove() {
+  # a PHP slot build never removes a libzip the primary PHP may still link;
+  # the next primary menu 5 run does this cleanup
+  if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
+    if [[ -f /usr/local/include/zip.h ]] || { [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" = '9' || "$CENTOS_TEN" = '10' ]] && [[ "$IMAGEMAGICK_SEVEN" != [yY] && -f "$(rpm -ql libzip | grep -m1 '.so')" ]]; }; then
+      echo "PHP slot build: leaving the older libzip in place for the primary PHP; menu 5 removes it"
+    fi
+    return 0
+  fi
   if [[ -f /usr/local/include/zip.h ]]; then
     # EL8/EL9 uses remi-libzip package now so no longer uses custom libzip_install
     echo "EL8/EL9 detected: removing older custom libzip from /usr/local"

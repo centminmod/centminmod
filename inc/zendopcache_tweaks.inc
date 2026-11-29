@@ -257,7 +257,8 @@ opcache_tuning_ini() {
     fi
     lines+=("opcache.jit=tracing" "opcache.jit_buffer_size=${jitbuf}")
   fi
-  if [[ "$CENTOS_NINE" = '9' || "$CENTOS_TEN" = '10' ]]; then
+  # PHP slot builds leave the host huge page pool to the primary PHP
+  if [[ -z "${CMM_PHP_SLOT:-}" ]] && [[ "$CENTOS_NINE" = '9' || "$CENTOS_TEN" = '10' ]]; then
     availkb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
     # the configured pool; HugePages_Total also counts in-use surplus pages left
     # after the pool was set to 0, until PHP-FPM restarts

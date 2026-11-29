@@ -171,6 +171,9 @@ if [[ "$zendopcacheon" = [yY] ]]; then
 ######################################################
 # Randomize ${N}_opcache.php filename
 
+# PHP slot builds manage only zendopcache.ini in their own scan dir: the OPcache
+# dashboard below belongs to the primary PHP
+if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
 ## grab newer custom written htpasswd.sh as well
 gethtpasswdsh
 
@@ -207,6 +210,7 @@ elif [[ "$(ls /usr/local/nginx/html/ | grep opcache.php)" ]]; then
     OLD_OPCACHEPHP=y
   done
 fi
+fi # end of the PHP slot skip
 ######################################################
 
   PHPEXTDIRD=$(php_extension_dir)

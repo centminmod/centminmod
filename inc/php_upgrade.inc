@@ -188,7 +188,7 @@ php_libs_lock_warn() {
 # writes with double quotes instead of single quotes.
 php_extension_dir() {
   local dir
-  dir=$(/usr/local/bin/php-config --extension-dir 2>/dev/null)
+  dir=$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --extension-dir 2>/dev/null)
   [[ "$dir" = /* ]] || return 1
   printf '%s\n' "$dir"
 }
@@ -319,8 +319,8 @@ php86_upgrade_notice() {
     PHP86_NOTICE_EXTS=''
     [[ "$PHPMUVER" =~ ^([0-9]+)\.([0-9]+)$ ]] || return 0
     (( BASH_REMATCH[1] * 100 + BASH_REMATCH[2] >= 806 )) || return 0
-    [[ "$(/usr/local/bin/php-config --vernum 2>/dev/null)" =~ ^[0-9]+$ ]] || return 0
-    [[ "$(/usr/local/bin/php-config --vernum)" -lt 80600 ]] || return 0
+    [[ "$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --vernum 2>/dev/null)" =~ ^[0-9]+$ ]] || return 0
+    [[ "$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --vernum)" -lt 80600 ]] || return 0
     PHP86_NOTICE='y'
     loaded=$(php -m 2>/dev/null)
     for ext in memcache mcrypt swoole imap pspell 'ionCube Loader'; do
@@ -459,7 +459,7 @@ fi
 # workers or another instance would match pgrep).
 php_fpm_serving() {
   if command -v systemctl >/dev/null 2>&1; then
-    systemctl is-active --quiet php-fpm
+    systemctl is-active --quiet "${CMM_PHPFPM_UNIT:-php-fpm}"
   else
     pgrep -x php-fpm >/dev/null 2>&1
   fi
@@ -472,7 +472,7 @@ php_fpm_serving() {
 # Exported, because the mcrypt and ionCube addons run as separate scripts.
 php_fpm_apply() {
   [[ "$CMM_PHPFPM_RESTART_DEFERRED" = y ]] && return 0
-  cmservice php-fpm "$1"
+  cmservice "${CMM_PHPFPM_UNIT:-php-fpm}" "$1"
 }
 
 # Report what is live after a failed menu 5 run and leave maintenance mode
@@ -493,7 +493,7 @@ php_upgrade_failed() {
     live) cecho "  The new PHP-FPM is running; a later step failed, see the log above." $boldyellow ;;
   esac
   if ! php_fpm_serving; then
-    cecho "  WARNING: php-fpm is not running. After fixing the error, run: systemctl start php-fpm" $boldyellow
+    cecho "  WARNING: ${CMM_PHPFPM_UNIT:-php-fpm} is not running. After fixing the error, run: systemctl start ${CMM_PHPFPM_UNIT:-php-fpm}" $boldyellow
   fi
   if [[ "$php_libs_updated" = y || "$php_upgrade_stage" != prepare ]] && [[ -f "$versionlock" ]]; then
     bash "$versionlock" check || cecho "  php-fpm will not start until these libraries are restored or PHP is rebuilt." $boldyellow
@@ -511,6 +511,8 @@ php_upgrade_failed() {
 
 funct_phpupgrade() {
   local status previous_trap
+  # PHP slot builds (inc/php_slot.inc): point every path below at the slot
+  [[ -z "${CMM_PHP_SLOT:-}" ]] || php_slot_env_apply "$1" || return 1
   php_trainer_lock_build || return 1
   php_upgrade_stage=prepare php_upgrade_reported=n php_maintenance_active=n php_libs_updated=n
   export CMM_PHPFPM_RESTART_DEFERRED=y
@@ -805,7 +807,7 @@ else
 fi # UALL
 
 ## grab newer custom written htpasswd.sh as well
-gethtpasswdsh
+[[ -n "${CMM_PHP_SLOT:-}" ]] || gethtpasswdsh
 
 PHPCURRENTVER=$(php-config --version | cut -d . -f1,2)
 PHPMU_ALPHAVER=$(echo "$phpver")
@@ -876,7 +878,7 @@ funct_centos6check
 
     cd "$DIR_TMP"
 
-if [ "$(rpm -qa | grep '^php*' | grep -E -v 'phonon-backend-gstreamer|php56|php70|php71|php72|php73|php74|php80|php81|php82|php83|php84')" ]; then
+if [[ -z "${CMM_PHP_SLOT:-}" ]] && [ "$(rpm -qa | grep '^php*' | grep -E -v 'phonon-backend-gstreamer|php56|php70|php71|php72|php73|php74|php80|php81|php82|php83|php84')" ]; then
     # IMPORTANT Erase any PHP installations first, otherwise conflicts may arise
     echo "yum -y erase php*"
     yum -y erase php*
@@ -918,7 +920,7 @@ fi
 
     # unlock and update the non-base repo packages PHP links against so this
     # build uses their current versions; locked again after a successful build
-    if [[ "$PHP_LIBS_VERSIONLOCK" = [yY] && -f "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" ]]; then
+    if [[ "$PHP_LIBS_VERSIONLOCK" = [yY] && -f "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" && -z "${CMM_PHP_SLOT:-}" ]]; then
         # The running PHP-FPM keeps its loaded libraries, so maintenance mode
         # waits until make install; a partial update is reported on failure.
         php_libs_updated=y
@@ -1256,6 +1258,7 @@ fi
         fi
     fi
 
+    [[ -z "${CMM_PHP_SLOT:-}" ]] || php_slot_preinstall_check || return 1
     php_upgrade_stage=install
     if [[ "${CMM_PHP_OPT_PAIR_READY:-n}" = y ]]; then
         time cmm_php_optimized_install
@@ -1344,29 +1347,30 @@ echo ""
 echo "*************************************************"
 cecho "* Updating php.ini... " $boldgreen
 echo "*************************************************"
-echo "old php.ini will be saved at /usr/local/lib/php.ini-oldversion_$DT"
+echo "old php.ini will be saved at ${CMM_PHP_INI:-/usr/local/lib/php.ini}-oldversion_$DT"
 echo "if you have modified your old php.ini i.e. installed and loaded"
 echo "APC, Xcache, Memcache or Suhosin - please re-install them after php upgrade"
 echo "..."
 
-    \cp -f /usr/local/lib/php.ini "/usr/local/lib/php.ini-oldversion_$DT" || return $?
-    \cp -f "${DIR_TMP}/php-${phpver}/php.ini-production" /usr/local/lib/php.ini || return $?
-    chmod 644 /usr/local/lib/php.ini || return $?
+    # a PHP slot's first build starts with an empty php.ini: nothing to back up
+    [[ -n "${CMM_PHP_SLOT:-}" && ! -s "$CMM_PHP_INI" ]] || \cp -f "${CMM_PHP_INI:-/usr/local/lib/php.ini}" "${CMM_PHP_INI:-/usr/local/lib/php.ini}-oldversion_$DT" || return $?
+    \cp -f "${DIR_TMP}/php-${phpver}/php.ini-production" "${CMM_PHP_INI:-/usr/local/lib/php.ini}" || return $?
+    chmod 644 "${CMM_PHP_INI:-/usr/local/lib/php.ini}" || return $?
 
 phpsededit
 phptuning
 # PHP_OPCACHE_JIT / EL9/EL10 PHP_HUGEPAGES (inc/zendopcache_tweaks.inc), after the PHP build
 opcache_tuning_ini
 
-PHPDIFF=$(diff /usr/local/lib/php.ini /usr/local/lib/php.ini-oldversion_$DT)
+PHPDIFF=$([[ -n "${CMM_PHP_SLOT:-}" && ! -f "$CMM_PHP_INI-oldversion_$DT" ]] || diff "${CMM_PHP_INI:-/usr/local/lib/php.ini}" "${CMM_PHP_INI:-/usr/local/lib/php.ini}-oldversion_$DT")
 echo ""
 if [ ! -z "$PHPDIFF" ]; then
-echo "checking updated php.ini compared to old /usr/local/lib/php.ini-oldversion_$DT"
+echo "checking updated php.ini compared to old ${CMM_PHP_INI:-/usr/local/lib/php.ini}-oldversion_$DT"
 echo "please note the following differences: "
 echo "if APC, Xcache, Memcache, Suhosin or FFMPEG Extensions are listed please re-install them"
 echo ""
 echo "--------------------------------------------------------------------------------------------"
-diff /usr/local/lib/php.ini "/usr/local/lib/php.ini-oldversion_$DT"
+diff "${CMM_PHP_INI:-/usr/local/lib/php.ini}" "${CMM_PHP_INI:-/usr/local/lib/php.ini}-oldversion_$DT"
 echo "--------------------------------------------------------------------------------------------"
 echo ""
     echo "*************************************************"
@@ -1382,10 +1386,14 @@ fi # PHPDIFF
       # set extra cflags for devtoolset-7 and devtoolset-8 compatibility
       check_devtoolset_php
       enable_devtoolset "$CLANG_PHP" || return $?
-      max_spawn_rate_check
+      [[ -n "${CMM_PHP_SLOT:-}" ]] || max_spawn_rate_check
 
         # read -ep "Do you want to update to latest php-fpm.conf ? It will overwrite your existing php-fpm.conf [y/n]: " overwritephpfpmconf
 
+# PHP slot builds skip everything up to php_timezonedb_optional: the primary's
+# php-fpm.conf and nginx php.conf overwrite and the PECL/addon extension installers,
+# which use the primary's /usr/local/bin/phpize, php-config and php.ini
+if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
 if [[ "$overwritephpfpmconf" = [yY] ]]; then
 
     # read -ep "Does this server have less than <=2048MB of memory installed ? [y/n]: " lessphpmem
@@ -1794,11 +1802,12 @@ fi
 
 fileinfo_standalone || return $?
 php_timezonedb_optional
+fi # end of the PHP slot skip
 php_ext_orphan_ini_disable
-run_after_php_upgrade
+[[ -n "${CMM_PHP_SLOT:-}" ]] || run_after_php_upgrade
 
 # set php-fpm alias log inspection shotcuts
-if [[ ! "$(grep fpm-errlog /root/.bashrc)" || ! "$(grep fpm-slowlog /root/.bashrc)" || ! "$(grep fpm-phperrlog /root/.bashrc)" ]]; then
+if [[ -z "${CMM_PHP_SLOT:-}" ]] && [[ ! "$(grep fpm-errlog /root/.bashrc)" || ! "$(grep fpm-slowlog /root/.bashrc)" || ! "$(grep fpm-phperrlog /root/.bashrc)" ]]; then
   alias fpm-errlog='tail -10 /var/log/php-fpm/www-error.log'
   alias fpm-phperrlog='tail -10 /var/log/php-fpm/www-php.error.log'
   alias fpm-slowlog='tail -10 /var/log/php-fpm/www-slow.log'
@@ -1806,7 +1815,7 @@ if [[ ! "$(grep fpm-errlog /root/.bashrc)" || ! "$(grep fpm-slowlog /root/.bashr
   echo "alias fpm-phperrlog='tail -10 /var/log/php-fpm/www-php.error.log'" >> /root/.bashrc
   echo "alias fpm-slowlog='tail -10 /var/log/php-fpm/www-slow.log'" >> /root/.bashrc
 fi
-if [[ "$(id -u)" -ne '0' ]]; then
+if [[ -z "${CMM_PHP_SLOT:-}" && "$(id -u)" -ne '0' ]]; then
     # set php-fpm alias log inspection shotcuts
     if [[ ! "$(grep fpm-errlog $HOME/.bashrc)" || ! "$(grep fpm-slowlog $HOME/.bashrc)" || ! "$(grep fpm-phperrlog $HOME/.bashrc)" ]]; then
         alias fpm-errlog='tail -10 /var/log/php-fpm/www-error.log'
@@ -1827,10 +1836,13 @@ echo
 
 # clean up /svr-setup downloads directory of older PHP source tarball/directories
 # keep the current version's source for every PHP major, not only 8.x
+# (a PHP slot build leaves the other source trees alone)
+if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
 find "$DIR_TMP" -maxdepth 1 \( -name 'php-5*' -o -name 'php-7*' -o -name 'php-8*' \) ! -name "php-${phpver}*" -print
 find "$DIR_TMP" -maxdepth 1 \( -name 'php-5*' -o -name 'php-7*' -o -name 'php-8*' \) ! -name "php-${phpver}*" -exec rm -rf {} \;
 find "$DIR_TMP" -maxdepth 1 \( -name 'libmemcached*' ! -name "libmemcached-${LIBMEMCACHED_VER}*" \)  -print
 find "$DIR_TMP" -maxdepth 1 \( -name 'libmemcached*' ! -name "libmemcached-${LIBMEMCACHED_VER}*" \)  -exec rm -rf {} \;
+fi
 
 # php upgrade logs older than 90 days will be gzip compressed to save space 
 # & older logs than 120 days deleted
@@ -1841,6 +1853,10 @@ fi
 
 sar_call
 
+# a PHP slot is checked here and started by its parent (php_slot_main)
+if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
+  php_slot_fpm_activate || return $?
+else
     if [[ "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]] && [[ "$SWITCH_PHPFPM_SYSTEMD" = [yY] && -f "/usr/local/src/centminmod/tools/php-systemd.sh" && ! -f /usr/lib/systemd/system/php-fpm.service ]]; then
       /usr/local/src/centminmod/tools/php-systemd.sh fpm-systemd
         if [ ! -f /etc/systemd/system/php-fpm.service.d/failure-restart.conf ]; then
@@ -1881,8 +1897,9 @@ TDG
     if [ -f /usr/bin/journalctl ]; then
         journalctl -xe -u php-fpm --no-pager | tail -20
     fi
+fi
 
-phpiadmin
+[[ -n "${CMM_PHP_SLOT:-}" ]] || phpiadmin
 
 if [[ "$zendopcacheon" = [yY] && "$OLD_OPCACHEPHP" != [yY] ]]; then
     if [ -f "${CENTMINLOGDIR}/zendopcache_passfile.txt" ]; then
@@ -1988,8 +2005,8 @@ fi
         echo "***************************************************"
         checksec_phpext
         echo "***************************************************"
-        echo "checksec --output json file /usr/local/sbin/php-fpm 2>/dev/null | jq -r"
-        checksec --output json file /usr/local/sbin/php-fpm 2>/dev/null | jq -r
+        echo "checksec --output json file ${CMM_PHP_PREFIX:-/usr/local}/sbin/php-fpm 2>/dev/null | jq -r"
+        checksec --output json file "${CMM_PHP_PREFIX:-/usr/local}/sbin/php-fpm" 2>/dev/null | jq -r
     fi
     if [[ "$PHP_LDMOLD" = [yY] ]]; then
         echo
@@ -2000,7 +2017,7 @@ fi
     fi
     echo "***************************************************"
     # remove cached PHP latest version file
-    rm -f /var/cache/centminmod/version-check/php_version_cache
+    [[ -n "${CMM_PHP_SLOT:-}" ]] || rm -f /var/cache/centminmod/version-check/php_version_cache
     php-config
     echo "***************************************************"
     php -v
@@ -2107,7 +2124,7 @@ fi
 
     # brotli CVE-2026-111497 stopgap: show what php-fpm loads while the
     # tools/phpfpm-brotli.sh override is in effect
-    if [ -f /etc/systemd/system/php-fpm.service.d/brotli-source.conf ]; then
+    if [[ -z "${CMM_PHP_SLOT:-}" && -f /etc/systemd/system/php-fpm.service.d/brotli-source.conf ]]; then
         echo "***************************************************"
         echo "${SCRIPT_DIR}/tools/phpfpm-brotli.sh status"
         bash "${SCRIPT_DIR}/tools/phpfpm-brotli.sh" status

@@ -14,9 +14,11 @@ php_trainer_lock_build() {
   fi
   if ! command -v flock >/dev/null; then
     [[ "$replay" = n ]] || { php_trainer_error 'FPM replay requires flock'; return 1; }
+    [[ -z "${CMM_PHP_SLOT:-}" ]] || { php_trainer_error 'PHP slot builds require flock'; return 1; }
     return 0
   fi
-  if [[ "$replay" = y || "${PHP_BOLT:-n}" = [yY] ]]; then mode=-x; fi
+  # PHP slot builds share /svr-setup and /opt/php-pgo-data with the primary PHP
+  if [[ "$replay" = y || "${PHP_BOLT:-n}" = [yY] || -n "${CMM_PHP_SLOT:-}" ]]; then mode=-x; fi
   (umask 077; : >> "$lock") && exec {CMM_PHP_BUILD_FD}<"$lock" || return 1
   if ! flock -n "$mode" "$CMM_PHP_BUILD_FD"; then
     exec {CMM_PHP_BUILD_FD}<&-
