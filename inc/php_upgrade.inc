@@ -615,12 +615,15 @@ else
     echo "Current PHP Version: $(php-config --version)"
     # display latest PHP version available for current detected
     # PHP major version branch
-    if [ ! -f /usr/local/bin/get-php-ver ]; then
-        wget -q -4 https://github.com/centminmod/get-php-versions/raw/master/get-php-ver.sh -O /usr/local/bin/getphpver
-        chmod +x /usr/local/bin/getphpver
-    elif [ -f /usr/local/bin/get-php-ver ]; then
-        wget -q -4 https://github.com/centminmod/get-php-versions/raw/master/get-php-ver.sh -O /usr/local/bin/getphpver
-        chmod +x /usr/local/bin/getphpver
+    # refresh getphpver on each run; a failed download keeps the current copy
+    # (same check as tools/check-for-updates.sh get_latest_php_version)
+    local getphpver_tmp
+    if getphpver_tmp=$(mktemp /usr/local/bin/.getphpver.XXXXXX); then
+        if wget -q -4 https://github.com/centminmod/get-php-versions/raw/master/get-php-ver.sh -O "$getphpver_tmp" && grep -q 'old_count' "$getphpver_tmp"; then
+            chmod 0755 "$getphpver_tmp" && mv -f "$getphpver_tmp" /usr/local/bin/getphpver
+        else
+            rm -f "$getphpver_tmp"
+        fi
     fi
     if [ -f /usr/local/bin/getphpver ]; then
         getlatest_phpbranch=$(php-config --version | awk  -F '.' '{print $1$2}')

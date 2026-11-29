@@ -308,9 +308,16 @@ phpsededit() {
         else
             sed -i '/openssl.cafile/d' ${CONFIGSCANDIR}/curlcainfo.ini
         fi
-    elif [[ "$(find /etc/ssl/certs/cacert.pem -mtime +90 >/dev/null 2>&1; echo $?)" = '0' && -f /etc/ssl/certs/cacert.pem ]]; then
-        # redownload if older than 90 days
-        wget -q -O /etc/ssl/certs/cacert.pem $CURL_CACERTURL
+    elif [[ -n "$(find /etc/ssl/certs/cacert.pem -mtime +90 2>/dev/null)" && -f /etc/ssl/certs/cacert.pem ]]; then
+        # redownload if older than 90 days; a failed download keeps the current bundle
+        local cacert_tmp
+        if cacert_tmp=$(mktemp /etc/ssl/certs/.cacert.pem.XXXXXX); then
+            if wget -q -O "$cacert_tmp" $CURL_CACERTURL && grep -q 'BEGIN CERTIFICATE' "$cacert_tmp"; then
+                chmod 0644 "$cacert_tmp" && mv -f "$cacert_tmp" /etc/ssl/certs/cacert.pem
+            else
+                rm -f "$cacert_tmp"
+            fi
+        fi
         echo "curl.cainfo = '/etc/ssl/certs/cacert.pem'" > ${CONFIGSCANDIR}/curlcainfo.ini
         if [[ "$PHPMUVER" > 5.5 || "$PHPMVER" > 5.5 ]]; then
             # echo "openssl.cafile = '/etc/ssl/certs/cacert.pem'" >> ${CONFIGSCANDIR}/curlcainfo.ini
