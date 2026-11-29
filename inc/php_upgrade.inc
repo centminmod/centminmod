@@ -175,7 +175,8 @@ fi
 # installed, so a failure warns with the command to rerun instead of aborting.
 php_libs_lock_warn() {
   [[ "$PHP_LIBS_VERSIONLOCK" = [yY] && -f "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" ]] || return 0
-  bash "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" lock && return 0
+  # report PHP-FPM slots that a library update already broke (inc/php_slot.inc)
+  bash "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" lock && { ! declare -F php_slot_libs_check >/dev/null || php_slot_libs_check; return 0; }
   cecho "WARNING: PHP library version locks were not updated (status $?)." $boldyellow
   cecho "  dnf updates may remove a library PHP links against. After fixing, run:" $boldyellow
   cecho "  bash ${SCRIPT_DIR}/tools/php-libs-versionlock.sh lock" $boldyellow
@@ -482,6 +483,8 @@ php_upgrade_failed() {
   local status=$1 versionlock="${SCRIPT_DIR}/tools/php-libs-versionlock.sh"
   [[ "$php_upgrade_reported" = y ]] && return 0
   php_upgrade_reported=y
+  # an OpenSSL rebuild for PHP 7.4/8.0 that exited part way leaves its snapshot behind
+  ! declare -F php_customssl_openssl_recover >/dev/null || php_customssl_openssl_recover
   [[ "$status" -eq 0 && "$php_maintenance_active" != y ]] && return 0
   echo
   cecho "PHP upgrade failed (status $status) at stage: $php_upgrade_stage" $boldyellow

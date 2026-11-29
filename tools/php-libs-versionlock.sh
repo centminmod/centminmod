@@ -73,6 +73,22 @@ php_targets() {
       echo "$f"
     done
   fi
+  # PHP-FPM slots (centmin-cli.sh phpslot): every registered slot links its own libraries
+  local reg xy
+  for reg in /etc/centminmod/php-slots/[0-9][0-9].conf; do
+    [[ -f "$reg" ]] || continue
+    xy=$(awk -F= '$1 == "SLOT" {print $2}' "$reg")
+    [[ "$xy" =~ ^[0-9]{2}$ ]] || continue
+    for f in "/usr/local/php$xy/sbin/php-fpm" "/usr/local/php$xy/bin/php"; do
+      [[ -x "$f" ]] && echo "$f"
+    done
+    extdir=$("/usr/local/php$xy/bin/php-config" --extension-dir 2>/dev/null) || continue
+    for f in "$extdir"/*.so; do
+      [[ -f "$f" ]] || continue
+      [[ " $SKIP_EXTENSIONS " = *" ${f##*/} "* ]] && continue
+      echo "$f"
+    done
+  done
 }
 
 php_libs() {

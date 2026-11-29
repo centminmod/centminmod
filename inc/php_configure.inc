@@ -84,6 +84,11 @@ php_customssl_openssl_ensure() {
         return 0
     fi
     echo "PHP ${PHPVER_ID} with PHP_CUSTOMSSL='y': building OpenSSL ${OPENSSL_VERSION} in ${OPENSSL_CUSTOMPATH}"
+    # every PHP 7.4/8.0 build on the host, the primary and PHP-FPM slots, links this OpenSSL:
+    # keep a copy, so a rebuild that fails, or exits part way, can be put back
+    if [[ -e "${OPENSSL_CUSTOMPATH}/lib/libssl.so.1.1" ]]; then
+        rm -rf "${OPENSSL_CUSTOMPATH}.prev" && cp -a "$OPENSSL_CUSTOMPATH" "${OPENSSL_CUSTOMPATH}.prev" || return 1
+    fi
     saved_pwd="$(pwd)"
     if [[ ! -f "${DIR_TMP}/${OPENSSL_LINKFILE}" ]]; then
         openssldownload
@@ -93,7 +98,27 @@ php_customssl_openssl_ensure() {
     # an installed version unless forced
     OPENSSL_SYSTEM_USE='n' NGINX_QUIC_SUPPORT='n' AWS_LC_SWITCH='n' ngver='' OPENSSL_FORCECOMPILE='y' installopenssl
     cd "$saved_pwd" || return 1
+    php_customssl_openssl_recover || return 1
     [[ -x "${OPENSSL_CUSTOMPATH}/bin/openssl" ]]
+}
+
+# Restore the OpenSSL snapshot php_customssl_openssl_ensure took when the rebuilt
+# OpenSSL lacks libssl.so.1.1, else drop the snapshot. Returns 1 after a restore.
+php_customssl_openssl_recover() {
+    local prev="${OPENSSL_CUSTOMPATH:-/opt/openssl}.prev" php
+    [[ -d "$prev" ]] || return 0
+    if [[ -x "${OPENSSL_CUSTOMPATH}/bin/openssl" && -e "${OPENSSL_CUSTOMPATH}/lib/libssl.so.1.1" ]]; then
+        rm -rf "$prev"
+        # PHP 7.4/8.0 installs that run on this OpenSSL must still start
+        for php in /usr/local/bin/php /usr/local/php[0-9][0-9]/bin/php; do
+            [[ -x "$php" ]] && ldd "$php" 2>/dev/null | grep -qF "${OPENSSL_CUSTOMPATH}/lib/" || continue
+            "$php" -n -v >/dev/null 2>&1 || echo "WARNING: $php no longer starts after the OpenSSL rebuild in ${OPENSSL_CUSTOMPATH}"
+        done
+        return 0
+    fi
+    echo "OpenSSL rebuild in ${OPENSSL_CUSTOMPATH} failed: restoring the previous build"
+    rm -rf "$OPENSSL_CUSTOMPATH" && mv -f "$prev" "$OPENSSL_CUSTOMPATH"
+    return 1
 }
 
 # ------------------------------------------------------------------

@@ -4,6 +4,7 @@
 #   centmin-cli.sh phpslot add X.Y.Z [--force]      build a new slot
 #   centmin-cli.sh phpslot upgrade X.Y.Z [--force]  rebuild an existing slot
 #   centmin-cli.sh phpslot list                     show slots and their state
+#   centmin-cli.sh phpslot remove XY                remove a slot no site uses
 #
 # Slot XY (PHP X.Y) lives in /usr/local/phpXY with its own ini scan dir
 # /etc/centminmod/phpXY.d and runs as phpXY-fpm.service on 127.0.0.1:90XY.
@@ -64,10 +65,110 @@ php_slot_needs_force() {
 }
 
 php_slot_usage() {
-  echo "Usage: $0 phpslot add X.Y.Z [--force] | upgrade X.Y.Z [--force] | list"
+  echo "Usage: $0 phpslot add X.Y.Z [--force] | upgrade X.Y.Z [--force] | list | remove XY"
   echo "  add      build PHP X.Y.Z as slot XY in /usr/local/phpXY, served on 127.0.0.1:90XY"
   echo "  upgrade  rebuild an existing slot with a newer X.Y.Z of the same branch"
   echo "  list     show every PHP slot and its state"
+  echo "  remove   stop and delete slot XY; its php.ini, scan dir and php-fpm.conf are archived first"
+}
+
+# keep every slot port out of automatic source port use: a busy outgoing connection on
+# 127.0.0.1:90XY would otherwise make the slot fail to start with EADDRINUSE
+php_slot_ports_apply() {
+  local conf=/etc/sysctl.d/99-centminmod-phpslots.conf tmp f p t old cur val n seen=' ' keep=() want=()
+  for f in "$PHP_SLOT_REG_DIR"/[0-9][0-9].conf; do
+    [[ -f "$f" ]] || continue
+    p=$(awk -F= '$1 == "PORT" {print $2}' "$f")
+    [[ "$p" =~ ^90[0-9]{2}$ ]] && want+=("$p")
+  done
+  old=$(sed -n 's/^# phpslot ports:[[:space:]]*//p' "$conf" 2>/dev/null)
+  cur=$(tr ',' ' ' < /proc/sys/net/ipv4/ip_local_reserved_ports)
+  # the kernel joins adjacent ports into ranges (9080-9081): split ranges in the slot
+  # port space, so a removed slot's port can be dropped on its own
+  for t in $cur; do
+    if [[ "$t" =~ ^(90[0-9]{2})-(90[0-9]{2})$ ]] && (( 10#${BASH_REMATCH[1]} > 9005 )); then
+      for (( n = 10#${BASH_REMATCH[1]}; n <= 10#${BASH_REMATCH[2]}; n++ )); do val+=" $n"; done
+    else
+      val+=" $t"
+    fi
+  done
+  # cpcheck reserves 9000-9005 only when nothing is reserved yet, so always keep them
+  for t in 9000-9005 $val "${want[@]}"; do
+    [[ " $old " = *" $t "* && " ${want[*]} " != *" $t "* ]] && continue
+    [[ "$seen" = *" $t "* ]] && continue
+    seen+="$t "
+    keep+=("$t")
+  done
+  val=$(IFS=,; echo "${keep[*]}")
+  if (( ${#want[@]} )); then
+    tmp=$(mktemp "$conf.XXXXXX") || return 1
+    printf '%s\n' '# managed by centmin-cli.sh phpslot: PHP-FPM slot ports stay out of automatic source port use' \
+      "# phpslot ports: ${want[*]}" "net.ipv4.ip_local_reserved_ports = $val" > "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod 0644 "$tmp" && mv -f "$tmp" "$conf" && sysctl -q -p "$conf" >/dev/null
+  else
+    rm -f "$conf"
+    sysctl -q -w "net.ipv4.ip_local_reserved_ports=$val" >/dev/null
+  fi
+}
+
+# after a library update: name each slot that can no longer load a library it links
+php_slot_libs_check() {
+  local f xy ver missing
+  for f in "$PHP_SLOT_REG_DIR"/[0-9][0-9].conf; do
+    [[ -f "$f" ]] || continue
+    xy=$(awk -F= '$1 == "SLOT" {print $2}' "$f")
+    php_slot_paths "$xy" || continue
+    ver=$(awk -F= '$1 == "VERSION" {print $2}' "$f")
+    missing=$(for b in "$slot_prefix/sbin/php-fpm" "$slot_prefix"/lib/php/extensions/*/*.so; do
+      [[ -f "$b" ]] && ldd "$b" 2>/dev/null | awk '/not found/ {print $1}'
+    done | sort -u | tr '\n' ' ')
+    if [[ -n "$missing" ]]; then
+      cecho "WARNING: PHP slot $xy cannot load ${missing% }; rebuild it with: centmin-cli.sh phpslot upgrade $ver" $boldyellow
+    fi
+  done
+  return 0
+}
+
+php_slot_remove() {
+  local arg=${1:-} xy users archive f
+  if [[ "$arg" =~ ^[0-9]{2}$ ]]; then
+    xy=$arg
+  elif [[ "$arg" =~ ^([78])\.([0-9])(\.[0-9]+)?$ ]]; then
+    xy=${BASH_REMATCH[1]}${BASH_REMATCH[2]}
+  else
+    php_slot_usage
+    return 1
+  fi
+  php_slot_paths "$xy" || return 1
+  if [[ ! -f "$slot_reg" && ! -f "$slot_prefix/.centminmod-phpslot" && ! -f "$slot_unitfile" ]]; then
+    php_slot_fail "there is no PHP slot $xy"
+    return 1
+  fi
+  php_slot_lock || return 1
+  # a site still served by the slot would break: switch it back first
+  users=$(grep -rlE "^[^#]*(include /usr/local/nginx/conf/php${xy}(-wpsc|-rediscache)?\.conf;|127\.0\.0\.1:${slot_port}[^0-9])" \
+    /usr/local/nginx/conf/conf.d /usr/local/nginx/conf/wpincludes 2>/dev/null | grep -v '\.conf-[0-9]')
+  if [[ -n "$users" ]]; then
+    php_slot_fail "slot $xy still serves these nginx files; switch the sites back to the primary PHP first:"
+    printf '  %s\n' $users >&2
+    return 1
+  fi
+  mkdir -p "${CENTMINLOGDIR}/phpslot" || return 1
+  archive="${CENTMINLOGDIR}/phpslot/php${xy}-removed-$(date +%Y%m%d-%H%M%S).tar.gz"
+  tar czf "$archive" --ignore-failed-read "$slot_scandir" "$slot_conf" "$slot_ini" "$slot_reg" "$slot_unitfile" 2>/dev/null
+  systemctl disable --now --quiet "$slot_unit" 2>/dev/null
+  rm -f "$slot_unitfile" "$slot_logrotate"
+  rm -rf "/etc/systemd/system/$slot_unit.service.d"
+  systemctl daemon-reload
+  [[ -f "$slot_prefix/.centminmod-phpslot" || -f "$slot_reg" ]] && rm -rf "$slot_prefix"
+  rm -rf "$slot_scandir" "$slot_logdir"
+  for f in /usr/local/nginx/conf/php${xy}.conf /usr/local/nginx/conf/php${xy}-wpsc.conf /usr/local/nginx/conf/php${xy}-rediscache.conf; do
+    [[ -f "$f" ]] && head -1 "$f" | grep -q 'generated by centmin-cli.sh phpslot' && rm -f "$f"
+  done
+  rm -f "$slot_reg"
+  php_slot_ports_apply
+  php_libs_lock_warn
+  php_slot_msg "slot $xy removed; its php.ini, scan dir and php-fpm.conf are in $archive"
 }
 
 # read-only checks, before any slot file is written or the child build starts
@@ -220,6 +321,9 @@ php_slot_activate() {
   if systemctl restart "$slot_unit" && php_slot_healthy "$ver"; then
     systemctl enable --quiet "$slot_unit" || return 1
     php_slot_write_registry "$ver" || return 1
+    php_slot_ports_apply || php_slot_fail "could not reserve port $slot_port (net.ipv4.ip_local_reserved_ports)"
+    # version lock the libraries every PHP links, this slot included
+    php_libs_lock_warn
     return 0
   fi
   journalctl -u "$slot_unit" --no-pager -n 20 2>/dev/null
@@ -285,6 +389,7 @@ php_slot_main() {
   case "$cmd" in
     add|upgrade) php_slot_build "$cmd" "$@" ;;
     list) php_slot_list ;;
+    remove) php_slot_remove "$@" ;;
     *) php_slot_usage; return 1 ;;
   esac
 }

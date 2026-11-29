@@ -104,7 +104,11 @@ def check_guarded_calls():
             if found:
                 calls += found
                 guarded = SLOT in l or lines[i - 1].strip() == f"if [[ -n {SLOT} ]]; then"
-                assert guarded, (rel, i + 1, l)
+                # the one registry-only helper primary builds call: it acts only on registered slots
+                registry_only = "! declare -F php_slot_libs_check >/dev/null || php_slot_libs_check" in l
+                assert guarded or registry_only, (rel, i + 1, l)
+    libs_check = block(SLOT_INC, "php_slot_libs_check() {", "}")
+    assert 'for f in "$PHP_SLOT_REG_DIR"/[0-9][0-9].conf; do' in libs_check and "rm " not in libs_check
     assert calls >= 4, calls
     ok(f"all {calls} php_slot_* calls in existing code are behind a CMM_PHP_SLOT guard")
 
@@ -393,6 +397,108 @@ def check_preinstall():
     ok("pre-install check: make-resolved install dirs, renamed binaries and compiled paths")
 
 
+def check_ports():
+    tmp = tempfile.mkdtemp()
+    try:
+        reg, proc, conf = Path(tmp, "reg"), Path(tmp, "proc"), Path(tmp, "99-phpslots.conf")
+        reg.mkdir()
+        src = read(SLOT_INC).replace("/proc/sys/net/ipv4/ip_local_reserved_ports", str(proc)) \
+                            .replace("/etc/sysctl.d/99-centminmod-phpslots.conf", str(conf))
+        Path(tmp, "slot.inc").write_text(src)
+        # sysctl stub: -p loads the value from the file, -w sets it; the kernel then joins adjacent ports
+        sysctl = (f"sysctl() {{ local v; if [[ \"$2\" = -p ]]; then v=$(sed -n 's/^net.ipv4.ip_local_reserved_ports = //p' \"$3\");"
+                  f" else v=${{3#*=}}; fi; printf '%s\\n' \"$v\" | sed 's/9080,9081/9080-9081/' > {proc}; }}\n")
+        step = (STUBS + sysctl + f"source {tmp}/slot.inc\nPHP_SLOT_REG_DIR={reg}\n"
+                f"php_slot_ports_apply; printf '%s|' \"$(cat {proc})\"; [[ -f {conf} ]] && echo file || echo nofile\n")
+
+        def run(ports, before):
+            for f in reg.glob("*.conf"):
+                f.unlink()
+            for p in ports:
+                Path(reg, f"{p[2:]}.conf").write_text(f"SLOT={p[2:]}\nPORT={p}\n")
+            proc.write_text(before + "\n")
+            r = shell(step)
+            assert r.returncode == 0, r.stderr
+            return r.stdout.strip()
+
+        assert run(["9074"], "") == "9000-9005,9074|file"
+        assert run(["9074", "9080", "9081"], "9000-9005,9074") == "9000-9005,9074,9080-9081|file"
+        assert run(["9074", "9080"], "9000-9005,9074,9080-9081") == "9000-9005,9074,9080|file"
+        assert run(["9074", "9080"], "9000-9005,9074,9080,10000-10010") == "9000-9005,9074,9080,10000-10010|file"
+        assert run([], "9000-9005,9074,9080,10000-10010") == "9000-9005,10000-10010|nofile"
+    finally:
+        shutil.rmtree(tmp)
+    ok("ports: slot ports are reserved and released one by one; 9000-9005 and foreign ranges stay")
+
+
+def check_openssl_recover():
+    rec = block("inc/php_configure.inc", "php_customssl_openssl_recover() {", "}")
+    tmp = tempfile.mkdtemp()
+    try:
+        o = Path(tmp, "openssl")
+        prelude = f"OPENSSL_CUSTOMPATH={o}\n" + rec
+        def tree(path, good=True):
+            (path / "bin").mkdir(parents=True)
+            (path / "lib").mkdir()
+            (path / "bin" / "openssl").write_text("#!/bin/sh\n")
+            (path / "bin" / "openssl").chmod(0o755)
+            if good:
+                (path / "lib" / "libssl.so.1.1").write_text("good")
+        # 1. a rebuild that exited part way: the snapshot comes back from the EXIT trap path
+        tree(Path(tmp, "openssl.prev"))
+        o.mkdir()
+        r = shell(prelude + "( trap php_customssl_openssl_recover EXIT; exit 1 ); echo rc=$?\n")
+        assert (o / "lib" / "libssl.so.1.1").read_text() == "good" and not Path(tmp, "openssl.prev").exists(), r.stdout
+        assert "restoring the previous build" in r.stdout, r.stdout
+        # 2. a good rebuild: the snapshot is dropped
+        shutil.copytree(o, Path(tmp, "openssl.prev"))
+        r = shell(prelude + "php_customssl_openssl_recover; echo rc=$?\n")
+        assert "rc=0" in r.stdout and not Path(tmp, "openssl.prev").exists(), r.stdout
+        # 3. no snapshot: nothing to do
+        r = shell(prelude + "php_customssl_openssl_recover; echo rc=$?\n")
+        assert "rc=0" in r.stdout, r.stdout
+        # 4. ensure takes the snapshot before installopenssl and restores after a failed rebuild
+        ens = block("inc/php_configure.inc", "php_customssl_openssl_ensure() {", "}")
+        r = shell(prelude + ens + "PHP_CUSTOMSSL=y PHP_CUSTOMSSL_FORCE=n CENTOS_NINE=9 PHPVER_ID=70433 OPENSSL_VERSION=1.1.1w\n"
+                  "LIBRESSL_SWITCH=n BORINGSSL_SWITCH=n DIR_TMP=" + tmp + " OPENSSL_LINKFILE=x\n"
+                  "openssl_alma_patches_pending() { return 0; }\n: > " + tmp + "/x\n"
+                  f"installopenssl() {{ rm -rf {o}; mkdir -p {o}/bin; }}\n"
+                  "php_customssl_openssl_ensure; echo rc=$?\n")
+        assert "rc=1" in r.stdout and (o / "lib" / "libssl.so.1.1").read_text() == "good", (r.stdout, r.stderr)
+    finally:
+        shutil.rmtree(tmp)
+    ok("OpenSSL snapshot: a failed or interrupted /opt/openssl rebuild restores the previous build")
+
+
+def check_versionlock_targets():
+    fn = block("tools/php-libs-versionlock.sh", "php_targets() {", "}")
+    tmp = tempfile.mkdtemp()
+    try:
+        reg = Path(tmp, "reg")
+        reg.mkdir()
+        Path(reg, "74.conf").write_text("SLOT=74\nPORT=9074\n")
+        Path(reg, "x.conf").write_text("SLOT=../../etc\n")
+        prefix = Path(tmp, "php74")
+        ext = prefix / "lib" / "ext"
+        ext.mkdir(parents=True)
+        for f in ("opcache.so", "imagick.so"):
+            (ext / f).write_text("")
+        for b in ("sbin/php-fpm", "bin/php", "bin/php-config"):
+            p = prefix / b
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f"#!/bin/sh\necho {ext}\n")
+            p.chmod(0o755)
+        # hide the host's primary PHP, so only the slot targets are listed
+        fn = fn.replace("/etc/centminmod/php-slots", str(reg)).replace("/usr/local/php$xy", f"{tmp}/php$xy") \
+               .replace("/usr/local/bin/php-config", f"{tmp}/no-primary/php-config")
+        r = shell("PHP_BINARIES=''; SKIP_EXTENSIONS='imagick.so'\n" + fn + "php_targets\n")
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.split() == [f"{prefix}/sbin/php-fpm", f"{prefix}/bin/php", f"{ext}/opcache.so"], r.stdout
+    finally:
+        shutil.rmtree(tmp)
+    ok("versionlock: registered slot binaries and extensions join the lock targets")
+
+
 def main():
     check_syntax()
     check_defaults()
@@ -408,6 +514,9 @@ def main():
     check_force_toggles()
     check_env_apply()
     check_preinstall()
+    check_ports()
+    check_openssl_recover()
+    check_versionlock_targets()
     print(f"{len(PASSED)} PHP slot checks passed")
 
 

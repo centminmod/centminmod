@@ -1747,16 +1747,21 @@ fi
             cd "${DIR_TMP}/openssl-${OPENSSL_VERSION}" || exit 1
             openssl_alma_patches || exit 1
         fi
-        # A major-version replacement must not remove PHP/Nginx's loaded ABI.
-        if [[ "$OPENSSL_VERSION" = 4.0.* ]]; then
-          local openssl_consumer
-          for openssl_consumer in /usr/local/bin/php /usr/local/bin/php-cgi /usr/local/sbin/php-fpm /usr/local/sbin/nginx; do
-            if [[ -x "$openssl_consumer" ]] && ldd "$openssl_consumer" 2>/dev/null | grep -E 'lib(ssl|crypto)\.so\.(1[^ ]*|3) ' | grep -Fq "${STATICLIBSSL}/"; then
-              echo "ERROR: $openssl_consumer still uses older shared OpenSSL libraries in $STATICLIBSSL. Set OPENSSL_CUSTOMPATH to a separate prefix for OpenSSL 4.0." >&2
-              exit 1
-            fi
-          done
-        fi
+        # A major-version replacement must not remove PHP/Nginx's loaded ABI: OpenSSL 4.0,
+        # or anything but a 1.1.1 build while PHP 7.4/8.0 (primary or PHP-FPM slot) links
+        # its libssl.so.1.1 here
+        local openssl_consumer
+        for openssl_consumer in /usr/local/bin/php /usr/local/bin/php-cgi /usr/local/sbin/php-fpm /usr/local/sbin/nginx \
+          /usr/local/php[0-9][0-9]/bin/php /usr/local/php[0-9][0-9]/sbin/php-fpm; do
+          [[ -x "$openssl_consumer" ]] || continue
+          if [[ "$OPENSSL_VERSION" = 4.0.* ]] && ldd "$openssl_consumer" 2>/dev/null | grep -E 'lib(ssl|crypto)\.so\.(1[^ ]*|3) ' | grep -Fq "${STATICLIBSSL}/"; then
+            echo "ERROR: $openssl_consumer still uses older shared OpenSSL libraries in $STATICLIBSSL. Set OPENSSL_CUSTOMPATH to a separate prefix for OpenSSL 4.0." >&2
+            exit 1
+          elif [[ "$OPENSSL_VERSION" != 1.1.1* ]] && ldd "$openssl_consumer" 2>/dev/null | grep -E 'lib(ssl|crypto)\.so\.1\.1 ' | grep -Fq "${STATICLIBSSL}/"; then
+            echo "ERROR: $openssl_consumer uses OpenSSL 1.1.1 from $STATICLIBSSL, which OpenSSL $OPENSSL_VERSION would replace. Set OPENSSL_CUSTOMPATH to a separate prefix." >&2
+            exit 1
+          fi
+        done
         rm -rf "$STATICLIBSSL"
         mkdir -p "$STATICLIBSSL"
         if [[ "$INITIALINSTALL" != [yY] ]]; then
