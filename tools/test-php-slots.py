@@ -219,6 +219,180 @@ bash -c 'source {tmp}/t.inc; CMM_PHP_SLOT=74; php_trainer_lock_build && echo slo
     ok("build lock: ordinary builds share it on EL9; a slot build takes it exclusive")
 
 
+SLOT_INC = "inc/php_slot.inc"
+STUBS = "cecho() { printf '%s\\n' \"$1\"; }\nboldgreen= boldyellow=\n"
+
+
+def slot_shell(code, **env):
+    return shell(STUBS + f"SCRIPT_DIR={ROOT}\nsource {ROOT / SLOT_INC}\n" + code, **env)
+
+
+def check_slot_wiring():
+    r = subprocess.run([BASH, "-n", str(ROOT / SLOT_INC)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       encoding="utf-8")
+    assert r.returncode == 0, r.stderr
+    for rel in ("centmin.sh", "centmin-cli.sh"):
+        src = read(rel)
+        assert src.count('source "${SCRIPT_DIR}/inc/php_slot.inc"') == 1, rel
+        assert "unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED" in src.split("\n", 60)[-1] or \
+            "unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED" in "\n".join(src.split("\n")[:60]), rel
+    cli = read("centmin-cli.sh")
+    assert '[[ "${1:-}" = phpupgrade ]] || unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED' in cli
+    assert '        phpslot)\n        php_slot_main "${@:2}"\n        exit $?\n' in cli
+    ok("php_slot.inc is sourced by centmin.sh and centmin-cli.sh; only phpupgrade keeps CMM_PHP_SLOT")
+
+
+def check_render():
+    tmp = tempfile.mkdtemp()
+    try:
+        for mem, tpl in ((4000000, "php-fpm.conf"), (1000000, "php-fpm-min.conf")):
+            r = slot_shell(f"php_slot_paths 74; slot_conf={tmp}/php-fpm.conf; TOTALMEM={mem}\n"
+                           f"php_slot_render_conf && cat {tmp}/php-fpm.conf\n")
+            assert r.returncode == 0, (tpl, r.stdout, r.stderr)
+            out = r.stdout.split("\n")
+            for want in ("pid = /run/php74-fpm/php-fpm.pid", "error_log = /var/log/php74-fpm/www-error.log",
+                         "[www74]", "listen = 127.0.0.1:9074", "listen.allowed_clients = 127.0.0.1",
+                         "pm.status_path = /phpstatus74", "ping.path = /phpping74",
+                         "slowlog = /var/log/php74-fpm/www-slow.log",
+                         "php_admin_value[error_log] = /var/log/php74-fpm/www-php.error.log"):
+                assert want in out, (tpl, want)
+            assert not any("phpfpmd" in l or "/var/log/php-fpm/" in l or l == "[www]" for l in out), tpl
+        r = slot_shell(f"php_slot_paths 80; slot_unitfile={tmp}/u.service; systemd-detect-virt() {{ return 1; }}\n"
+                       f"php_slot_render_unit 8.0.30 && cat {tmp}/u.service\n")
+        assert r.returncode == 0, r.stderr
+        unit = r.stdout.split("\n")
+        for want in ("Type=forking", "RuntimeDirectory=php80-fpm", "PIDFile=/run/php80-fpm/php-fpm.pid",
+                     "ExecStart=/usr/local/php80/sbin/php-fpm --daemonize --fpm-config "
+                     "/usr/local/php80/etc/php-fpm.conf --pid /run/php80-fpm/php-fpm.pid",
+                     "ExecReload=/bin/kill -USR2 $MAINPID", "KillSignal=SIGQUIT", "Nice=-10",
+                     "Restart=on-failure", "WantedBy=multi-user.target"):
+            assert want in unit, want
+        assert not any("php-fpm.service" in l for l in unit)
+        r = slot_shell(f"php_slot_paths 80; slot_logrotate={tmp}/lr; php_slot_render_logrotate && cat {tmp}/lr\n")
+        assert "/var/log/php80-fpm/*.log {" in r.stdout and "$(cat /run/php80-fpm/php-fpm.pid" in r.stdout, r.stdout
+    finally:
+        shutil.rmtree(tmp)
+    ok("render: slot php-fpm.conf (both templates), systemd unit and logrotate use only slot paths")
+
+
+def check_admit():
+    tmp = tempfile.mkdtemp()
+    try:
+        Path(tmp, "81.conf").write_text("SLOT=81\n")
+        # slot prefixes and units live under the temp dir, so a real slot on the host cannot change a result
+        base = (f"PHP_SLOT_REG_DIR={tmp}; uname() {{ echo x86_64; }}; ss() {{ :; }}; systemctl() {{ :; }}\n"
+                "eval \"$(declare -f php_slot_paths | sed '1s/php_slot_paths/php_slot_paths_real/')\"\n"
+                f"php_slot_paths() {{ php_slot_paths_real \"$1\" || return 1; slot_prefix={tmp}/php$1; "
+                f"slot_unitfile={tmp}/php$1-fpm.service; }}\n"
+                "try() { ( unset CENTOS_EIGHT CENTOS_NINE CENTOS_TEN; eval \"$1\"; if php_slot_admit \"$2\" \"$3\" \"$4\" >/dev/null 2>&1;"
+                " then echo \"$5 ok\"; else echo \"$5 refused\"; fi ); }\n")
+        cases = (
+            ("CENTOS_EIGHT=8", "add", "7.2.34", "n", "el8-72", "refused"),
+            ("CENTOS_EIGHT=8", "add", "7.2.34", "y", "el8-72-force", "ok"),
+            ("CENTOS_EIGHT=8", "add", "7.1.33", "y", "el8-71", "refused"),
+            ("CENTOS_NINE=9", "add", "7.3.33", "y", "el9-73", "refused"),
+            ("CENTOS_NINE=9", "add", "7.4.33", "n", "el9-74", "ok"),
+            ("CENTOS_TEN=10", "add", "7.4.33", "n", "el10-74", "refused"),
+            ("CENTOS_TEN=10", "add", "7.4.33", "y", "el10-74-force", "ok"),
+            ("CENTOS_TEN=10", "add", "8.0.30", "n", "el10-80", "ok"),
+            ("CENTOS_TEN=10", "add", "8.6.0", "n", "el10-86", "ok"),
+            ("CENTOS_TEN=10", "add", "7.5.0", "y", "branch-75", "refused"),
+            ("CENTOS_TEN=10", "add", "8.5.0RC1", "n", "rc", "refused"),
+            ("CENTOS_TEN=10", "add", "8.5", "n", "no-patch", "refused"),
+            ("CENTOS_SEVEN=7", "add", "7.4.33", "n", "el7", "refused"),
+            ("CENTOS_NINE=9; uname() { echo aarch64; }", "add", "7.4.33", "n", "arm", "refused"),
+            ("CENTOS_NINE=9", "add", "8.1.34", "n", "add-existing", "refused"),
+            ("CENTOS_NINE=9", "upgrade", "8.1.34", "n", "upgrade-existing", "ok"),
+            ("CENTOS_NINE=9", "upgrade", "8.0.30", "n", "upgrade-missing", "refused"),
+            ("CENTOS_NINE=9; ss() { echo LISTEN; }", "add", "7.4.33", "n", "port-busy", "refused"),
+        )
+        code = base + "\n".join(f"try '{s}' {m} {v} {f} {name}" for s, m, v, f, name, _ in cases) + "\n"
+        r = slot_shell(code)
+        got = dict(l.split() for l in r.stdout.strip().split("\n"))
+        for *_, name, want in cases:
+            assert got.get(name) == want, (name, got.get(name), r.stdout, r.stderr)
+    finally:
+        shutil.rmtree(tmp)
+    ok(f"admission: {len(cases)} OS/version/registry cases follow the per-OS gate and --force rules")
+
+
+def check_force_toggles():
+    code = ("CMM_PHP_SLOT=74; STRIPPHP=y; OPCACHEOPT=' --disable-opcache'\n"
+            "t() { PHP_EXTRAOPTS=$1; if php_slot_force_toggles >/dev/null 2>&1; then echo ok; else echo refused; fi; }\n")
+    cases = ((" --with-xsl", "ok"), (" --with-xsl --without-pear", "ok"), (" --with-xsl --sbindir=/usr/local/sbin", "refused"),
+             (" --includedir=/usr/local/include", "refused"), (" --program-suffix=74", "refused"),
+             (" --with-config-file-path=/etc", "refused"), (" --with-pear=/usr/local/lib/php", "refused"),
+             (" --prefix /usr/local", "refused"), (" --with-curl --enable-intl", "ok"))
+    code += "\n".join(f"t '{opt}'" for opt, _ in cases)
+    code += "\nt ' --with-xsl'; printf '%s|%s|%s|%s|%s\\n' \"$OPCACHEOPT\" \"$STRIPPHP\" \"$CMM_PHP_SLOT_STRIP\" \"$PHP_PGO_TRAINER\" \"$CONFIGSCANDIR\"\n"
+    r = slot_shell(code)
+    lines = r.stdout.strip().split("\n")
+    assert lines[:-2] == [want for _, want in cases], (lines, r.stderr)
+    assert lines[-1] == "|n|y|legacy|/etc/centminmod/php74.d", lines[-1]
+    r = slot_shell("CMM_PHP_SLOT=74; PHP_EXTRAOPTS=' --with-xsl'; export EXTENSION_DIR=/x; php_slot_force_toggles; echo rc=$?")
+    assert "rc=1" in r.stdout, r.stdout
+    ok("force_toggles: directory and program-name options in PHP_EXTRAOPTS are refused; toggles forced")
+
+
+def check_env_apply():
+    tmp = tempfile.mkdtemp()
+    try:
+        code = (f"php_slot_paths() {{ slot_xy=$1; slot_prefix={tmp}; slot_scandir={tmp}; slot_conf={tmp}/c; "
+                f"slot_ini={tmp}/i; slot_unit=php$1-fpm; }}\n: > {tmp}/c; : > {tmp}/i; CONFIGSCANBASE=/etc/centminmod\n"
+                "t() { ( eval \"$1\"; if php_slot_env_apply \"$2\" >/dev/null 2>&1; then echo \"ok $CMM_PHP_INI $CONFIGSCANDIR\"; "
+                "else echo refused; fi ); }\n"
+                "t 'CMM_PHP_SLOT=74 CMM_PHP_SLOT_PREPARED=74' 7.4.33\n"
+                "t 'CMM_PHP_SLOT=74 CMM_PHP_SLOT_PREPARED=74 ENABLE_MENU=y' 7.4.33\n"
+                "t 'CMM_PHP_SLOT=74 CMM_PHP_SLOT_PREPARED=74 INITIALINSTALL=y' 7.4.33\n"
+                "t 'CMM_PHP_SLOT=74 CMM_PHP_SLOT_PREPARED=74' 8.0.30\n"
+                "t 'CMM_PHP_SLOT=74' 7.4.33\n"
+                "t 'CMM_PHP_SLOT=74 CMM_PHP_SLOT_PREPARED=74 CONFIGSCANBASE=/opt/cmm' 7.4.33\n")
+        r = slot_shell(code)
+        assert r.stdout.strip().split("\n") == [f"ok {tmp}/i {tmp}"] + ["refused"] * 5, (r.stdout, r.stderr)
+    finally:
+        shutil.rmtree(tmp)
+    ok("env_apply: refuses menu runs, installs, version mismatch, unprepared slots and a moved CONFIGSCANBASE")
+
+
+def check_preinstall():
+    probe = subprocess.run(["make", "--eval", "x: ; @echo y", "-f", "/dev/null", "x"], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, encoding="utf-8")
+    if probe.stdout.strip() != "y":
+        print("SKIP: pre-install directory check (make has no --eval; GNU make 3.82+ needed)")
+        return
+    tmp = tempfile.mkdtemp()
+    try:
+        build = Path(tmp, "php-7.4.33", "fpm-build")
+        (build / "sapi" / "cli").mkdir(parents=True)
+        php = build / "sapi" / "cli" / "php"
+        php.write_text("#!/bin/sh\nprintf '%s' \"$CMM_TEST_REPORT\"\n")
+        php.chmod(0o755)
+        (build / "config.nice").write_text("'../configure' '--enable-fpm' '--enable-opcache'\n")
+        makefile = ("prefix = /usr/local/php74\nexec_prefix = ${prefix}\nbindir = ${exec_prefix}/bin\n"
+                    "sbindir = ${exec_prefix}/sbin\nsysconfdir = ${prefix}/etc\nincludedir = ${prefix}/include\n"
+                    "libdir = ${exec_prefix}/lib\ndatarootdir = ${prefix}/share\nmandir = ${datarootdir}/man\n"
+                    "datadir = ${datarootdir}\nlocalstatedir = ${prefix}/var\n"
+                    "EXTENSION_DIR = /usr/local/php74/lib/php/extensions/no-debug-non-zts-20190902\n"
+                    "program_prefix =\nprogram_suffix =\n")
+        good = "/usr/local/php74|/etc/centminmod/php74.d|/usr/local/php74/lib|7.4.33"
+        variants = (
+            ("default build", makefile, good, "pass"),
+            ("includedir moved", makefile.replace("includedir = ${prefix}/include", "includedir = /usr/local/include"), good, "fail"),
+            ("program suffix", makefile.replace("program_suffix =", "program_suffix = 74"), good, "fail"),
+            ("scan dir wrong", makefile, good.replace("php74.d", "php.d"), "fail"),
+            ("sibling prefix", makefile.replace("bindir = ${exec_prefix}/bin", "bindir = /usr/local/php745/bin"), good, "fail"),
+        )
+        for name, mk, report, want in variants:
+            (build / "Makefile").write_text(mk)
+            r = slot_shell(f"DIR_TMP={tmp}; phpver=7.4.33; CMM_PHP_SLOT=74; PHP_CUSTOMSSL=n\n"
+                           "if php_slot_preinstall_check; then echo pass; else echo fail; fi\n",
+                           CMM_TEST_REPORT=report)
+            assert r.stdout.strip().split("\n")[-1] == want, (name, r.stdout, r.stderr)
+    finally:
+        shutil.rmtree(tmp)
+    ok("pre-install check: make-resolved install dirs, renamed binaries and compiled paths")
+
+
 def main():
     check_syntax()
     check_defaults()
@@ -228,6 +402,12 @@ def main():
     check_enchant_block()
     check_libzip_remove()
     check_lock()
+    check_slot_wiring()
+    check_render()
+    check_admit()
+    check_force_toggles()
+    check_env_apply()
+    check_preinstall()
     print(f"{len(PASSED)} PHP slot checks passed")
 
 

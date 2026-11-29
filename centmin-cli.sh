@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='515'
+SCRIPT_INCREMENTVER='516'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -48,6 +48,8 @@ DISCLAIMER='This software is provided "as is" in the hope that it will be useful
 # any later version. See the included license.txt for futher details.
 #####################################################
 SCRIPT_DIR=$(readlink -f $(dirname ${BASH_SOURCE[0]}))
+# CMM_PHP_SLOT is set only by "phpslot" for its child phpupgrade build (inc/php_slot.inc)
+[[ "${1:-}" = phpupgrade ]] || unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED
 
 if [ "$(id -u)" != 0 ]; then
   echo "script needs to be run as root user" >&2
@@ -1711,6 +1713,7 @@ source "${SCRIPT_DIR}/inc/fileinfo.inc"
 source "${SCRIPT_DIR}/inc/php_configure.inc"
 source "${SCRIPT_DIR}/inc/phpng_download.inc"
 source "${SCRIPT_DIR}/inc/php_upgrade.inc"
+source "${SCRIPT_DIR}/inc/php_slot.inc"
 source "${SCRIPT_DIR}/inc/php_pie.inc"
 source "${SCRIPT_DIR}/inc/php_patch.inc"
 source "${SCRIPT_DIR}/inc/suhosin_setup.inc"
@@ -4875,6 +4878,10 @@ fi
         tail -1 "${CENTMINLOGDIR}/$(ls -Art ${CENTMINLOGDIR}/ | grep 'nginx_upgrade.log' | tail -1)"
         
         ;;
+        phpslot)
+        php_slot_main "${@:2}"
+        exit $?
+        ;;
         phpupgrade|php-update)
         
         if [ -f "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_php_upgrade.log" ]; then
@@ -5162,6 +5169,8 @@ fi
         echo "$0 nginx-update 1.19.7"
         echo "$0 php-update 7.4.15"
         echo "$0 php-update-all 7.4.15"
+        echo "$0 phpslot add 7.4.33"
+        echo "$0 phpslot list"
         echo "$0 compress-update"
         
         ;;

@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='515'
+SCRIPT_INCREMENTVER='516'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -48,6 +48,8 @@ DISCLAIMER='This software is provided "as is" in the hope that it will be useful
 # any later version. See the included license.txt for futher details.
 #####################################################
 SCRIPT_DIR=$(readlink -f $(dirname ${BASH_SOURCE[0]}))
+# PHP slot builds run only through centmin-cli.sh phpslot (inc/php_slot.inc)
+unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED
 
 if [ "$(id -u)" != 0 ]; then
   echo "script needs to be run as root user" >&2
@@ -1718,6 +1720,7 @@ source "${SCRIPT_DIR}/inc/fileinfo.inc"
 source "${SCRIPT_DIR}/inc/php_configure.inc"
 source "${SCRIPT_DIR}/inc/phpng_download.inc"
 source "${SCRIPT_DIR}/inc/php_upgrade.inc"
+source "${SCRIPT_DIR}/inc/php_slot.inc"
 source "${SCRIPT_DIR}/inc/php_pie.inc"
 source "${SCRIPT_DIR}/inc/php_patch.inc"
 source "${SCRIPT_DIR}/inc/suhosin_setup.inc"
