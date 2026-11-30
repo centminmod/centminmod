@@ -321,9 +321,22 @@ installed fail2ban from source:
 - into `/usr/local`, with its own systemd unit;
 - with a `jail.local` that banned through CSF (`csf -d`).
 
-`tools/fail2ban.sh` does not change such an install. It refuses to run, and `status` lists the
-files it found, for example `/usr/local/bin/fail2ban-server` or
-`/etc/fail2ban/action.d/csfdeny.conf (not from a package)`.
+`tools/fail2ban.sh` does not change such an install: `install` refuses to run. To see what the
+old install left behind, run:
+
+```bash
+bash /usr/local/src/centminmod/tools/fail2ban.sh migrate --check
+```
+
+It lists:
+- the files of the source install;
+- whether the old fail2ban service is running and from where;
+- the jails enabled in `/etc/fail2ban/jail.local`, marking those built on filters with known
+  problems;
+- the current bans;
+- the entries its jails added to `/etc/csf/csf.deny`.
+
+It changes nothing, and exits with code 1 when it finds an old install (0 when there is none).
 
 To switch, back up and remove the old install first:
 
@@ -381,7 +394,7 @@ Do not reuse the old repository's filters. Several of them:
 | Message or symptom | Cause and fix |
 |--------------------|---------------|
 | `FAIL2BAN_INSTALL is not 'y'` | Set it in `/etc/centminmod/custom_config.inc` first |
-| `found fail2ban installed by the old centminmod-fail2ban script` | See [Older centminmod-fail2ban Installs](#older-centminmod-fail2ban-installs) |
+| `found fail2ban installed by the old centminmod-fail2ban script` | Run `tools/fail2ban.sh migrate --check`, then see [Older centminmod-fail2ban Installs](#older-centminmod-fail2ban-installs) |
 | `this kernel does not accept fail2ban's nftables rules` | The kernel or container has no nftables support. On container VPS, ask your provider |
 | `EPEL repo not found` | Install EPEL: `dnf install epel-release` |
 | `... exists and is not managed by tools/fail2ban.sh` | A file of yours uses a managed file's name. Rename it, for example to `zz-local.local` |

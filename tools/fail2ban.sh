@@ -43,6 +43,9 @@
 #   realip check     report the real IP setup and test that a forged
 #                    X-Forwarded-For from an untrusted address is ignored
 #                    (realip works without FAIL2BAN_INSTALL='y')
+#   migrate --check  report an older centminmod-fail2ban source install:
+#                    its files, jails, current bans and the csf.deny entries
+#                    its jails added. Changes nothing; exits 1 when found
 #
 # Never enable nftables.service on these servers: stopping or reloading it
 # runs 'nft flush ruleset', which removes fail2ban's bans and CSF's rules.
@@ -181,7 +184,7 @@ do_ensure() {
   [[ "$(el_major)" -ge 8 ]] || { err "needs EL8 or newer"; return 1; }
   legacy=$(legacy_found)
   if [ -n "$legacy" ]; then
-    err "found fail2ban installed by the old centminmod-fail2ban script, left as is: $(echo "$legacy" | tr '\n' ' ')"
+    err "found fail2ban installed by the old centminmod-fail2ban script, left as is: $(echo "$legacy" | tr '\n' ' ' | sed 's/ $//'). Details: bash $0 migrate --check"
     return 1
   fi
   [ -d "$F2B_SRC" ] || { err "$F2B_SRC not found"; return 1; }
@@ -297,6 +300,80 @@ do_status() {
     echo "nftables table inet f2b-table:"
     nft list table inet f2b-table | sed 's/^/  /'
   fi
+}
+
+###########################################################
+# older centminmod-fail2ban source installs
+
+# jails of the old centminmod-fail2ban repository whose filters do not
+# compile, match nothing in Centmin Mod's log formats, match successful
+# requests or can be steered to ban another IP
+legacy_bad_jail() {
+  case "${1%-main}" in
+    nginx-common|nginx-w00tw00t|nginx-conn-limit|nginx-auth|nginx-xmlrpc|nginx-401|nginx-403|nginx-404|nginx-log4j|wordpress-pingback|wordpress-comment|wordpress-auth|shells) return 0 ;;
+  esac
+  return 1
+}
+
+do_migrate_check() {
+  local legacy f n j line en
+  legacy=$(legacy_found)
+  if [ -z "$legacy" ]; then
+    echo "No older centminmod-fail2ban install found."
+    rpm -q fail2ban-server >/dev/null 2>&1 && echo "fail2ban comes from a package: $(rpm -q fail2ban-server)"
+    return 0
+  fi
+  [[ "$(id -u)" -eq 0 ]] || echo "note: run as root for a complete report"
+  echo "Older centminmod-fail2ban install found: fail2ban built from source into /usr/local."
+  echo "This report changes nothing."
+  echo
+  echo "Files of the source install (not from any package):"
+  for f in /usr/local/bin/fail2ban-* /usr/local/lib*/python3*/site-packages/fail2ban* \
+           /usr/lib/systemd/system/fail2ban.service /etc/systemd/system/fail2ban.service.d \
+           /usr/lib/tmpfiles.d/fail2ban.conf /etc/logrotate.d/fail2ban /etc/init.d/fail2ban; do
+    [ -e "$f" ] || continue
+    rpm -qf "$f" >/dev/null 2>&1 && continue
+    echo "  $f"
+  done
+  echo
+  en=$(systemctl is-enabled fail2ban 2>/dev/null)
+  echo "fail2ban.service: ${en:-not installed} / $(systemctl is-active fail2ban 2>/dev/null)"
+  f=$(systemctl show -p ExecStart --value fail2ban 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p')
+  [ -n "$f" ] && echo "  runs $f"
+  if [ -f "$F2B_ETC/jail.local" ]; then
+    echo
+    echo "Jails enabled in $F2B_ETC/jail.local:"
+    for j in $(awk '{ sub(/\r$/, "") } /^\[/ { s = $0; gsub(/[][]/, "", s); next } /^[[:space:]]*enabled[[:space:]]*=[[:space:]]*(true|yes|1)[[:space:]]*$/ { print s }' "$F2B_ETC/jail.local" | sort -u); do
+      line="  $j"
+      legacy_bad_jail "$j" && line="$line (known problem filter, do not reuse)"
+      echo "$line"
+    done
+    echo "  jails banning through CSF (csfdeny action): $(grep -cE '^[[:space:]]*action[[:space:]]*=[[:space:]]*csfdeny' "$F2B_ETC/jail.local")"
+  fi
+  for f in csfdeny abuseipdb cloudflare cloudflaretoken; do
+    [ -f "$F2B_ETC/action.d/$f.conf" ] && ! rpm -qf "$F2B_ETC/action.d/$f.conf" >/dev/null 2>&1 && echo "  custom action: $F2B_ETC/action.d/$f.conf"
+  done
+  if fail2ban-client ping >/dev/null 2>&1; then
+    echo
+    echo "Running jails and current bans:"
+    for j in $(fail2ban-client status 2>/dev/null | sed -n 's/.*Jail list:[[:space:]]*//p' | tr ',' ' '); do
+      n=$(fail2ban-client status "$j" 2>/dev/null | sed -n 's/.*Currently banned:[[:space:]]*//p')
+      echo "  $j: ${n:-?} banned"
+    done
+  fi
+  if [ -f /etc/csf/csf.deny ]; then
+    n=$(grep -c 'Added by Fail2Ban' /etc/csf/csf.deny)
+    echo
+    echo "/etc/csf/csf.deny: $n entries added by the old jails. They stay after fail2ban is removed;"
+    echo "  remove the ones you no longer want with: csf -dr <ip>"
+    [ "$n" -gt 0 ] && grep 'Added by Fail2Ban' /etc/csf/csf.deny | head -5 | sed 's/^/  /'
+  fi
+  echo
+  echo "To move to tools/fail2ban.sh, back up and remove the old install first, then set"
+  echo "FAIL2BAN_INSTALL='y' and run: bash $0 install"
+  echo "Steps: $(cd "$F2B_TOOLS/.." && pwd)/guides/fail2ban-nginx.md, section"
+  echo "'Older centminmod-fail2ban Installs'. (migrate --apply is not available yet.)"
+  return 1
 }
 
 ###########################################################
@@ -432,6 +509,12 @@ case "$1" in
       *) echo "Usage: $0 realip {on|off|check}"; exit 1 ;;
     esac
     ;;
+  migrate)
+    case "$2" in
+      --check) do_migrate_check ;;
+      *) echo "Usage: $0 migrate --check (migrate --apply is not available yet)"; exit 1 ;;
+    esac
+    ;;
   ensure)
     [[ "$2" = cmupdate ]] && QUIET=y
     do_ensure "$2"
@@ -443,7 +526,7 @@ case "$1" in
     do_uninstall
     ;;
   *)
-    echo "Usage: $0 {install|ensure [cmupdate]|status|uninstall|realip on|off|check}"
+    echo "Usage: $0 {install|ensure [cmupdate]|status|uninstall|realip on|off|check|migrate --check}"
     exit 1
     ;;
 esac
