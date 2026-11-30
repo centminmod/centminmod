@@ -48,23 +48,19 @@ setupmotd() {
   fi
 
   if [[ "$ENABLEMOTD" = [yY] ]]; then
-    if [ -f /usr/local/bin/dmotd ]; then
-      rm -rf /usr/local/bin/dmotd
-      if [ -f "${SCRIPT_DIR}/config/motd/dmotd.sh" ]; then
-        ln -s "${SCRIPT_DIR}/config/motd/dmotd.sh" /usr/local/bin/dmotd >/dev/null 2>&1
-        if [ -f /usr/local/bin/dmotd ]; then
-          chmod +x /usr/local/bin/dmotd
-        fi
-        checkmotd
+    # link the main code base copy so running centmin.sh from another clone
+    # can't leave /usr/local/bin/dmotd dangling once that clone is removed
+    DMOTD_SRC='/usr/local/src/centminmod/config/motd/dmotd.sh'
+    if [ ! -f "$DMOTD_SRC" ]; then
+      DMOTD_SRC="${SCRIPT_DIR}/config/motd/dmotd.sh"
+    fi
+    if [ -f "$DMOTD_SRC" ]; then
+      # -f replaces an existing or dangling link
+      ln -sfn "$DMOTD_SRC" /usr/local/bin/dmotd >/dev/null 2>&1
+      if [ -f /usr/local/bin/dmotd ]; then
+        chmod +x /usr/local/bin/dmotd
       fi
-    else
-      if [ -f "${SCRIPT_DIR}/config/motd/dmotd.sh" ]; then
-        ln -s "${SCRIPT_DIR}/config/motd/dmotd.sh" /usr/local/bin/dmotd >/dev/null 2>&1
-        if [ -f /usr/local/bin/dmotd ]; then
-          chmod +x /usr/local/bin/dmotd
-        fi
-        checkmotd
-      fi
+      checkmotd
     fi
   elif [[ "$ENABLEMOTD" != [yY] ]]; then
     rm -rf /usr/local/bin/dmotd
