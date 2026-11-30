@@ -16,6 +16,7 @@ Practical guides for common Centmin Mod configurations and workflows.
 | [MCP / SSE / LLM Reverse Proxy](nginx-mcp-proxy.md) | Nginx & AI | 2026-11-09 | 2026-11-09 |
 | [XenForo Guest Page Cache](xenforo-guest-page-cache.md) | Nginx & XenForo | 2026-11-19 | 2026-11-19 |
 | [Multiple PHP-FPM Versions (PHP-FPM Slots)](php-fpm-multi-version.md) | PHP | 2026-11-29 | 2026-11-29 |
+| [fail2ban for Nginx with nftables Bans](fail2ban-nginx.md) | Security & Nginx | 2026-11-30 | 2026-11-30 |
 
 ---
 
@@ -190,3 +191,25 @@ Run extra PHP versions beside the main PHP, built by the same source compile as 
 - Menu 22 slot choice and `WP_PHPSLOT`
 - Per-slot php.ini settings, OpenSSL and curl for PHP 7.4/8.0, reserved ports and library locks
 - Keeping end-of-life slots patched, limitations and troubleshooting
+
+---
+
+### fail2ban for Nginx with nftables Bans
+
+**File:** [fail2ban-nginx.md](fail2ban-nginx.md)
+
+Install and manage fail2ban with one setting (`FAIL2BAN_INSTALL='y'`). It bans IPs that nginx `limit_req` keeps rejecting, using nftables bans that work alongside CSF and survive `csf -r`.
+
+**Use cases covered:**
+- Banning bots that hammer WordPress `wp-login.php` and `xmlrpc.php` on Centmin Mod WordPress sites
+- Rate-limit bans for your own `limit_req` locations
+- Servers behind Cloudflare that need real visitor IPs in nginx logs
+- Moving from the older centminmod-fail2ban source install
+
+**Topics include:**
+- `tools/fail2ban.sh` install, ensure, status and uninstall
+- The managed jail settings, ban lengths and the ignore list (`FAIL2BAN_IGNOREIP`)
+- Why the nginx-http-auth jail is left off
+- Cloudflare real IP include, what a local ban does and does not stop for proxied sites
+- CSF, firewalld and why nftables.service must stay disabled
+- Checking, unbanning, overrides and troubleshooting
