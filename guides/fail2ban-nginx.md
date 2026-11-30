@@ -145,13 +145,14 @@ location = /login {
 }
 ```
 
-**After adding a vhost**, reload the jail so it starts reading the new vhost's error log:
+**New vhosts** created with centmin.sh menu 2 or 22, `nv.sh` or `nvwp.sh` are registered
+automatically. `tools/fail2ban-register-vhost.sh` reloads the jail, which keeps current bans,
+and confirms that the new error log is monitored. For a vhost you set up by hand, reload the
+jail yourself:
 
 ```bash
 fail2ban-client reload nginx-limit-req
 ```
-
-A per-jail reload keeps current bans.
 
 ### nginx-http-auth (off)
 
@@ -363,7 +364,7 @@ Do not reuse the old repository's filters. Several of them:
 | `... exists and is not managed by tools/fail2ban.sh` | A file of yours uses a managed file's name. Rename it, for example to `zz-local.local` |
 | `fail2ban config test failed, nothing changed` | One of your own `*.local` files has an error. Run `fail2ban-client -t` |
 | `jail nginx-limit-req is not running` | See `/var/log/fail2ban.log` |
-| A new vhost's attackers are not banned | Run `fail2ban-client reload nginx-limit-req` after creating the vhost |
+| A vhost set up by hand is not monitored | Run `fail2ban-client reload nginx-limit-req`. Vhosts created by centmin.sh menu 2 or 22, `nv.sh` or `nvwp.sh` are registered automatically |
 | Nothing is ever banned | The vhost does not use `limit_req`, or the site is behind Cloudflare without the `cloudflare.conf` include, so every logged IP is a Cloudflare IP |
 | `FAIL2BAN_IGNOREIP entry '...' is not an IP address or CIDR` | Fix the entry in `custom_config.inc` and run `tools/fail2ban.sh ensure` |
 
