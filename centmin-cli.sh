@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='525'
+SCRIPT_INCREMENTVER='526'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -685,6 +685,12 @@ MARIADB_UPDATEMAINTENANCE='n'
 AUTOUPDATE_NGINX='n'
 AUTOUPDATE_PHP='n'
 AUTOUPDATE_OS='n'
+
+# fail2ban with nftables bans for nginx via tools/fail2ban.sh, off by default.
+# Set FAIL2BAN_INSTALL='y' in /etc/centminmod/custom_config.inc and run
+# tools/fail2ban.sh install. FAIL2BAN_IGNOREIP lists IPs or CIDRs never banned.
+FAIL2BAN_INSTALL='n'
+FAIL2BAN_IGNOREIP=''
 
 # General Configuration
 NGINXCOMPILE_PIE='y'         # build nginx with Position-independent code (PIC) / Position-indendendent executables (PIEs)
