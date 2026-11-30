@@ -260,10 +260,12 @@ iouring_patch() {
         cecho "patch -p1 < $CUR_DIR/patches/nginx/nginx_io_uring.patch" $boldyellow
         patch -p1 < "$CUR_DIR/patches/nginx/nginx_io_uring.patch"
         echo
-        sed -i '/^aio on/d' /usr/local/nginx/conf/nginx.conf
-        sed -i '/^#aio on/d' /usr/local/nginx/conf/nginx.conf
-        sed -i 's|^sendfile off;|sendfile off;\naio on;|' /usr/local/nginx/conf/nginx.conf
-        sed -i 's|^sendfile on;|sendfile off;\naio on;|' /usr/local/nginx/conf/nginx.conf
+        if [ -f /usr/local/nginx/conf/nginx.conf ]; then
+          sed -i '/^aio on/d' /usr/local/nginx/conf/nginx.conf
+          sed -i '/^#aio on/d' /usr/local/nginx/conf/nginx.conf
+          sed -i 's|^sendfile off;|sendfile off;\naio on;|' /usr/local/nginx/conf/nginx.conf
+          sed -i 's|^sendfile on;|sendfile off;\naio on;|' /usr/local/nginx/conf/nginx.conf
+        fi
         echo "patched nginx for Linux 5.1+ Kernel AIO io_ring"
         popd
         # raise nginx max memlock limits
@@ -285,7 +287,7 @@ iouring_patch() {
         fi
       fi
     fi
-  else
+  elif [ -f /usr/local/nginx/conf/nginx.conf ]; then
     sed -i '/^aio on/d' /usr/local/nginx/conf/nginx.conf
     sed -i '/^#aio on/d' /usr/local/nginx/conf/nginx.conf
     sed -i 's|^sendfile off;|sendfile on;|' /usr/local/nginx/conf/nginx.conf

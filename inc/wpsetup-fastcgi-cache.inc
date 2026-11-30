@@ -1197,14 +1197,14 @@ if [ -s /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocacheuri.conf ]; the
   echo "# ~^/privatedir     1;" >> /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocacheuri.conf
 fi
 
-WPFASTCGICACHEPATH_INCLUDECHECK=$(grep '\/usr\/local\/nginx\/conf\/wpfastcgi_cache_path_includes.conf' /usr/local/nginx/conf/nginx.conf)
+WPFASTCGICACHEPATH_INCLUDECHECK=$(grep '/usr/local/nginx/conf/wpfastcgi_cache_path_includes.conf' /usr/local/nginx/conf/nginx.conf)
   if [[ -z "$WPFASTCGICACHEPATH_INCLUDECHECK" ]]; then
     echo
     echo "include file /usr/local/nginx/conf/wpfastcgi_cache_path_includes.conf add to nginx.conf"
       sed -i 's|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;\ninclude \/usr\/local\/nginx\/conf\/wpfastcgi_cache_path_includes.conf;|g' /usr/local/nginx/conf/nginx.conf
   fi
 
-WPFASTCGICACHEMAP_INCLUDECHECK=$(grep '\/usr\/local\/nginx\/conf\/wpfastcgi_cache_map.conf' /usr/local/nginx/conf/nginx.conf)
+WPFASTCGICACHEMAP_INCLUDECHECK=$(grep '/usr/local/nginx/conf/wpfastcgi_cache_map.conf' /usr/local/nginx/conf/nginx.conf)
   if [[ -z "$WPFASTCGICACHEMAP_INCLUDECHECK" ]]; then
     echo
     echo "include file /usr/local/nginx/conf/wpfastcgi_cache_map.conf add to nginx.conf"

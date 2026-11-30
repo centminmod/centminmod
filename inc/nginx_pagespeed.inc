@@ -463,7 +463,7 @@ cecho "**********************************************************************" $
 if [[ "$NGINX_PAGESPEED" = [nN] ]]; then
   PSCHECK_DYNAMICMODULE=$(ls /usr/local/nginx/modules | grep -qw 'ngx_pagespeed.so'; echo $?)
   PSCHECK_DYNAMICMODULELOAD=$(grep -qw 'ngx_pagespeed.so' /usr/local/nginx/conf/dynamic-modules.conf; echo $?)
-  PSADMINCHECK=$(grep '^include \/usr\/local\/nginx\/conf\/pagespeedadmin.conf;' /usr/local/nginx/conf/nginx.conf)
+  PSADMINCHECK=$(grep '^include /usr/local/nginx/conf/pagespeedadmin.conf;' /usr/local/nginx/conf/nginx.conf)
 
   # do not disable pagespeedadmin.conf if dynamic module and load module line detected
   # for ngx_pagespeed.so
@@ -477,7 +477,7 @@ if [[ "$NGINX_PAGESPEED" = [nN] ]]; then
   fi
 
   # check all Nginx vhosts which have 3 pagespeed include lines enabled/uncommented
-  CHECKVHOSTFORPS=$(grep -rl '^include \/usr\/local\/nginx\/conf\/pagespeed' /usr/local/nginx/conf/conf.d/* )
+  CHECKVHOSTFORPS=$(grep -rl '^include /usr/local/nginx/conf/pagespeed' /usr/local/nginx/conf/conf.d/* )
 
   # for each Nginx vhost with pagespeed include lines enabled, disable then when NGINX_PAGESPEED=n
   if [[ ! -z "$CHECKVHOSTFORPS" ]]; then
@@ -493,7 +493,7 @@ if [[ "$NGINX_PAGESPEED" = [nN] ]]; then
 fi # NGINX_PAGESPEED=n
 
 if [[ "$NGINX_PAGESPEED" = [yY] && "$(uname -m)" = 'x86_64' ]]; then
-  PSADMINCHECK=$(grep '^#include \/usr\/local\/nginx\/conf\/pagespeedadmin.conf;' /usr/local/nginx/conf/nginx.conf)
+  PSADMINCHECK=$(grep '^#include /usr/local/nginx/conf/pagespeedadmin.conf;' /usr/local/nginx/conf/nginx.conf)
 
   # re-enable pagespeedadmin.conf if commented out
   if [[ "$PSADMINCHECK" ]]; then

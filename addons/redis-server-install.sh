@@ -363,7 +363,7 @@ fi
   fi
   if [ -f /sys/kernel/mm/transparent_hugepage/enabled ]; then
     echo madvise > /sys/kernel/mm/transparent_hugepage/enabled
-    if [[ -z "$(grep 'transparent_hugepage\/enabled' /etc/rc.local)" ]]; then
+    if [[ -z "$(grep 'transparent_hugepage/enabled' /etc/rc.local)" ]]; then
       echo "echo madvise > /sys/kernel/mm/transparent_hugepage/enabled" >> /etc/rc.local
     fi
   fi

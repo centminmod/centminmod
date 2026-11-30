@@ -400,7 +400,9 @@ fix_wordpress_accept_encoding() {
 
 normalize_accept_encoding() {
   # https://community.centminmod.com/posts/98553/
-  if [ ! -f /usr/local/nginx/conf/normalize_encoding.conf ]; then
+  # fresh installs run this before /usr/local/nginx/conf exists; the copied
+  # template already ships normalize_encoding.conf and includes it
+  if [[ -d /usr/local/nginx/conf && ! -f /usr/local/nginx/conf/normalize_encoding.conf ]]; then
 cat > /usr/local/nginx/conf/normalize_encoding.conf <<EOF
 map \$http_accept_encoding \$normalized_encoding {
     ~*br     br;
@@ -410,6 +412,7 @@ map \$http_accept_encoding \$normalized_encoding {
 EOF
   fi
 
+  [ -f /usr/local/nginx/conf/nginx.conf ] || return 0
   NORMALIZE_ACCEPT_ENCODING_INCLUDECHECK=$(grep '/usr/local/nginx/conf/normalize_encoding.conf' /usr/local/nginx/conf/nginx.conf)
   if [[ -z "$NORMALIZE_ACCEPT_ENCODING_INCLUDECHECK" ]]; then
     # echo
@@ -3250,7 +3253,7 @@ forgefix() {
   # remove 404 outdated mirrors
   if [ -f /etc/yum.repos.d/mirrors-rpmforge ]; then
     for l in $(find /etc/yum.repos.d/ -type f -name "mirrors-rpmforge*"); do
-      if [[ "$(grep '^http:\/\/apt.sw.be' $l >/dev/null 2>&1; echo $?)" = '0' ]]; then
+      if [[ "$(grep '^http://apt.sw.be' $l >/dev/null 2>&1; echo $?)" = '0' ]]; then
         sed -i '/^http:\/\/apt.sw.be/d' $l;
       fi
     done

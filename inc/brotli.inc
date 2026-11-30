@@ -953,7 +953,7 @@ EIF
 
     # initial installs get here before nginx.conf exists, nginx_install.inc adds the include later
     if [ -f /usr/local/nginx/conf/nginx.conf ]; then
-BROTLI_INCLUDECHECK=$(grep '\/usr\/local\/nginx\/conf\/brotli_inc.conf' /usr/local/nginx/conf/nginx.conf)
+BROTLI_INCLUDECHECK=$(grep '/usr/local/nginx/conf/brotli_inc.conf' /usr/local/nginx/conf/nginx.conf)
 
     if [[ -z "$BROTLI_INCLUDECHECK" && -f /usr/local/nginx/conf/brotli_inc.conf ]]; then
           sed -i 's/http {/http { \n include \/usr\/local\/nginx\/conf\/brotli_inc.conf;/g' /usr/local/nginx/conf/nginx.conf

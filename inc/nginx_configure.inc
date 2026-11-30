@@ -20,7 +20,9 @@ ssl_certificate_cache max=1000 inactive=20s valid=1m;
 EIF
 fi
 
-  NGINX_SSL_CERT_CACHE_INCLUDECHECK=$(grep '\/usr\/local\/nginx\/conf\/nginx_ssl_cert_cache.conf' /usr/local/nginx/conf/nginx.conf)
+  # fresh installs run this before nginx.conf is copied
+  [ -f /usr/local/nginx/conf/nginx.conf ] || return 0
+  NGINX_SSL_CERT_CACHE_INCLUDECHECK=$(grep '/usr/local/nginx/conf/nginx_ssl_cert_cache.conf' /usr/local/nginx/conf/nginx.conf)
 
   if [[ "$NGINX_SSL_CACHE" = [yY] && "$DETECT_NGXVER" -ge '1027004' ]]; then
     if [[ -z "$NGINX_SSL_CERT_CACHE_INCLUDECHECK" && -f /usr/local/nginx/conf/nginx_ssl_cert_cache.conf ]]; then
@@ -427,11 +429,12 @@ dynamicmodule_file() {
       echo "include /usr/local/nginx/conf/dynamic-modules-includes.conf;" >> /usr/local/nginx/conf/dynamic-modules.conf
     fi
     # setup include file /usr/local/nginx/conf/dynamic-modules.conf in nginx.conf
-    if [[ ! "$(grep 'dynamic-modules.conf' /usr/local/nginx/conf/nginx.conf)" ]]; then
+    # (skipped on fresh installs until nginx.conf is copied)
+    if [[ -f /usr/local/nginx/conf/nginx.conf && ! "$(grep 'dynamic-modules.conf' /usr/local/nginx/conf/nginx.conf)" ]]; then
       sed -i 's|^pcre_jit on;|pcre_jit on;\ninclude \/usr\/local\/nginx\/conf\/dynamic-modules.conf;\n|g' /usr/local/nginx/conf/nginx.conf
       sed -i 's|^pcre_jit off;|pcre_jit on;\ninclude \/usr\/local\/nginx\/conf\/dynamic-modules.conf;\n|g' /usr/local/nginx/conf/nginx.conf
     fi
-    if [[ "$(grep 'dynamic-modules.conf' /usr/local/nginx/conf/nginx.conf)" ]]; then
+    if [[ -f /usr/local/nginx/conf/nginx.conf && "$(grep 'dynamic-modules.conf' /usr/local/nginx/conf/nginx.conf)" ]]; then
       sed -i 's|^#include \/usr\/local\/nginx\/conf\/dynamic-modules.conf;|include \/usr\/local\/nginx\/conf\/dynamic-modules.conf;|g' /usr/local/nginx/conf/nginx.conf
     fi
     # custom dynamic loading module flag include sourced file
@@ -443,7 +446,7 @@ dynamicmodule_file() {
     # comment out include file /usr/local/nginx/conf/dynamic-modules.conf in nginx.conf
     # in it exists and you're moving to an nginx version that doesn't support dynamic module
     # loading
-    if [ -f /usr/local/nginx/conf/dynamic-modules.conf ]; then
+    if [[ -f /usr/local/nginx/conf/dynamic-modules.conf && -f /usr/local/nginx/conf/nginx.conf ]]; then
       if [[ "$(grep 'dynamic-modules.conf' /usr/local/nginx/conf/nginx.conf)" ]]; then
         sed -i 's|^include \/usr\/local\/nginx\/conf\/dynamic-modules.conf;|#include \/usr\/local\/nginx\/conf\/dynamic-modules.conf;|g' /usr/local/nginx/conf/nginx.conf
       fi
@@ -1178,16 +1181,20 @@ cat > "/usr/local/nginx/conf/gperftools.conf" <<GPF
 google_perftools_profiles /var/tmp/tcmalloc;
 GPF
 
-  GPERFINCLUDE_CHECK=$(grep '^include \/usr\/local\/nginx\/conf\/gperftools.conf;' /usr/local/nginx/conf/nginx.conf)
+  if [ -f /usr/local/nginx/conf/nginx.conf ]; then
+    GPERFINCLUDE_CHECK=$(grep '^include /usr/local/nginx/conf/gperftools.conf;' /usr/local/nginx/conf/nginx.conf)
 
-  if [[ ! -z "$GPERFINCLUDE_CHECK" ]]; then
-    sed -i 's/^#include \/usr\/local\/nginx\/conf\/gperftools.conf;/include \/usr\/local\/nginx\/conf\/gperftools.conf;/g' /usr/local/nginx/conf/nginx.conf
-  elif [[ -z "$GPERFINCLUDE_CHECK" ]]; then
-    sed -i 's/pcre_jit on;/pcre_jit on; \ninclude \/usr\/local\/nginx\/conf\/gperftools.conf;/g' /usr/local/nginx/conf/nginx.conf
+    if [[ ! -z "$GPERFINCLUDE_CHECK" ]]; then
+      sed -i 's/^#include \/usr\/local\/nginx\/conf\/gperftools.conf;/include \/usr\/local\/nginx\/conf\/gperftools.conf;/g' /usr/local/nginx/conf/nginx.conf
+    elif [[ -z "$GPERFINCLUDE_CHECK" ]]; then
+      sed -i 's/pcre_jit on;/pcre_jit on; \ninclude \/usr\/local\/nginx\/conf\/gperftools.conf;/g' /usr/local/nginx/conf/nginx.conf
+    fi
   fi
 else
   GPERFOPT=""
-  sed -i 's|^include \/usr\/local\/nginx\/conf\/gperftools.conf|#include \/usr\/local\/nginx\/conf\/gperftools.conf|g' /usr/local/nginx/conf/nginx.conf
+  if [ -f /usr/local/nginx/conf/nginx.conf ]; then
+    sed -i 's|^include \/usr\/local\/nginx\/conf\/gperftools.conf|#include \/usr\/local\/nginx\/conf\/gperftools.conf|g' /usr/local/nginx/conf/nginx.conf
+  fi
 fi
 
 if [[ "$NGINX_ZLIBNG" = [yY] && "$(uname -m)" = 'x86_64' ]]; then
@@ -2032,14 +2039,14 @@ if [[ "$CENTOS_SEVEN" = '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9'
     if [[ "$CLOUDFLARE_ZLIBRAUTOMAX" = [yY] && -f /usr/local/nginx/conf/nginx.conf ]]; then
       sed -i 's|gzip_comp_level .*|gzip_comp_level 9;|' /usr/local/nginx/conf/nginx.conf
     else
-      if [[ "$(grep 'gzip_comp_level 9' /usr/local/nginx/conf/nginx.conf)" && -f /usr/local/nginx/conf/nginx.conf ]]; then
+      if [[ -f /usr/local/nginx/conf/nginx.conf && "$(grep 'gzip_comp_level 9' /usr/local/nginx/conf/nginx.conf)" ]]; then
         sed -i 's|gzip_comp_level .*|gzip_comp_level 5;|' /usr/local/nginx/conf/nginx.conf
       fi
     fi
     if [[ "$CLOUDFLARE_ZLIBRAUTOMAX" = [yY] && -f /usr/local/src/centminmod/config/nginx/nginx.conf ]]; then
       sed -i 's|gzip_comp_level .*|gzip_comp_level 9;|' /usr/local/src/centminmod/config/nginx/nginx.conf
     else
-      if [[ "$(grep 'gzip_comp_level 9' /usr/local/src/centminmod/config/nginx/nginx.conf)" && -f /usr/local/src/centminmod/config/nginx/nginx.conf ]]; then
+      if [[ -f /usr/local/src/centminmod/config/nginx/nginx.conf && "$(grep 'gzip_comp_level 9' /usr/local/src/centminmod/config/nginx/nginx.conf)" ]]; then
         sed -i 's|gzip_comp_level .*|gzip_comp_level 5;|' /usr/local/src/centminmod/config/nginx/nginx.conf
       fi
     fi
@@ -2114,10 +2121,10 @@ if [[ "$CENTOS_SEVEN" = '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9'
 
   if [[ "$CLOUDFLARE_ZLIBRESET" = [yY] && "$CLOUDFLARE_ZLIB" != [yY] ]]; then
     # if not using Cloudflare zlib library and you previously set gzip compression level to 9, reset it back to level 5
-    if [[ "$(grep 'gzip_comp_level 9' /usr/local/nginx/conf/nginx.conf)" && -f /usr/local/nginx/conf/nginx.conf ]]; then
+    if [[ -f /usr/local/nginx/conf/nginx.conf && "$(grep 'gzip_comp_level 9' /usr/local/nginx/conf/nginx.conf)" ]]; then
       sed -i 's|gzip_comp_level .*|gzip_comp_level 5;|' /usr/local/nginx/conf/nginx.conf
     fi
-    if [[ "$(grep 'gzip_comp_level 9' /usr/local/src/centminmod/config/nginx/nginx.conf)" && -f /usr/local/src/centminmod/config/nginx/nginx.conf ]]; then
+    if [[ -f /usr/local/src/centminmod/config/nginx/nginx.conf && "$(grep 'gzip_comp_level 9' /usr/local/src/centminmod/config/nginx/nginx.conf)" ]]; then
       sed -i 's|gzip_comp_level .*|gzip_comp_level 5;|' /usr/local/src/centminmod/config/nginx/nginx.conf
     fi
   fi
@@ -2491,10 +2498,13 @@ if [[ "$CENTOS_SEVEN" = '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9'
       echo "setup lua_package_path include file"
       echo "lua_package_path '/usr/local/nginx-dep/lib/lua/?.lua;/usr/local/nginx-dep/lib/lua/5.1/?.lua;/usr/local/nginx-dep/lib/lua/5.1/?/init.lua;/usr/local/nginx-dep/lib/lua/ngx/?.lua;/usr/local/nginx-dep/lib/lua/resty/?.lua;;';" > /usr/local/nginx/conf/lua-package-path-include.conf
 
-      LUAPACKAGEPATH_INCLUDECHECK=$(grep '\/usr\/local\/nginx\/conf\/lua-package-path-include.conf' /usr/local/nginx/conf/nginx.conf)
-      if [[ -z "$LUAPACKAGEPATH_INCLUDECHECK" ]]; then
-        sed -i 's|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;\ninclude \/usr\/local\/nginx\/conf\/lua-package-path-include.conf;|g' /usr/local/nginx/conf/nginx.conf
-        #service nginx restart >/dev/null 2>&1
+      # initial installs: nginx_install.inc adds this include after copying nginx.conf
+      if [ -f /usr/local/nginx/conf/nginx.conf ]; then
+        LUAPACKAGEPATH_INCLUDECHECK=$(grep '/usr/local/nginx/conf/lua-package-path-include.conf' /usr/local/nginx/conf/nginx.conf)
+        if [[ -z "$LUAPACKAGEPATH_INCLUDECHECK" ]]; then
+          sed -i 's|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;\ninclude \/usr\/local\/nginx\/conf\/lua-package-path-include.conf;|g' /usr/local/nginx/conf/nginx.conf
+          #service nginx restart >/dev/null 2>&1
+        fi
       fi
       echo
       cd "${DIR_TMP}"
@@ -3402,7 +3412,9 @@ fi
 
 if [[ "$NGINX_PASSENGER" = [yY] && -d "$(passenger-config --nginx-addon-dir)" ]]; then
   # [[ -s "/etc/profile.d/rvm.sh" ]] && source "/etc/profile.d/rvm.sh"  # This loads RVM into a shell session.
-  sed -i 's/#passenger_/passenger_/g' /usr/local/nginx/conf/passenger.conf
+  if [ -f /usr/local/nginx/conf/passenger.conf ]; then
+    sed -i 's/#passenger_/passenger_/g' /usr/local/nginx/conf/passenger.conf
+  fi
   RUBYMODULE=" --add-module=$(passenger-config --nginx-addon-dir)"
   echo
   echo "RUBY_VERSION"
@@ -3450,11 +3462,14 @@ brotli_buffers 1024 8k;
 brotli_comp_level 5;
 brotli_types text/plain text/css text/xml application/javascript application/x-javascript application/xml application/xml+rss application/ecmascript application/json image/svg+xml;
 EIF
-    BROTLI_INCLUDECHECK=$(grep '\/usr\/local\/nginx\/conf\/brotli_inc.conf' /usr/local/nginx/conf/nginx.conf)
-    if [[ -z "$BROTLI_INCLUDECHECK" && -f /usr/local/nginx/conf/brotli_inc.conf ]]; then
-          sed -i 's/http {/http { \n include \/usr\/local\/nginx\/conf\/brotli_inc.conf;/g' /usr/local/nginx/conf/nginx.conf
+    # nginx_install.inc adds the brotli include after copying nginx.conf
+    if [ -f /usr/local/nginx/conf/nginx.conf ]; then
+      BROTLI_INCLUDECHECK=$(grep '/usr/local/nginx/conf/brotli_inc.conf' /usr/local/nginx/conf/nginx.conf)
+      if [[ -z "$BROTLI_INCLUDECHECK" && -f /usr/local/nginx/conf/brotli_inc.conf ]]; then
+            sed -i 's/http {/http { \n include \/usr\/local\/nginx\/conf\/brotli_inc.conf;/g' /usr/local/nginx/conf/nginx.conf
+      fi
+      sed -i 's|^ #include \/usr\/local\/nginx\/conf\/brotli_inc.conf;| include \/usr\/local\/nginx\/conf\/brotli_inc.conf;|g' /usr/local/nginx/conf/nginx.conf
     fi
-    sed -i 's|^ #include \/usr\/local\/nginx\/conf\/brotli_inc.conf;| include \/usr\/local\/nginx\/conf\/brotli_inc.conf;|g' /usr/local/nginx/conf/nginx.conf
   fi
   if [[ "$DYNAMIC_SUPPORT" = [yY] && "$NGXDYNAMIC_BROTLI" = [yY] ]]; then
     BROTLIOPT=' --add-dynamic-module=../ngx_brotli'
@@ -3507,11 +3522,15 @@ EIF
   if [[ "$NGINX_LIBBROTLISTATIC" = [yY] ]]; then
     export NGX_BROTLI_STATIC_MODULE_ONLY=1
   fi
-  sed -i 's|^ #include \/usr\/local\/nginx\/conf\/brotli_inc.conf;| include \/usr\/local\/nginx\/conf\/brotli_inc.conf;|g' /usr/local/nginx/conf/nginx.conf
+  if [ -f /usr/local/nginx/conf/nginx.conf ]; then
+    sed -i 's|^ #include \/usr\/local\/nginx\/conf\/brotli_inc.conf;| include \/usr\/local\/nginx\/conf\/brotli_inc.conf;|g' /usr/local/nginx/conf/nginx.conf
+  fi
 else
   BROTLIOPT=""
   # disable include file if exists
-  sed -i 's|^ include \/usr\/local\/nginx\/conf\/brotli_inc.conf;| #include \/usr\/local\/nginx\/conf\/brotli_inc.conf;|g' /usr/local/nginx/conf/nginx.conf
+  if [ -f /usr/local/nginx/conf/nginx.conf ]; then
+    sed -i 's|^ include \/usr\/local\/nginx\/conf\/brotli_inc.conf;| #include \/usr\/local\/nginx\/conf\/brotli_inc.conf;|g' /usr/local/nginx/conf/nginx.conf
+  fi
     if [ -f /usr/local/nginx/modules/ngx_http_brotli_filter_module.so ]; then
       rm -rf /usr/local/nginx/modules/ngx_http_brotli_filter_module.so
     fi
@@ -6646,9 +6665,12 @@ else
       if [[ "$asknginxipv" = [yY] || "$NGINX_IPV" = [yY] ]]; then
           pwd
           if [[ "$DYNAMIC_SUPPORT" = [yY] ]]; then
-            echo
-            echo "dynamic module directory at /usr/local/nginx/modules"
-            ls -lah /usr/local/nginx/modules
+            # initial installs have no modules directory until make install
+            if [ -d /usr/local/nginx/modules ]; then
+              echo
+              echo "dynamic module directory at /usr/local/nginx/modules"
+              ls -lah /usr/local/nginx/modules
+            fi
             echo
           fi
           echo

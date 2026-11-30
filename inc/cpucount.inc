@@ -229,8 +229,12 @@ fi
 if [[ "$NGINXCPU_AUTOTUNE_NEW" = [yY] ]]; then
     NOCPUS=$(grep -c "processor" /proc/cpuinfo)
     NOCPUS_NGINX=$(($NOCPUS/2))
-    
-    if [[ "$NOCPUS_NGINX" -ge '6' && "$NOCPUS_NGINX" -lt '8' ]]; then
+
+    if [ ! -f /usr/local/nginx/conf/nginx.conf ]; then
+    # NGINXCONFCPU is only set above when nginx.conf exists; initial installs run
+    # this before nginx.conf is copied and reach it again afterwards
+    :
+    elif [[ "$NOCPUS_NGINX" -ge '6' && "$NOCPUS_NGINX" -lt '8' ]]; then
     # optimise for up to 12-15 cpu cores
     # NOCPUS_NGINX=$(($NOCPUS_NGINX/1))
     sed -i '/worker_cpu_affinity/d' $NGINXCONFCPU

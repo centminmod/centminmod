@@ -27,7 +27,7 @@ mimefix() {
     fi
 
     # remove duplicate xml mime type warning on nginx -t runs
-    if [ "$(grep 'text\/xml' /usr/local/nginx/conf/mime.types)" ]; then
+    if [ "$(grep 'text/xml' /usr/local/nginx/conf/mime.types)" ]; then
       sed -i '/text\/xml/d' /usr/local/nginx/conf/mime.types
     fi
     

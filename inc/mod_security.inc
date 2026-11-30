@@ -508,8 +508,10 @@ EOF
   CLANG='n'
   export CLANG='n'
   echo "ModSecurity Check for CLANG = $CLANG"
-  else
-    MODSEC_INCLUDECHECK=$(grep '\/usr\/local\/nginx\/modsec\/main.conf' /usr/local/nginx/conf/conf.d/virtual.conf)
+  elif [ -f /usr/local/nginx/conf/conf.d/virtual.conf ]; then
+    # initial installs run this before virtual.conf is copied; the shipped template has no
+    # modsecurity lines to comment out
+    MODSEC_INCLUDECHECK=$(grep '/usr/local/nginx/modsec/main.conf' /usr/local/nginx/conf/conf.d/virtual.conf)
     if [[ "$NGINX_MODSECURITY" != [yY] && "$MODSEC_INCLUDECHECK" ]]; then
       sed -i 's|^    modsecurity on;|    #modsecurity on;|g' /usr/local/nginx/conf/conf.d/virtual.conf
       sed -i 's|^    modsecurity_rules_file \/usr\/local\/nginx\/modsec\/main.conf;|    #modsecurity_rules_file \/usr\/local\/nginx\/modsec\/main.conf;|g' /usr/local/nginx/conf/conf.d/virtual.conf
@@ -524,7 +526,7 @@ modsec_virtualconf() {
   if [ ! -f /usr/local/nginx/conf/conf.d/virtual.conf ]; then
     return 0
   fi
-  MODSEC_INCLUDECHECK=$(grep '\/usr\/local\/nginx\/modsec\/main.conf' /usr/local/nginx/conf/conf.d/virtual.conf)
+  MODSEC_INCLUDECHECK=$(grep '/usr/local/nginx/modsec/main.conf' /usr/local/nginx/conf/conf.d/virtual.conf)
 
   # only enable the modsecurity directives when the connector module is being built,
   # a failed libmodsecurity build would otherwise leave nginx -t failing
