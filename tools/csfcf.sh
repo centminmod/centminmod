@@ -232,6 +232,11 @@ nginxsetup() {
 	# current include instead of truncating it. IPv6 ranges are always
 	# trusted: Cloudflare connects over IPv6 whenever the origin has an AAAA
 	# record, and trusting them is harmless on an IPv4-only server.
+	# real_ip_header stays X-Forwarded-For: with real_ip_recursive off nginx
+	# uses its last entry, which Cloudflare (and any proxy trusted in
+	# cloudflare_customips.conf that appends to X-Forwarded-For) sets to the
+	# address that connected to it. CF-Connecting-IP would be passed through
+	# unchanged by such custom proxies, letting their clients pick their IP.
 	local cfv4 cfv6 cidr tmpinc count4=0 count6=0
 	local min4=10 min6=5
 	local cfcustom='/usr/local/nginx/conf/cloudflare_customips.conf'
@@ -285,7 +290,7 @@ nginxsetup() {
 		echo "include $cfcustom;"
 		printf '%s\n' $cfv4 | LC_ALL=C sort -u | sed 's/.*/set_real_ip_from &;/'
 		printf '%s\n' $cfv6 | LC_ALL=C sort -u | sed 's/.*/set_real_ip_from &;/'
-		echo "real_ip_header CF-Connecting-IP;"
+		echo "real_ip_header X-Forwarded-For;"
 	} > "$tmpinc"
 	chmod 0644 "$tmpinc"
 	if [ -f "$CFINCLUDEFILE" ] && cmp -s "$tmpinc" "$CFINCLUDEFILE"; then
