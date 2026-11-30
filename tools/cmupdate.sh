@@ -173,6 +173,12 @@ fupdate() {
   if [ -f "${CM_INSTALLDIR}/tools/autoupdate.sh" ]; then
     bash "${CM_INSTALLDIR}/tools/autoupdate.sh" ensure cmupdate >/dev/null 2>&1
   fi
+  # re-apply the tools/fail2ban.sh setup while FAIL2BAN_INSTALL='y' (restores
+  # a missing or changed managed file; does nothing while off). Problems are
+  # logged to /var/log/centminmod-fail2ban.log
+  if [ -f "${CM_INSTALLDIR}/tools/fail2ban.sh" ]; then
+    bash "${CM_INSTALLDIR}/tools/fail2ban.sh" ensure cmupdate >/dev/null 2>&1
+  fi
   # a failed git sync makes cmupdate exit 2
   if [ "${cmupdate_sync_rc:-0}" = 2 ]; then
     return 2

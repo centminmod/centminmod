@@ -86,6 +86,11 @@ ports 80 and 443 (TCP, and UDP for HTTP/3) for 1 hour. Repeat offenders get long
 Running `install` (or `ensure`) again is safe. It only rewrites files that changed, and it
 reloads fail2ban only when something did. Run it again whenever you change `FAIL2BAN_IGNOREIP`.
 
+Every `cmupdate` also runs `tools/fail2ban.sh ensure cmupdate`. While `FAIL2BAN_INSTALL='y'`
+this restores a missing or changed managed file and picks up new Cloudflare ranges from
+`cloudflare.conf`; while it is `'n'` it does nothing. Its problems are logged to
+`/var/log/centminmod-fail2ban.log`.
+
 ## What Gets Installed
 
 | Item | Location |
