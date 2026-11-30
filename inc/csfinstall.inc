@@ -380,26 +380,41 @@ fi # check to see if csf.pignore already has custom apps added
 # of csf iptables ip6tables for now
 if [[ "$CENTOS_SEVEN" = '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]]; then
     if [[ "$FIREWALLD_DISABLE" = [yY] ]]; then
+        # csf -ra above has already loaded the CSF rules, so never stop or start
+        # the oneshot firewall restore units here: stopping nftables.service runs
+        # 'nft flush ruleset' and starting iptables/ip6tables.service runs
+        # iptables-restore of the stock /etc/sysconfig/ip{,6}tables rules, and
+        # either one replaces the live CSF rules. Only change their boot state.
+        # CSF 16.33+ disables and masks nftables, iptables and ip6tables itself,
+        # so units that are masked or not installed are left alone.
         # disable firewalld
         if [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]]; then
-            systemctl disable firewalld nftables
-            systemctl stop firewalld nftables
+            FW_DISABLE_UNITS='firewalld nftables'
         else
-            systemctl disable firewalld
+            FW_DISABLE_UNITS='firewalld'
+        fi
+        for fwu in $FW_DISABLE_UNITS; do
+            if [[ "$(systemctl is-enabled "$fwu" 2>/dev/null)" = 'enabled' ]]; then
+                systemctl disable "$fwu"
+            fi
+        done
+        if systemctl is-active --quiet firewalld; then
             systemctl stop firewalld
         fi
-    
+
         # install iptables-services package
         if [ ! -f /usr/lib/systemd/system/iptables.service ]; then
             yum -y install iptables-services
             sar_call
         fi
-    
-        # start iptables and ip6tables services
-        systemctl start iptables
-        systemctl start ip6tables
-        systemctl enable iptables
-        systemctl enable ip6tables
+
+        # enable iptables and ip6tables services for boot only (they run before
+        # csf.service); skipped when CSF has masked them
+        for fwu in iptables ip6tables; do
+            if [[ "$(systemctl is-enabled "$fwu" 2>/dev/null)" = 'disabled' ]]; then
+                systemctl enable "$fwu"
+            fi
+        done
     else
         # leave firewalld enabled
         # disable CSF firewall instead
