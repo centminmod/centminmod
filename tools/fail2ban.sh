@@ -19,10 +19,15 @@
 #   limit_req rejected 5 times in 10 minutes is banned from ports 80 and 443
 #   (TCP, and UDP for HTTP/3) for 1 hour, longer for repeat offenders, up to
 #   1 week. nginx-http-auth is configured but left off, see
-#   config/fail2ban/jail.d/centminmod.conf.
-# - ignoreip: localhost, the proxies nginx trusts for real client IPs
-#   (set_real_ip_from in /usr/local/nginx/conf/cloudflare.conf and
-#   cloudflare_customips.conf, i.e. Cloudflare's ranges) and FAIL2BAN_IGNOREIP.
+#   config/fail2ban/jail.d/centminmod.conf. All settings are in these
+#   jails' own sections, so [DEFAULT] settings elsewhere do not change
+#   them and they do not change other jails.
+# - ignoreip for these two jails: localhost, the proxies nginx trusts for
+#   real client IPs (set_real_ip_from in /usr/local/nginx/conf/cloudflare.conf
+#   and cloudflare_customips.conf, i.e. Cloudflare's ranges) and
+#   FAIL2BAN_IGNOREIP. An ignoreip in your own [DEFAULT] does not apply to
+#   them. tools/csfcf.sh nginx runs 'ensure cmupdate' after it updates
+#   cloudflare.conf, so new Cloudflare ranges are ignored right away.
 #
 # Sites proxied through Cloudflare: visitors connect from Cloudflare's IPs,
 # so a ban here only stops direct connections to this server. nginx also
@@ -59,16 +64,35 @@ F2B_ETC='/etc/fail2ban'
 F2B_MARKER='# Managed by Centmin Mod tools/fail2ban.sh'
 F2B_LOG='/var/log/centminmod-fail2ban.log'
 F2B_JAILS='nginx-limit-req'
+# every jail section in config/fail2ban/jail.d/centminmod.conf
+F2B_SECTIONS='nginx-limit-req nginx-http-auth'
 F2B_FILES="$F2B_ETC/jail.d/centminmod.conf $F2B_ETC/jail.d/centminmod-ignoreip.local $F2B_ETC/fail2ban.d/centminmod.conf"
+# set when managed files changed or a reload failed, cleared once fail2ban
+# has loaded them; /run is emptied on reboot, when fail2ban starts fresh
+F2B_PENDING='/run/centminmod-fail2ban.reload-pending'
 NGX_CONF='/usr/local/nginx/conf'
 NGX_MAIN="$NGX_CONF/nginx.conf"
 CF_INC_RE='include /usr/local/nginx/conf/cloudflare\.conf;'
 
 FAIL2BAN_INSTALL='n'
 FAIL2BAN_IGNOREIP=''
-if [ -f "${CONFIGSCANBASE}/custom_config.inc" ]; then
-  . "${CONFIGSCANBASE}/custom_config.inc"
+# CRLF line endings would turn 'y' into 'y\r': convert like centmin.sh and
+# tools/autoupdate.sh do
+cmm_conf="${CONFIGSCANBASE}/custom_config.inc"
+if [ -f "$cmm_conf" ]; then
+  if grep -q $'\r' "$cmm_conf" 2>/dev/null; then
+    # dos2unix -q exits 0 even when it skipped the file (symlink, immutable)
+    [ -x /usr/bin/dos2unix ] && dos2unix -q "$cmm_conf" 2>/dev/null
+    if ! grep -q $'\r' "$cmm_conf" 2>/dev/null; then
+      . "$cmm_conf"
+    else
+      eval "$(tr -d '\r' < "$cmm_conf")"
+    fi
+  else
+    . "$cmm_conf"
+  fi
 fi
+unset cmm_conf
 
 QUIET=n
 say() { [[ "$QUIET" = y ]] || echo "$*"; }
@@ -136,13 +160,19 @@ ignoreip_list() {
 }
 
 ignoreip_file() {
+  local list j
+  list=$(ignoreip_list)
   echo "$F2B_MARKER: install and ensure rebuild this"
   echo "# file from localhost, the set_real_ip_from entries in"
   echo "# $NGX_CONF/cloudflare.conf and cloudflare_customips.conf, and"
   echo "# FAIL2BAN_IGNOREIP in ${CONFIGSCANBASE}/custom_config.inc."
-  echo
-  echo "[DEFAULT]"
-  echo "ignoreip = $(ignoreip_list)"
+  echo "# It sets ignoreip for the managed jails only: your other jails keep"
+  echo "# their own, and an ignoreip in your [DEFAULT] does not apply here."
+  for j in $F2B_SECTIONS; do
+    echo
+    echo "[$j]"
+    echo "ignoreip = $list"
+  done
 }
 
 # put_file SRC DEST: write DEST when it differs, never replacing a file
@@ -202,9 +232,11 @@ do_ensure() {
   fi
 
   # stage the managed files in a copy of /etc/fail2ban and test that
-  # config before changing anything
+  # config before changing anything. -L copies what symlinks point to, so
+  # writing the managed files into the copy can never write through a
+  # symlink into the real config or anywhere else
   tmpd=$(mktemp -d "${TMPDIR:-/tmp}/cmm-fail2ban.XXXXXX") || { err "mktemp failed"; return 1; }
-  cp -a "$F2B_ETC/." "$tmpd/" && mkdir -p "$tmpd/jail.d" "$tmpd/fail2ban.d" \
+  cp -RL "$F2B_ETC/." "$tmpd/" && mkdir -p "$tmpd/jail.d" "$tmpd/fail2ban.d" \
     && cp "$F2B_SRC/jail.d/centminmod.conf" "$tmpd/jail.d/centminmod.conf" \
     && cp "$F2B_SRC/fail2ban.d/centminmod.conf" "$tmpd/fail2ban.d/centminmod.conf" \
     && ignoreip_file > "$tmpd/jail.d/centminmod-ignoreip.local" || {
@@ -223,15 +255,26 @@ do_ensure() {
     && put_file "$tmpd/jail.d/centminmod-ignoreip.local" "$F2B_ETC/jail.d/centminmod-ignoreip.local"
   i=$?
   rm -rf "$tmpd"
+  # remembered until fail2ban has loaded the new files, so a run that finds
+  # them already in place still reloads after an earlier failure
+  [[ "$CHANGED" = y ]] && : > "$F2B_PENDING"
   [ "$i" -eq 0 ] || return 1
 
   systemctl is-enabled --quiet fail2ban || systemctl enable fail2ban >/dev/null 2>&1
   if systemctl is-active --quiet fail2ban; then
-    if [[ "$CHANGED" = y ]]; then
-      fail2ban-client reload >/dev/null 2>&1 && log "reloaded fail2ban" || err "fail2ban-client reload failed"
+    if [ -e "$F2B_PENDING" ]; then
+      if fail2ban-client reload >/dev/null 2>&1; then
+        rm -f "$F2B_PENDING"
+        log "reloaded fail2ban"
+      else
+        err "fail2ban-client reload failed, the next ensure tries again. See /var/log/fail2ban.log"
+        return 1
+      fi
     fi
   else
-    systemctl start fail2ban && log "started fail2ban" || { err "systemctl start fail2ban failed"; return 1; }
+    systemctl start fail2ban || { err "systemctl start fail2ban failed"; return 1; }
+    rm -f "$F2B_PENDING"
+    log "started fail2ban"
   fi
   for i in $(seq 1 15); do
     fail2ban-client ping >/dev/null 2>&1 && break
@@ -245,27 +288,50 @@ do_ensure() {
 }
 
 do_uninstall() {
-  local f n
-  if [[ "$FAIL2BAN_INSTALL" = [yY] ]]; then
-    err "set FAIL2BAN_INSTALL='n' in ${CONFIGSCANBASE}/custom_config.inc first, or the next cmupdate installs it again"
+  local f n out
+  # only an explicit 'n': a typo must not count as turned off
+  if [[ "$FAIL2BAN_INSTALL" != [nN] ]]; then
+    err "set FAIL2BAN_INSTALL='n' in ${CONFIGSCANBASE}/custom_config.inc first (it is '$FAIL2BAN_INSTALL'), or the next cmupdate installs it again"
     return 1
   fi
   [[ "$(id -u)" -eq 0 ]] || { err "run as root"; return 1; }
   for f in $F2B_FILES; do
     if [ -f "$f" ] && grep -qF "$F2B_MARKER" "$f"; then
-      rm -f "$f" && log "removed $f"
+      rm -f "$f" || { err "could not remove $f"; return 1; }
+      log "removed $f"
+      # a later run reloads even after this one stopped early
+      : > "$F2B_PENDING"
     fi
   done
-  if systemctl is-active --quiet fail2ban; then
-    fail2ban-client reload >/dev/null 2>&1
-    n=$(fail2ban-client status 2>/dev/null | sed -n 's/.*Number of jail:[[:space:]]*//p')
-    if [ "${n:-0}" -eq 0 ]; then
-      systemctl stop fail2ban
-      systemctl disable fail2ban >/dev/null 2>&1
-      log "stopped and disabled fail2ban (no jails left)"
-    else
-      log "fail2ban keeps running for $n other jail(s)"
+  if ! command -v fail2ban-client >/dev/null 2>&1; then
+    rm -f "$F2B_PENDING"
+    say "fail2ban-client not found, the fail2ban-server package is not installed"
+    return 0
+  fi
+  # the jails left in the config, read without the server: fail2ban is only
+  # stopped when this positively finds none
+  if ! out=$(fail2ban-client -d 2>/dev/null); then
+    err "could not read the fail2ban config (run fail2ban-client -t), fail2ban left as it is"
+    return 1
+  fi
+  n=$(printf '%s\n' "$out" | grep -c "^\['add', '")
+  if [ "$n" -eq 0 ]; then
+    if systemctl is-active --quiet fail2ban; then
+      systemctl stop fail2ban || { err "systemctl stop fail2ban failed"; return 1; }
+      log "stopped fail2ban (no jails left)"
     fi
+    if systemctl is-enabled --quiet fail2ban 2>/dev/null; then
+      systemctl disable fail2ban >/dev/null 2>&1 || { err "systemctl disable fail2ban failed"; return 1; }
+      log "disabled fail2ban (no jails left)"
+    fi
+    rm -f "$F2B_PENDING"
+  else
+    if [ -e "$F2B_PENDING" ] && systemctl is-active --quiet fail2ban; then
+      fail2ban-client reload >/dev/null 2>&1 || { err "fail2ban-client reload failed, see /var/log/fail2ban.log"; return 1; }
+      log "reloaded fail2ban"
+    fi
+    rm -f "$F2B_PENDING"
+    log "fail2ban keeps $n other jail(s)"
   fi
   say "The fail2ban-server package is still installed. Remove it with: dnf remove fail2ban-server"
 }
@@ -379,19 +445,55 @@ do_migrate_check() {
 ###########################################################
 # real visitor IPs for sites behind Cloudflare
 
+# ngx_http_inc NAME [on|off]: the 'include /usr/local/nginx/conf/NAME;' line
+# directly in nginx.conf's http {} block, not one inside a server {} or
+# other block. Without a second argument it prints on, off (commented out)
+# or missing. With one, it prints nginx.conf with the first such line
+# turned on or off. NAME is a regex, so write cloudflare[.]conf.
+ngx_http_inc() {
+  awk -v name="$1" -v want="${2:-}" '
+    BEGIN { re = "include[ \t]+/usr/local/nginx/conf/" name "[ \t]*;"; state = "missing" }
+    {
+      line = $0
+      if (depth == 1 && blk[1] == "http") {
+        if (line ~ ("^[ \t]*" re)) {
+          state = "on"
+          if (want == "off" && !done) { sub(/^[ \t]*/, "&#", line); done = 1 }
+        } else if (line ~ ("^[ \t]*#[ \t]*" re)) {
+          if (state != "on") state = "off"
+          if (want == "on" && !done) { sub(/#[ \t]*/, "", line); done = 1 }
+        }
+      }
+      # track the block nesting, ignoring quoted strings and comments
+      code = $0
+      gsub(/"[^"]*"/, "", code)
+      gsub(/\047[^\047]*\047/, "", code)
+      sub(/#.*/, "", code)
+      n = length(code)
+      for (i = 1; i <= n; i++) {
+        c = substr(code, i, 1)
+        if (c == "{") {
+          depth++
+          w = code; sub(/^[ \t]*/, "", w); sub(/[ \t{].*/, "", w)
+          blk[depth] = w
+        } else if (c == "}" && depth > 0) {
+          depth--
+        }
+      }
+      if (want != "") print line
+    }
+    END { if (want == "") print state }
+  ' "$NGX_MAIN"
+}
+
 # on, off or missing: the http-level cloudflare.conf include in nginx.conf
 realip_state() {
-  if grep -Eq "^[[:space:]]*$CF_INC_RE" "$NGX_MAIN" 2>/dev/null; then
-    echo on
-  elif grep -Eq "^[[:space:]]*#[[:space:]]*$CF_INC_RE" "$NGX_MAIN" 2>/dev/null; then
-    echo off
-  else
-    echo missing
-  fi
+  [ -f "$NGX_MAIN" ] || { echo missing; return; }
+  ngx_http_inc 'cloudflare[.]conf'
 }
 
 incapsula_on() {
-  grep -Eq '^[[:space:]]*include /usr/local/nginx/conf/incapsula\.conf;' "$NGX_MAIN" 2>/dev/null
+  [ -f "$NGX_MAIN" ] && [ "$(ngx_http_inc 'incapsula[.]conf')" = on ]
 }
 
 refresh_cron_note() {
@@ -401,28 +503,28 @@ refresh_cron_note() {
   fi
 }
 
-# realip_set on|off: edit the include line, keep the change only when
-# nginx -t passes, then reload nginx
+# realip_set on|off: edit the http-level include line, keep the change only
+# when it took and nginx -t passes, then reload nginx
 realip_set() {
-  local want=$1 bak n
+  local want=$1 bak new n
   [[ "$(id -u)" -eq 0 ]] || { err "run as root"; return 1; }
   [ -f "$NGX_MAIN" ] || { err "$NGX_MAIN not found"; return 1; }
+  if [[ "$want" = on ]] && incapsula_on; then
+    err "the incapsula.conf include is on in the http {} block of $NGX_MAIN and also sets the real IP header. Use only one of the two"
+    return 1
+  fi
   case "$(realip_state)" in
     "$want")
-      say "the cloudflare.conf include is already $want in $NGX_MAIN"
+      say "the cloudflare.conf include is already $want in the http {} block of $NGX_MAIN"
       [[ "$want" = on ]] && refresh_cron_note
       return 0
       ;;
     missing)
-      err "no cloudflare.conf include line in $NGX_MAIN. Add 'include /usr/local/nginx/conf/cloudflare.conf;' to its http {} block yourself"
+      err "no cloudflare.conf include line in the http {} block of $NGX_MAIN. Add 'include /usr/local/nginx/conf/cloudflare.conf;' there yourself"
       return 1
       ;;
   esac
   if [[ "$want" = on ]]; then
-    if incapsula_on; then
-      err "the incapsula.conf include is on in $NGX_MAIN and also sets the real IP header, cloudflare.conf left off"
-      return 1
-    fi
     # refresh the ranges first; csfcf.sh keeps the current file when the
     # download fails
     bash "$F2B_TOOLS/csfcf.sh" nginx >/dev/null 2>&1 || say "warning: could not refresh $NGX_CONF/cloudflare.conf, using the current copy"
@@ -433,10 +535,14 @@ realip_set() {
     fi
   fi
   bak=$(mktemp "$NGX_CONF/.nginx.conf.XXXXXX") && cp -p "$NGX_MAIN" "$bak" || { err "could not back up $NGX_MAIN"; return 1; }
-  if [[ "$want" = on ]]; then
-    sed -i -E "s|^([[:space:]]*)#[[:space:]]*($CF_INC_RE)|\1\2|" "$NGX_MAIN"
-  else
-    sed -i -E "s|^([[:space:]]*)($CF_INC_RE)|\1#\2|" "$NGX_MAIN"
+  new=$(mktemp "$NGX_CONF/.nginx.conf.XXXXXX") || { rm -f "$bak"; err "mktemp in $NGX_CONF failed"; return 1; }
+  ngx_http_inc 'cloudflare[.]conf' "$want" > "$new" && cat "$new" > "$NGX_MAIN"
+  rm -f "$new"
+  if [ "$(realip_state)" != "$want" ]; then
+    cat "$bak" > "$NGX_MAIN"
+    rm -f "$bak"
+    err "could not turn the cloudflare.conf include $want in $NGX_MAIN, file restored"
+    return 1
   fi
   if ! nginx -t >/dev/null 2>&1; then
     cat "$bak" > "$NGX_MAIN"
@@ -445,7 +551,10 @@ realip_set() {
     return 1
   fi
   rm -f "$bak"
-  service nginx reload >/dev/null 2>&1
+  if ! service nginx reload >/dev/null 2>&1; then
+    err "turned the cloudflare.conf include $want in $NGX_MAIN, but the nginx reload failed: nginx uses it from its next successful reload or restart"
+    return 1
+  fi
   log "turned the cloudflare.conf include $want in $NGX_MAIN and reloaded nginx"
   if [[ "$want" = on ]]; then
     refresh_cron_note
