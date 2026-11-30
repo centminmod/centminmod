@@ -36,6 +36,13 @@
 #   uninstall        remove the files this script manages and stop fail2ban
 #                    when no other jail is left (needs FAIL2BAN_INSTALL='n');
 #                    the fail2ban-server package stays installed
+#   realip on        turn on the http-level cloudflare.conf include in
+#                    nginx.conf so every vhost logs real visitor IPs (refuses
+#                    when the incapsula.conf include is on; nginx -t gated)
+#   realip off       turn that include off again
+#   realip check     report the real IP setup and test that a forged
+#                    X-Forwarded-For from an untrusted address is ignored
+#                    (realip works without FAIL2BAN_INSTALL='y')
 #
 # Never enable nftables.service on these servers: stopping or reloading it
 # runs 'nft flush ruleset', which removes fail2ban's bans and CSF's rules.
@@ -43,13 +50,16 @@
 export PATH="/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin:/root/bin"
 
 CONFIGSCANBASE='/etc/centminmod'
-F2B_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/config/fail2ban"
+F2B_TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+F2B_SRC="$(cd "$F2B_TOOLS/.." && pwd)/config/fail2ban"
 F2B_ETC='/etc/fail2ban'
 F2B_MARKER='# Managed by Centmin Mod tools/fail2ban.sh'
 F2B_LOG='/var/log/centminmod-fail2ban.log'
 F2B_JAILS='nginx-limit-req'
 F2B_FILES="$F2B_ETC/jail.d/centminmod.conf $F2B_ETC/jail.d/centminmod-ignoreip.local $F2B_ETC/fail2ban.d/centminmod.conf"
 NGX_CONF='/usr/local/nginx/conf'
+NGX_MAIN="$NGX_CONF/nginx.conf"
+CF_INC_RE='include /usr/local/nginx/conf/cloudflare\.conf;'
 
 FAIL2BAN_INSTALL='n'
 FAIL2BAN_IGNOREIP=''
@@ -289,9 +299,138 @@ do_status() {
   fi
 }
 
+###########################################################
+# real visitor IPs for sites behind Cloudflare
+
+# on, off or missing: the http-level cloudflare.conf include in nginx.conf
+realip_state() {
+  if grep -Eq "^[[:space:]]*$CF_INC_RE" "$NGX_MAIN" 2>/dev/null; then
+    echo on
+  elif grep -Eq "^[[:space:]]*#[[:space:]]*$CF_INC_RE" "$NGX_MAIN" 2>/dev/null; then
+    echo off
+  else
+    echo missing
+  fi
+}
+
+incapsula_on() {
+  grep -Eq '^[[:space:]]*include /usr/local/nginx/conf/incapsula\.conf;' "$NGX_MAIN" 2>/dev/null
+}
+
+refresh_cron_note() {
+  if ! crontab -l 2>/dev/null | grep -q 'csfcf\.sh' && ! grep -qs 'csfcf\.sh' /etc/cron.d/*; then
+    echo "note: no cron job refreshes $NGX_CONF/cloudflare.conf on this server (CSF installs"
+    echo "  one). To add one: echo '22 */12 * * * root bash $F2B_TOOLS/csfcf.sh nginx >/dev/null 2>&1' > /etc/cron.d/centminmod-cfips"
+  fi
+}
+
+# realip_set on|off: edit the include line, keep the change only when
+# nginx -t passes, then reload nginx
+realip_set() {
+  local want=$1 bak n
+  [[ "$(id -u)" -eq 0 ]] || { err "run as root"; return 1; }
+  [ -f "$NGX_MAIN" ] || { err "$NGX_MAIN not found"; return 1; }
+  case "$(realip_state)" in
+    "$want")
+      say "the cloudflare.conf include is already $want in $NGX_MAIN"
+      [[ "$want" = on ]] && refresh_cron_note
+      return 0
+      ;;
+    missing)
+      err "no cloudflare.conf include line in $NGX_MAIN. Add 'include /usr/local/nginx/conf/cloudflare.conf;' to its http {} block yourself"
+      return 1
+      ;;
+  esac
+  if [[ "$want" = on ]]; then
+    if incapsula_on; then
+      err "the incapsula.conf include is on in $NGX_MAIN and also sets the real IP header, cloudflare.conf left off"
+      return 1
+    fi
+    # refresh the ranges first; csfcf.sh keeps the current file when the
+    # download fails
+    bash "$F2B_TOOLS/csfcf.sh" nginx >/dev/null 2>&1 || say "warning: could not refresh $NGX_CONF/cloudflare.conf, using the current copy"
+    n=$(grep -c '^set_real_ip_from ' "$NGX_CONF/cloudflare.conf" 2>/dev/null)
+    if [ "${n:-0}" -lt 10 ]; then
+      err "$NGX_CONF/cloudflare.conf has ${n:-0} set_real_ip_from lines, expected Cloudflare's ranges. Run: bash $F2B_TOOLS/csfcf.sh nginx"
+      return 1
+    fi
+  fi
+  bak=$(mktemp "$NGX_CONF/.nginx.conf.XXXXXX") && cp -p "$NGX_MAIN" "$bak" || { err "could not back up $NGX_MAIN"; return 1; }
+  if [[ "$want" = on ]]; then
+    sed -i -E "s|^([[:space:]]*)#[[:space:]]*($CF_INC_RE)|\1\2|" "$NGX_MAIN"
+  else
+    sed -i -E "s|^([[:space:]]*)($CF_INC_RE)|\1#\2|" "$NGX_MAIN"
+  fi
+  if ! nginx -t >/dev/null 2>&1; then
+    cat "$bak" > "$NGX_MAIN"
+    rm -f "$bak"
+    err "nginx -t failed with the cloudflare.conf include $want, $NGX_MAIN restored (run nginx -t for details)"
+    return 1
+  fi
+  rm -f "$bak"
+  service nginx reload >/dev/null 2>&1
+  log "turned the cloudflare.conf include $want in $NGX_MAIN and reloaded nginx"
+  if [[ "$want" = on ]]; then
+    refresh_cron_note
+  else
+    n=$(grep -lE "^[[:space:]]*$CF_INC_RE" "$NGX_CONF"/conf.d/*.conf 2>/dev/null | wc -l)
+    [ "$n" -gt 0 ] && say "note: $n vhost config file(s) in $NGX_CONF/conf.d still include cloudflare.conf themselves"
+  fi
+  return 0
+}
+
+realip_check() {
+  local cf=$NGX_CONF/cloudflare.conf ip w marker line client extra
+  echo "http-level cloudflare.conf include in $NGX_MAIN: $(realip_state)"
+  echo "vhost config files including it: $(grep -lE "^[[:space:]]*$CF_INC_RE" "$NGX_CONF"/conf.d/*.conf 2>/dev/null | wc -l)"
+  incapsula_on && echo "warning: the incapsula.conf include is also on in $NGX_MAIN"
+  if [ -f "$cf" ]; then
+    echo "$cf: $(grep -cE '^set_real_ip_from [0-9.]+/' "$cf") IPv4 and $(grep -cE '^set_real_ip_from [0-9A-Fa-f:]+:' "$cf") IPv6 ranges, $(grep -E '^real_ip_header' "$cf"), updated $(date -r "$cf" '+%F %T')"
+  else
+    echo "$cf: missing, run: bash $F2B_TOOLS/csfcf.sh nginx"
+  fi
+  refresh_cron_note
+  # addresses nginx trusts beyond Cloudflare's ranges, across the whole config
+  extra=''
+  for ip in $(nginx -T 2>/dev/null | sed -n 's/^[[:space:]]*set_real_ip_from[[:space:]]\{1,\}\([^;[:space:]]\{1,\}\);.*/\1/p' | sort -u); do
+    grep -qxF "set_real_ip_from $ip;" "$cf" 2>/dev/null && continue
+    extra="$extra $ip"
+    case "$ip" in
+      0.0.0.0/0|::/0|0.0.0.0/*|::/*) echo "DANGER: set_real_ip_from $ip trusts every client, any client can set its own logged IP" ;;
+    esac
+  done
+  [ -n "$extra" ] && echo "also trusted (cloudflare_customips.conf or vhosts):$extra"
+  # live test: a request from 127.0.0.1 with a forged X-Forwarded-For that
+  # nginx rejects with 413 (body larger than client_max_body_size), which it
+  # logs at error level with the client address after real IP processing
+  marker="cmm-realip-check-$$-$RANDOM"
+  curl -s -o /dev/null --max-time 5 -X POST -H 'Content-Length: 2000000000' -H 'X-Forwarded-For: 192.0.2.123' "http://127.0.0.1/$marker" >/dev/null 2>&1
+  sleep 1
+  line=$(grep -F "$marker" /var/log/nginx/localhost.error.log 2>/dev/null | tail -1)
+  client=$(printf '%s\n' "$line" | sed -n 's/.*, client: \([^,]*\),.*/\1/p')
+  case "$client" in
+    127.0.0.1)
+      echo "spoof test: OK, a forged X-Forwarded-For from 127.0.0.1 (not a trusted proxy) was ignored" ;;
+    192.0.2.123)
+      echo "spoof test: 127.0.0.1 is a trusted proxy, so the forged X-Forwarded-For was used. Fine for a local"
+      echo "  proxy that appends the client to X-Forwarded-For; otherwise remove 127.0.0.1 from set_real_ip_from" ;;
+    '')
+      echo "spoof test: skipped, no matching line in /var/log/nginx/localhost.error.log" ;;
+    *)
+      echo "spoof test: nginx logged client $client for the test request" ;;
+  esac
+}
+
 case "$1" in
   install)
     do_ensure
+    ;;
+  realip)
+    case "$2" in
+      on|off) realip_set "$2" ;;
+      check) realip_check ;;
+      *) echo "Usage: $0 realip {on|off|check}"; exit 1 ;;
+    esac
     ;;
   ensure)
     [[ "$2" = cmupdate ]] && QUIET=y
@@ -304,7 +443,7 @@ case "$1" in
     do_uninstall
     ;;
   *)
-    echo "Usage: $0 {install|ensure [cmupdate]|status|uninstall}"
+    echo "Usage: $0 {install|ensure [cmupdate]|status|uninstall|realip on|off|check}"
     exit 1
     ;;
 esac

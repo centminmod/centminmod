@@ -193,28 +193,46 @@ Centmin Mod maintains the list of Cloudflare's IP ranges in
   passes `nginx -t`;
 - on CSF servers, a cron job refreshes it every 12 hours.
 
-The file is not used until you include it. The simplest way is to uncomment the line near the
-top of the `http {}` block in `/usr/local/nginx/conf/nginx.conf`, so it applies to every site:
-
-```nginx
-include /usr/local/nginx/conf/cloudflare.conf;
-```
-
-Then test and reload:
+The file is not used until you include it. The simplest way is to turn on the
+`include /usr/local/nginx/conf/cloudflare.conf;` line near the top of the `http {}` block in
+`/usr/local/nginx/conf/nginx.conf`, so it applies to every site:
 
 ```bash
-nginx -t && ngxreload
+bash /usr/local/src/centminmod/tools/fail2ban.sh realip on
+```
+
+This:
+- refreshes `cloudflare.conf` first;
+- uncomments the include line;
+- reloads nginx only if `nginx -t` passes, and otherwise puts `nginx.conf` back.
+
+It refuses while the Incapsula include (`incapsula.conf`) is on, because that sets the real IP
+header too. `realip off` comments the line out again. Neither needs `FAIL2BAN_INSTALL='y'`.
+
+Check the setup at any time:
+
+```bash
+bash /usr/local/src/centminmod/tools/fail2ban.sh realip check
+```
+
+It reports:
+- whether the include is on;
+- how many Cloudflare ranges there are and when they were last refreshed;
+- any other addresses nginx trusts;
+- the result of a test request from 127.0.0.1 with a forged `X-Forwarded-For` header, which
+  must be ignored:
+
+```
+spoof test: OK, a forged X-Forwarded-For from 127.0.0.1 (not a trusted proxy) was ignored
 ```
 
 Notes:
-- **Per vhost instead:** to apply it to some sites only, uncomment the same line in those
-  vhosts. To do this for new vhosts automatically, set `VHOSTCTRL_CLOUDFLAREINC='y'` in
-  `custom_config.inc`.
-- **Incapsula:** don't enable the Incapsula include (`incapsula.conf`) at the same time. It
-  sets the real IP header too.
-- **firewalld servers:** the 12-hour refresh cron is only installed with CSF. Run
-  `bash /usr/local/src/centminmod/tools/csfcf.sh nginx` yourself from time to time, or from
-  your own cron job.
+- **Per vhost instead:** to apply it to some sites only, uncomment
+  `include /usr/local/nginx/conf/cloudflare.conf;` in those vhosts instead, then run
+  `nginx -t && ngxreload`. To do this for new vhosts automatically, set
+  `VHOSTCTRL_CLOUDFLAREINC='y'` in `custom_config.inc`.
+- **firewalld servers:** the 12-hour refresh cron is only installed with CSF. When no refresh
+  job exists, `realip on` and `realip check` print the cron line to add.
 - **Which header nginx reads:** nginx takes the visitor IP from the last entry of the
   `X-Forwarded-For` header, which Cloudflare sets to the address that connected to it. It
   does this only for requests from Cloudflare's IP ranges; anyone else's header is ignored.
@@ -370,7 +388,9 @@ Do not reuse the old repository's filters. Several of them:
 | `fail2ban config test failed, nothing changed` | One of your own `*.local` files has an error. Run `fail2ban-client -t` |
 | `jail nginx-limit-req is not running` | See `/var/log/fail2ban.log` |
 | A vhost set up by hand is not monitored | Run `fail2ban-client reload nginx-limit-req`. Vhosts created by centmin.sh menu 2 or 22, `nv.sh` or `nvwp.sh` are registered automatically |
-| Nothing is ever banned | The vhost does not use `limit_req`, or the site is behind Cloudflare without the `cloudflare.conf` include, so every logged IP is a Cloudflare IP |
+| Nothing is ever banned | The vhost does not use `limit_req`, or the site is behind Cloudflare without the `cloudflare.conf` include, so every logged IP is a Cloudflare IP. See `tools/fail2ban.sh realip check` |
+| `the incapsula.conf include is on ...` | `realip on` refuses while the Incapsula include is on in `nginx.conf`. Use one of the two |
+| `nginx -t failed with the cloudflare.conf include on` | `nginx.conf` was put back. Run `nginx -t` to see the error, often a bad line in `cloudflare_customips.conf` |
 | `FAIL2BAN_IGNOREIP entry '...' is not an IP address or CIDR` | Fix the entry in `custom_config.inc` and run `tools/fail2ban.sh ensure` |
 
 Check an error log against the filter without banning anything:
