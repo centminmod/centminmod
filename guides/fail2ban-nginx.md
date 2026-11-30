@@ -84,12 +84,13 @@ ports 80 and 443 (TCP, and UDP for HTTP/3) for 1 hour. Repeat offenders get long
    ```
 
 Running `install` (or `ensure`) again is safe. It only rewrites files that changed, and it
-reloads fail2ban only when something did. Run it again whenever you change `FAIL2BAN_IGNOREIP`.
+reloads fail2ban only when something did, or when an earlier reload failed. Run it again
+whenever you change `FAIL2BAN_IGNOREIP`.
 
-Every `cmupdate` also runs `tools/fail2ban.sh ensure cmupdate`. While `FAIL2BAN_INSTALL='y'`
-this restores a missing or changed managed file and picks up new Cloudflare ranges from
-`cloudflare.conf`; while it is `'n'` it does nothing. Its problems are logged to
-`/var/log/centminmod-fail2ban.log`.
+Every `cmupdate` also runs `tools/fail2ban.sh ensure cmupdate`, and so does
+`tools/csfcf.sh nginx` after it updates `cloudflare.conf`. While `FAIL2BAN_INSTALL='y'` this
+restores a missing or changed managed file and picks up new Cloudflare ranges; while it is
+`'n'` it does nothing. Its problems are logged to `/var/log/centminmod-fail2ban.log`.
 
 ## What Gets Installed
 
@@ -110,9 +111,15 @@ not carry that line.
 
 **Settings in `jail.d/centminmod.conf`:**
 
+They are set in each managed jail's own section (`[nginx-limit-req]` and `[nginx-http-auth]`),
+not in `[DEFAULT]`. So a `[DEFAULT]` section in your `jail.local`, or one from another package
+such as `fail2ban-systemd`, does not change these jails, and these settings do not change your
+other jails (`sshd`, for example).
+
 | Setting | Value | Meaning |
 |---------|-------|---------|
 | `banaction` | `nftables[type=multiport]` | Bans go into nftables sets |
+| `backend` | `auto` | Reads the log files, even where another `[DEFAULT]` sets `backend = systemd` |
 | `maxretry` / `findtime` | `5` / `10m` | 5 rejections within 10 minutes trigger a ban |
 | `bantime` | `1h` | First ban lasts 1 hour |
 | `bantime.increment` | `true` | Repeat offenders get longer bans |
@@ -238,14 +245,21 @@ Notes:
   does this only for requests from Cloudflare's IP ranges; anyone else's header is ignored.
 - **Your own proxies:** if you put your own load balancer or proxy in front of nginx, add its
   IPs with `set_real_ip_from` in `/usr/local/nginx/conf/cloudflare_customips.conf`. Only do
-  this for proxies that append the client address to `X-Forwarded-For`, which is what
-  HAProxy, nginx and most load balancers do.
+  this for a proxy that adds the address that connected to it as the last entry of
+  `X-Forwarded-For`. nginx and HAProxy do not do this by default; you have to configure it:
+  - nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`
+  - HAProxy: `option forwardfor`
+
+  A proxy that passes the client's `X-Forwarded-For` through unchanged lets any client
+  choose the IP that nginx logs, and so the IP that fail2ban bans.
 
 **2. A ban on your server does not stop visitors who come through Cloudflare.**
 
 Their connections come from Cloudflare's IPs, which are never banned: Cloudflare's ranges are
-always in the ignore list, so one abusive visitor cannot get Cloudflare itself blocked. The
-nftables ban still stops anyone connecting to your server's IP directly, bypassing Cloudflare.
+in the ignore list, so one abusive visitor cannot get Cloudflare itself blocked. When
+`tools/csfcf.sh nginx` adds new Cloudflare ranges to `cloudflare.conf`, it rebuilds the ignore
+list right away. The nftables ban still stops anyone connecting to your server's IP directly,
+bypassing Cloudflare.
 To block a visitor for traffic that goes through Cloudflare, use Cloudflare's own tools (WAF
 custom rules, rate limiting rules or IP Access rules) in the Cloudflare dashboard.
 
@@ -280,8 +294,16 @@ Never ban your own IPs: add them to `FAIL2BAN_IGNOREIP` in
 bash /usr/local/src/centminmod/tools/fail2ban.sh ensure
 ```
 
-Do not set `ignoreip` in your own `[DEFAULT]` section. It would replace the managed list,
-including Cloudflare's ranges.
+The managed jails use only this ignore list. An `ignoreip` in your own `[DEFAULT]` section
+still applies to your other jails, but not to these, so put your never-ban IPs in
+`FAIL2BAN_IGNOREIP` too. To add IPs for one managed jail in your own file, keep the managed
+list with `%(known/ignoreip)s`, or you replace it, Cloudflare's ranges included:
+
+```ini
+# /etc/fail2ban/jail.d/zz-local.local
+[nginx-limit-req]
+ignoreip = %(known/ignoreip)s 192.0.2.50
+```
 
 An IP that is allowed in CSF (`csf.allow`) can still be banned by fail2ban, because fail2ban's
 table is checked first. Put the IPs you never want blocked in `FAIL2BAN_IGNOREIP` as well.
@@ -338,18 +360,24 @@ It lists:
 
 It changes nothing, and exits with code 1 when it finds an old install (0 when there is none).
 
-To switch, back up and remove the old install first:
+To switch, back up and remove the old install first. The loop removes only files that no
+package owns, so it also works on a server where the `fail2ban-server` package was installed
+on top of the old files; the last line then restores that package's own files:
 
 ```bash
 systemctl stop fail2ban
 systemctl disable fail2ban
 mv /etc/fail2ban /etc/fail2ban.old-$(date +%F)
-rm -f /usr/local/bin/fail2ban-*
-rm -rf /usr/local/lib*/python3*/site-packages/fail2ban*
-rm -f /usr/lib/systemd/system/fail2ban.service
-rm -rf /etc/systemd/system/fail2ban.service.d
+for f in /usr/local/bin/fail2ban-* /usr/local/lib*/python3*/site-packages/fail2ban* \
+  /usr/lib/systemd/system/fail2ban.service /etc/systemd/system/fail2ban.service.d/pythonpath.conf \
+  /usr/lib/tmpfiles.d/fail2ban.conf /etc/logrotate.d/fail2ban /etc/init.d/fail2ban; do
+  [ -e "$f" ] && ! rpm -qf "$f" >/dev/null 2>&1 && rm -rf "$f"
+done
 systemctl daemon-reload
+rpm -q fail2ban-server && dnf -y --enablerepo=epel reinstall fail2ban-server
 ```
+
+Other files in `/etc/systemd/system/fail2ban.service.d/` are your own drop-ins and stay.
 
 The old jails added their bans to CSF's deny list, marked with this comment:
 
