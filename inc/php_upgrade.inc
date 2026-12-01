@@ -536,7 +536,12 @@ funct_phpupgrade() {
   # MariaDB mirror must not fail PHP dependency installs
   yum() { command yum --disablerepo=mariadb "$@"; }
   dnf() { command dnf --disablerepo=mariadb "$@"; }
-  php_upgrade_main "$@"
+  # phpslot ext: rebuild only the slot's PECL extensions (y), or take one out (remove NAME); not PHP
+  if [[ -n "${CMM_PHP_SLOT:-}" && "${CMM_PHP_SLOT_EXTONLY:-n}" != n ]]; then
+    php_slot_ext_only
+  else
+    php_upgrade_main "$@"
+  fi
   status=$?
   unset -f yum dnf
   unset CMM_PHPFPM_RESTART_DEFERRED
@@ -867,7 +872,9 @@ PHPMU_ALPHAVER=$(echo "$phpver")
 
     php86_upgrade_notice pre
     php_ext_missing_so_ini_restore
-    autodetectextensions
+    # it reads the primary's toggles and deletes inis they turn off: a PHP slot's extensions
+    # come from php_slot_extensions instead
+    [[ -n "${CMM_PHP_SLOT:-}" ]] || autodetectextensions
     zopcacheupgrade
     #addmysql_legacy
 
@@ -1405,8 +1412,9 @@ fi # PHPDIFF
         # read -ep "Do you want to update to latest php-fpm.conf ? It will overwrite your existing php-fpm.conf [y/n]: " overwritephpfpmconf
 
 # PHP slot builds skip everything up to php_timezonedb_optional: the primary's
-# php-fpm.conf and nginx php.conf overwrite and the PECL/addon extension installers,
-# which use the primary's /usr/local/bin/phpize, php-config and php.ini
+# php-fpm.conf and nginx php.conf overwrite and its extension steps. A slot builds its
+# PECL extensions in the else branch below (php_slot_extensions), with the same installers
+# pointed at the slot
 if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
 if [[ "$overwritephpfpmconf" = [yY] ]]; then
 
@@ -1816,6 +1824,9 @@ fi
 
 fileinfo_standalone || return $?
 php_timezonedb_optional
+else
+  # a PHP slot builds its PECL extensions with the same installers, pointed at the slot
+  [[ -z "${CMM_PHP_SLOT:-}" ]] || php_slot_extensions || return $?
 fi # end of the PHP slot skip
 php_ext_orphan_ini_disable
 [[ -n "${CMM_PHP_SLOT:-}" ]] || run_after_php_upgrade

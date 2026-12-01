@@ -574,7 +574,7 @@ strip_php_binary() {
 
 strip_php_extensions() {
     local strip_php_ext_dir strip_status=0 so_files so_file
-    strip_php_ext_dir=$(php-config --extension-dir) || return $?
+    strip_php_ext_dir=$("${CMM_PHP_CONFIG:-php-config}" --extension-dir) || return $?
     [[ "$strip_php_ext_dir" = /* && ! "$strip_php_ext_dir" =~ ^/+$ && "$strip_php_ext_dir" != *$'\n'* ]] || return 1
     # A fresh PHP 8.5 build can have no shared extensions to install.
     [[ -e "$strip_php_ext_dir" || -L "$strip_php_ext_dir" ]] || return 0

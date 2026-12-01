@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='537'
+SCRIPT_INCREMENTVER='538'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -49,7 +49,7 @@ DISCLAIMER='This software is provided "as is" in the hope that it will be useful
 #####################################################
 SCRIPT_DIR=$(readlink -f $(dirname ${BASH_SOURCE[0]}))
 # CMM_PHP_SLOT is set only by "phpslot" for its child phpupgrade build (inc/php_slot.inc)
-[[ "${1:-}" = phpupgrade ]] || unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED CMM_PHP_SLOT_LOCK_FD
+[[ "${1:-}" = phpupgrade ]] || unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED CMM_PHP_SLOT_LOCK_FD CMM_PHP_SLOT_EXTS CMM_PHP_SLOT_EXTONLY
 # a lock descriptor is this shell's own only once php_slot_lock opens it
 unset PHP_SLOT_LOCK_FD
 # a slot build derives these itself; inherited values must never steer a primary build
@@ -4904,17 +4904,19 @@ fi
         
         centminlog
         diskalert
-        csftweaks
+        # phpslot ext only builds or removes PECL extensions: no CSF, ccache or package setup
+        # (php_slot_ext_only compiles without the ccache wrapper when ccache is missing)
+        [[ -n "${CMM_PHP_SLOT:-}" && "${CMM_PHP_SLOT_EXTONLY:-n}" != n ]] || csftweaks
         
         {
         cmm_php_fatal_clear
         
-        if [ "$CCACHEINSTALL" == 'y' ]; then
+        if [[ "$CCACHEINSTALL" == 'y' && ( -z "${CMM_PHP_SLOT:-}" || "${CMM_PHP_SLOT_EXTONLY:-n}" = n ) ]]; then
         ccacheinstall
         fi
         
         #yumskipinstall
-        if [[ "$yuminstallrun" == [yY] ]]; then
+        if [[ "$yuminstallrun" == [yY] && ( -z "${CMM_PHP_SLOT:-}" || "${CMM_PHP_SLOT_EXTONLY:-n}" = n ) ]]; then
         yuminstall
         fi
         funct_phpupgrade "$2" || exit $?
@@ -5186,6 +5188,9 @@ fi
         echo "$0 phpslot switch example.com primary"
         echo "$0 phpslot remove 74"
         echo "$0 phpslot sync"
+        echo "$0 phpslot ext 74"
+        echo "$0 phpslot ext 74 add redis"
+        echo "$0 phpslot ext 74 remove redis"
         echo "$0 compress-update"
         
         ;;

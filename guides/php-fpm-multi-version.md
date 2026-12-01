@@ -21,13 +21,17 @@ nginx vhost ── include php74.conf  ──▶ 127.0.0.1:9074  php74-fpm.servi
 - an application needs an older PHP that you do not want as the primary PHP
 - you want to test a site on a newer PHP before you upgrade the primary PHP
 
-**What a slot gets:** every PHP extension that is compiled in by the menu 5 build (mysqli,
-pdo_mysql, curl, gd, intl, mbstring, sodium, zip, xsl and the rest) plus Zend OPcache. Centmin
-Mod's backported PHP security patches for end-of-life PHP versions are applied the same way as in
-menu 5.
+**What a slot gets:**
+- every PHP extension that is compiled in by the menu 5 build (mysqli, pdo_mysql, curl, gd, intl,
+  mbstring, sodium, zip, xsl and the rest), plus Zend OPcache;
+- the PECL extensions Centmin Mod turns on for menu 5 builds: igbinary, redis, memcache,
+  memcached, imagick, mailparse and timezonedb, built for the slot's PHP version (see
+  [PECL Extensions](#pecl-extensions));
+- Centmin Mod's backported PHP security patches for end-of-life PHP versions, applied the same
+  way as in menu 5.
 
-**What a slot does not get yet:** PECL and addon extensions such as redis, igbinary, imagick,
-memcached, mongodb, swoole, mcrypt or ionCube. A slot does not run on a Unix socket either. See
+**What a slot does not get yet:** other PECL and addon extensions, such as mongodb, swoole,
+zstd, brotli, lz4, lzf, zopfli, mcrypt or ionCube. A slot does not run on a Unix socket either. See
 [Limitations](#limitations).
 
 ## Requirements and Supported Versions
@@ -58,16 +62,18 @@ WordPress 7 needs PHP 7.4 or newer, so menu 22 only offers slots of PHP 7.4+.
 | Binaries | `/usr/local/php74/bin/php`, `php-config`, `phpize`, `/usr/local/php74/sbin/php-fpm` |
 | php.ini | `/usr/local/php74/lib/php.ini` (replaced on every slot build, like menu 5) |
 | Extra ini files | `/etc/centminmod/php74.d/` (your own settings go in `zz-*.ini`) |
+| PECL extensions | the slot's extension directory (`/usr/local/php74/bin/php-config --extension-dir`), ini files `/etc/centminmod/php74.d/<name>.ini` |
 | PHP-FPM config | `/usr/local/php74/etc/php-fpm.conf` (pool `[www74]`, kept on upgrades) |
 | Service | `php74-fpm.service`, listening on `127.0.0.1:9074` |
 | Status / ping | `/phpstatus74`, `/phpping74` |
 | Logs | `/var/log/php74-fpm/` and `/etc/logrotate.d/php74-fpm` |
-| Registry | `/etc/centminmod/php-slots/74.conf` |
+| Registry | `/etc/centminmod/php-slots/74.conf` (version, port and the `EXTENSIONS=` list) |
 | nginx includes | `/usr/local/nginx/conf/php74.conf`, `php74-wpsc.conf`, `php74-rediscache.conf` |
 
 The primary PHP's files, `/etc/centminmod/php.d`, `php-fpm.service` and port 9000 are never
 changed by slot commands. Like every `centmin-cli.sh` command, `phpslot` first runs Centmin Mod's
-usual startup checks.
+usual startup checks. They recreate `/etc/centminmod/php.d` if it is missing, and a one-off
+maintenance fix among them can restart nginx and `php-fpm` once.
 
 ## Commands
 
@@ -81,6 +87,9 @@ cd /usr/local/src/centminmod
 ./centmin-cli.sh phpslot switch example.com 74   # serve a site from slot 74
 ./centmin-cli.sh phpslot switch example.com primary
 ./centmin-cli.sh phpslot sync                    # regenerate the slot nginx includes
+./centmin-cli.sh phpslot ext 74                  # show slot 74's PECL extensions
+./centmin-cli.sh phpslot ext 74 add redis        # rebuild slot 74's PECL extensions with redis added
+./centmin-cli.sh phpslot ext 74 remove redis     # take one out again
 ./centmin-cli.sh phpslot remove 74               # delete a slot no site uses
 ```
 
@@ -101,6 +110,7 @@ PHP slot 74: installed in /usr/local/php74; phpslot starts php74-fpm next
 Total PHP Upgrade Time: 173.865991471 seconds
 phpslot: PHP 7.4.33 slot 74 is running as php74-fpm on 127.0.0.1:9074
 phpslot: php.ini: /usr/local/php74/lib/php.ini, extra settings: /etc/centminmod/php74.d/zz-*.ini, logs: /var/log/php74-fpm
+phpslot: PECL extensions: igbinary redis memcache memcached imagick mailparse timezonedb
 ```
 
 What happens:
@@ -139,17 +149,24 @@ show as `orphan`. A `/usr/local/phpXY` or `phpXY-fpm.service` from another progr
 ./centmin-cli.sh phpslot upgrade 7.4.33
 ```
 
-This rebuilds the slot with the same source compile and restarts only `php74-fpm`. The current
+This rebuilds the slot and its PECL extensions with the same source compile and restarts only
+`php74-fpm`. The current
 build is copied aside first, to `/usr/local/php74.phpslot-prev` and
 `/etc/centminmod/php74.d.phpslot-prev`, so the upgrade needs that much free disk space. If the
 build fails, is interrupted, or the new build does not start, the previous build is put back and
 the slot runs on it again. An interrupt after the new build is running and recorded keeps the new
 build.
 
-If an earlier upgrade stopped before its copy was put back (for example, the server lost power),
-the next upgrade is refused and prints a restore command for each copy that is left. Check the
-copy first. Copies are only dropped by themselves when the live slot runs the version its registry
-records.
+If an earlier upgrade or `phpslot ext` change stopped before its copy was put back (for example,
+the server lost power), the next upgrade or `ext` change is refused and prints one restore
+command: it puts back each copy that is left, then the registry as it was (when that marker is
+complete), then restarts the slot; each step runs only if the one before it worked, and a copy
+already put back is skipped, so the command is safe to run again. Check the copy first.
+While a build runs, phpslot keeps a copy of the registry in `/etc/centminmod/php-slots/.74.tx`,
+which marks the copies as the good build until the new build is recorded. Leftover copies without
+that marker are dropped by themselves when the slot runs its recorded version: they come from a
+recorded build whose cleanup was cut short, a copy cut short before the marker was written, or an
+older phpslot.
 
 To stop a slot build, press Ctrl-C (or Ctrl-Z) in its terminal: the build stops and the slot is
 put back. A `kill` sent to the phpslot process alone takes effect only after the child build
@@ -175,11 +192,13 @@ It also reads the full nginx configuration with `nginx -T`. If nginx loads `php7
 `-wpsc`, `-rediscache`) from anywhere, through a wildcard include too, or any loaded file passes
 PHP to `127.0.0.1:9074`, removal stops and lists those files.
 
-The slot's `php.ini`, scan dir, `php-fpm.conf`, service file and any service drop-in directory
+The slot's `php.ini`, scan dir, `php-fpm.conf`, service file and any service drop-in directory,
+plus the scan dir copy, `php.ini`, `php-fpm.conf` and registry marker an unfinished upgrade left,
 are then archived in `/root/centminlogs/phpslot/php74-removed-<date>.tar.gz`. If the archive
 cannot be written or read back, nothing is removed. Otherwise phpslot stops and disables the
 service; if it does not stop, it is enabled again and nothing else is removed. Then it deletes
-the registry entry, the slot prefix, its scan dir, logs and nginx includes. A
+the registry entry, the slot prefix, its scan dir, logs and nginx includes, any copies or marker
+an unfinished upgrade left, and the slot's PECL build dir `/svr-setup/phpslot74-ext`. A
 `php74-fpm.service` that phpslot did not write is left alone, and removal is refused while such a
 service is running.
 
@@ -306,6 +325,107 @@ EOF
 systemctl restart php74-fpm
 ```
 
+## PECL Extensions
+
+A slot gets the PECL extensions that these menu 5 settings in `custom_config.inc` turn on, with
+the same defaults a menu 5 build of the primary PHP uses (a slot reads only these, not
+`PHPIMAGICK_ALWAYS` or the primary's other extension detection):
+
+| Extension | Setting | Default |
+|-----------|---------|---------|
+| igbinary | `IGBINARY_INSTALL` | `y` |
+| redis | `PHPREDIS` | `y` |
+| memcache | `PHP_MEMCACHE` | `y` |
+| memcached | `PHP_MEMCACHED` | `y` |
+| imagick | `PHPIMAGICK` | `y` |
+| mailparse | `PHPMAILPARSE` | `y` |
+| timezonedb | `PHPTIMEZONEDB` | `y` |
+
+They are built by the same installers as menu 5, with the versions menu 5 uses for that PHP
+version. Each one is built against the slot's own `phpize` and `php-config`, and goes into the
+slot's extension directory with its ini file in `/etc/centminmod/php74.d`. The primary PHP's
+extensions and its PHP-FPM are not touched. redis is built with igbinary support as in menu 5:
+only when the slot has igbinary too, and on PHP 7.4 and newer only with `PHPREDIS_IGBINARY='y'`.
+Slots always use the PECL source builds, even with `PHP_PIE_INSTALL='y'`.
+
+**Which list is used:**
+- A new slot gets the extensions whose settings are on when you add it.
+- The list the slot ends up with is recorded as `EXTENSIONS=` in
+  `/etc/centminmod/php-slots/74.conf`. Every `phpslot upgrade` rebuilds that list against the
+  new PHP build, so a later change to the settings does not change an existing slot.
+- A slot added before phpslot built PECL extensions has no `EXTENSIONS=` line. Its next
+  `phpslot upgrade` builds the extensions whose settings are on, plus any of the seven that its
+  scan dir already enables as `<name>.ini`. A `phpslot ext` change on such a slot records its
+  current list instead. An extension loaded from another ini file (no `<name>.ini`) is not
+  phpslot's: it is neither rebuilt nor removed, even when its setting is on (phpslot says so and
+  leaves it in place; an upgrade still strips debug symbols from every `.so`, as menu 5 does).
+- On an upgrade or `ext add` of a slot with an `EXTENSIONS=` line, a `<name>.ini` you added for
+  a name the list does not hold is left as it is, with a note. `phpslot ext 74 add <name>` hands
+  it to phpslot.
+
+**Show and change a slot's extensions:**
+
+```bash
+./centmin-cli.sh phpslot ext 74
+```
+
+```
+slot 74 (PHP 7.4.33) PECL extensions: igbinary redis memcache memcached imagick mailparse timezonedb
+  igbinary    loaded
+  redis       loaded
+  ...
+phpslot can build: igbinary redis memcache memcached imagick mailparse timezonedb
+```
+
+```bash
+./centmin-cli.sh phpslot ext 74 remove imagick
+./centmin-cli.sh phpslot ext 74 add imagick
+```
+
+`ext add` rebuilds the slot's PECL extensions (the recorded ones plus the new one), not PHP
+itself. It is refused if the slot already loads that extension from another ini file (one you
+built yourself), since a second copy would load twice. `ext remove` only takes the one extension
+out, with no rebuild: it is refused if the extension still loads from another ini file, or if a
+module that loaded before no longer loads without it (redis built with igbinary, whether phpslot
+or you built redis). That check uses the slot's `php` command line, so a module that only a
+`php-fpm` pool loads (`php_admin_value[extension]`) is not covered. A kept extension that
+did not load before is reported and does not block the removal. Both then restart `php74-fpm`. Like an upgrade, they copy the slot
+aside first, and they put it back if a step fails, is interrupted, or the slot does not start
+again.
+
+phpslot writes the `<name>.ini` files of its extensions anew on every upgrade and `ext add`:
+keep your own extension settings in a `zz-*.ini` file.
+
+**System libraries:** the extension builds never install, remove or update the system
+libraries these extensions use, because the primary PHP links the same ones. (The compiler
+setup and the EL8 ICU step described above work as in a menu 5 build.) imagick needs the
+ImageMagick development headers, and memcached needs libmemcached. Both are installed when the
+primary PHP has those extensions (imagick through centmin.sh menu 15). If one is missing:
+- a build from the settings (below) skips that extension and says so;
+- an extension already in the slot's `EXTENSIONS=` list, or one asked for with
+  `phpslot ext 74 add`, makes the command fail, and the slot is left as it was.
+
+redis is built with zstd and lz4 compression support only when `libzstd-devel` and `lz4-devel`
+are already installed; a menu 5 build installs them, a slot build does not and says so.
+
+**Version limits:** an extension that menu 5 does not build for a PHP version is skipped for a
+slot of that version too. For example, memcache is not built for PHP 8.6.
+
+**When an extension fails** to build, is built but does not load, or is skipped for a missing
+system library:
+- **Built from the settings** (a new slot, or the first upgrade of a slot added before phpslot
+  built extensions): the slot is built without that extension, and phpslot prints the
+  `phpslot ext 74 add <name>` command to try it again later. A failed download counts as a
+  failed build. When memcached fails, a memcache that built is kept.
+- **Already in the slot's `EXTENSIONS=` list**: `phpslot upgrade` fails and puts the previous
+  build back, with all its extensions, so sites that use the extension keep working. Fix the
+  cause and upgrade again, or run `phpslot ext 74 remove <name>` first (no rebuild) to upgrade
+  without it.
+- **`phpslot ext 74 add <name>`**: the command fails and the slot is left as it was.
+- **timezonedb** only refreshes PHP's built-in timezone data, so as for the primary PHP a failed
+  timezonedb build never stops an upgrade or `ext add`: the slot runs without it this time, and it
+  stays in the list for the next one to try again.
+
 ## OpenSSL and curl for PHP 7.4 and 8.0
 
 PHP 7.4 and 8.0 do not support OpenSSL 3. On EL9 and EL10 they link Centmin Mod's OpenSSL 1.1.1
@@ -341,10 +461,10 @@ yourself stays reserved, also inside a range such as `9050-9150`.
 
 The file holds the complete reserved list. Its `zz-` name sorts after every numbered file in
 `/etc/sysctl.d`, `99-sysctl.conf` (`/etc/sysctl.conf`) included, so it is applied last at boot.
-The next `phpslot add`, `upgrade` or `remove` replaces an older `99-centminmod-phpslots.conf`
+The next `phpslot add`, `upgrade`, `ext` change or `remove` replaces an older `99-centminmod-phpslots.conf`
 with it. If you change
 `ip_local_reserved_ports` in another sysctl file, apply that change (`sysctl -p <file>`) before
-the next `phpslot add`, `upgrade` or `remove`, which rewrites this file from the running list. In
+the next `phpslot add`, `upgrade`, `ext` change or `remove`, which rewrites this file from the running list. In
 containers where `/proc/sys` is read-only, ports are not reserved.
 
 **Library updates:** the PHP library version locks (`PHP_LIBS_VERSIONLOCK`) cover every slot.
@@ -373,11 +493,14 @@ to a supported PHP when you can.
 
 ## Limitations
 
-- **Extensions:** PECL and addon extensions (redis, igbinary, imagick, memcached, mongodb,
-  swoole, mcrypt, ionCube) are not built for slots yet.
+- **Extensions:** slots get igbinary, redis, memcache, memcached, imagick, mailparse and
+  timezonedb (see [PECL Extensions](#pecl-extensions)). mongodb, swoole, zstd, brotli, lz4, lzf,
+  zopfli, mcrypt and ionCube are not built for slots yet.
 - **Transport:** slots listen on TCP `127.0.0.1:90XY`; Unix sockets are not supported yet.
 - **Features that cover only the primary PHP:**
   - centmin.sh menu 5 and auto-updates
+  - centmin.sh menus 10, 13 and 15, which rebuild memcache/memcached, redis and imagick for
+    the primary PHP only (use `phpslot upgrade` or `phpslot ext` for a slot)
   - the dmotd and cmsec PHP notices
   - the `fpmrestart` / `fpmstatus` shortcuts
   - `tools/phpfpm-brotli.sh`
@@ -408,16 +531,34 @@ to a supported PHP when you can.
 | `nginx -t failed: the example.com vhost files were restored` | The switch was undone; run `nginx -t` to see why |
 | `nginx did not reload, so the example.com vhost files were restored` | The switch was undone; check `systemctl status nginx`, then switch again |
 | `could not stop php74-fpm (state: ...)` | Remove was stopped after the archive was written and the service enabled again; check `systemctl status php74-fpm` |
+| `PHP slot 74: the redis extension build failed` | Ending there: an upgrade or `ext add` stopped at an extension the slot must have, and the slot was put back; see the build output above it (see [PECL Extensions](#pecl-extensions)). Ending in "(see above)": a build from the settings carried on, and a later line says the slot is built without redis |
+| `PHP slot 74: redis still loads from another file in ...` | `ext remove` was refused: a line in another ini file (or `php.ini`) loads it; remove that line first |
+| `PHP slot 74: redis no longer loads without igbinary` | `ext remove igbinary` was refused because redis, which loaded before, was built with it: remove redis first |
+| `PHP slot 86: memcache is not built for PHP 8.6 (no upstream support yet)` | memcache has no release for that PHP yet; a build from the settings goes on without it, `ext add memcache` is refused |
+| `PHP slot 74: could not check that redis loads` | The slot's `php` failed to run (not just a missing extension): see the output after the message |
+| `PHP slot 74: redis does not load now, before igbinary is removed` | A warning only: redis was already broken, and the removal goes on. Rebuild the slot with `phpslot upgrade` once the cause is fixed |
+| `PHP slot 74: could not check that redis no longer loads` | The slot's `php` failed to run after the ini was removed; `ext remove` was undone |
+| `redis is there but was not built by phpslot (there is no redis.ini): left as it is` | A build from the settings found a module you built yourself (in the extension dir, or loaded by another ini); it was not rebuilt or removed |
+| `... in its EXTENSIONS list is not a PECL extension phpslot builds` | The `EXTENSIONS=` line in `/etc/centminmod/php-slots/74.conf` was edited; list only igbinary, redis, memcache, memcached, imagick, mailparse and timezonedb, separated by spaces |
+| `PHP slot 74: redis was built but does not load` | The new `.so` cannot be loaded by the slot's PHP; the upgrade or `ext add` was undone |
+| `PHP slot 74 is built without redis (see above)` | A build from the menu 5 settings left that extension out; try it again later with `phpslot ext 74 add redis` |
+| `PHP slot 74: imagick was not built: see the reason above` | An upgrade or `phpslot ext` needed that extension and its installer built nothing, usually because a system library is missing; the slot was left as it was |
+| `'apcu' is not a PECL extension phpslot can build` | Only the extensions listed by `phpslot ext 74` can be added |
 | `... php74-fpm.service was not made by phpslot and php74-fpm is running` | Another program's service of that name runs; stop it before removing the slot |
 | `... already defines php74-fpm` | A package or another program ships a service of that name; the slot cannot use it |
 | `another phpslot command is running` | Wait for it to finish; menu 22 also takes this lock for its final switch |
-| `an earlier upgrade of slot 74 stopped before its copy was put back` | Check the copy, then run the restore commands the message prints |
+| `an earlier upgrade or ext change of slot 74 stopped before its copy was put back` | Check the copy, then run the one restore command the message prints: it puts back the copies, the registry when its marker is complete, then restarts the slot |
+| `... is a symlink: PHP slots need their own directories` or `... links outside /usr/local/php74` | `/usr/local/php74`, the scan dir, or a link inside the prefix points elsewhere; replace it with a real directory or file |
+| `... is a symlink: copy the file into /etc/centminmod/php74.d instead` or `... is hard-linked to another file` | The slot's scan dir, `php.ini` or `php-fpm.conf` shares a file with another PHP; give the slot its own copy |
+| `/etc/centminmod/php74.d already exists and was not made by phpslot` | `phpslot add` found a scan dir it did not create; move it aside first |
+| `slot 74 already loads redis from another ini file` | `ext add redis` was refused: you built and load redis yourself; remove that line and its `.so` first, or keep it |
+| `... is still there, with no copies` | A restore was cut short, or a marker could not be removed after a commit: the message prints the command for each case |
 | `PHP_EXTRAOPTS turns OPcache off` | Remove `--disable-opcache` or `--enable-opcache=no` from `PHP_EXTRAOPTS`; `--disable-opcache-jit` is fine |
 | `... php74-fpm.service or ... php74-fpm already exists and was not made by phpslot` | Another program owns that service or logrotate file; move it aside first |
 | `127.0.0.1:9074 is not served by php74-fpm` | Another program listens on the slot port |
 | `could not read the primary PHP version with php-config` | `/usr/local/bin/php-config` does not run; repair the primary PHP with menu 5 |
 | `/usr/local/nginx/conf/php.conf is missing` | The slot nginx includes are copied from it; restore it |
-| `slot 74 builds run only through centmin-cli.sh phpslot` | A `phpupgrade` was run with phpslot's internal settings; use `phpslot add` or `upgrade` |
+| `slot 74 builds run only through centmin-cli.sh phpslot` | A `phpupgrade` was run with phpslot's internal settings; use `phpslot add`, `upgrade` or `ext` |
 
 Checks:
 

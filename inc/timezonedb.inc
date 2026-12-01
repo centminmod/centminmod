@@ -16,20 +16,20 @@ phptimezonedb_install() {
     tar xzf "timezonedb-${PHPTIMEZONEDB_VER}.tgz" || return $?
     cd "timezonedb-${PHPTIMEZONEDB_VER}" || return $?
     make clean
-    /usr/local/bin/phpize || return $?
-    CFLAGS="-fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config || return $?
+    "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || return $?
+    CFLAGS="-fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" || return $?
     make$MAKETHREADS || return $?
     # make test
     make install || return $?
     fi
-    timezonedb_ext_dir=$(php-config --extension-dir) || return $?
+    timezonedb_ext_dir=$("${CMM_PHP_CONFIG:-php-config}" --extension-dir) || return $?
     [[ "$timezonedb_ext_dir" = /* && -s "$timezonedb_ext_dir/timezonedb.so" ]] || return 1
 cat > "${CONFIGSCANDIR}/timezonedb.ini" <<EOF || return $?
 extension=timezonedb.so
 EOF
-    php --ri timezonedb >/dev/null || return $?
+    "${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}php" --ri timezonedb >/dev/null || return $?
     if [[ "$INITIALINSTALL" = [yY] && "$PHP_INSTALL" = [yY] ]]; then
-      /usr/local/sbin/php-fpm -t || return $?
+      "${CMM_PHP_PREFIX:-/usr/local}/sbin/php-fpm" -t ${CMM_PHPFPM_CONF:+-y "$CMM_PHPFPM_CONF"} || return $?
       cmservice php-fpm reload || return $?
     fi
     # php -r "echo timezone_version_get();"
@@ -45,7 +45,7 @@ php_timezonedb_optional() {
   phptimezonedb_install && return 0
   status=$?
   cd "$dir" || return $?
-  if [[ -f "${CONFIGSCANDIR}/timezonedb.ini" ]] && ! php -m 2>/dev/null | grep -qx timezonedb; then
+  if [[ -f "${CONFIGSCANDIR}/timezonedb.ini" ]] && ! "${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}php" -m 2>/dev/null | grep -qx timezonedb; then
     rm -f "${CONFIGSCANDIR}/timezonedb.ini"
   fi
   cecho "WARNING: timezonedb PHP extension update failed (status $status); PHP uses its built-in timezone data." $boldyellow

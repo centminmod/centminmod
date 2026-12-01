@@ -75,8 +75,8 @@ checkigbinary() {
     fi
     
     # check for different igbinary versions
-    if [ -f /usr/local/bin/php ]; then
-        if [[ "$(php --ri igbinary | awk '/igbinary version/ {print $4}')" != "${IGBINARY_VERSION}" ]]; then
+    if [ -f "${CMM_PHP_PREFIX:-/usr/local}/bin/php" ]; then
+        if [[ "$("${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}php" --ri igbinary | awk '/igbinary version/ {print $4}')" != "${IGBINARY_VERSION}" ]]; then
             cecho "Check for different igbinary versions ..." $boldgreen
             funct_igbinaryinstall || return $?
         fi
@@ -134,6 +134,9 @@ PHPEXTDIRD=$(php_extension_dir)
     cecho "* Installing memcached" $boldgreen
     echo "*************************************************"
 
+# a PHP slot build only builds the memcache/memcached PHP extensions: it leaves the
+# memcached server, its user, libevent and libmemcached as the main install set them up
+if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
     if [ ! "$(grep -w 'memcached' /etc/passwd)" ]; then
       echo "Update memcached server setup"
       echo "Adding memcached user/group with UID 957 and GID 957, and adding to nginx group"
@@ -203,12 +206,14 @@ PHPEXTDIRD=$(php_extension_dir)
         sed -i 's|0775|0766|g' /etc/init.d/memcached
         fi # 766 fix
     fi
+fi # PHP slot: memcached user left alone
 
     echo "Downloading memcached..."
     cd "$DIR_TMP"
 
 #download memcached, memcache, libevent
 
+if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
 checkmcperf
 
 checkmemcachedservertar
@@ -221,9 +226,13 @@ checklibevent
 if [[ "$LIBMEMCACHED_YUM" = [nN] ]]; then
     checklibmemcachedtar
 fi
+fi # PHP slot: no memcached server, libevent or libmemcached downloads
 
-checkmemcachedtar
+# a PHP slot (PHP 7.2+) never builds from this tarball: PHP 8 builds memcached from git and
+# PHP 7 from memcached-${MEMCACHEDPHP_SEVENVER}, which memcachedphplocaltarball fetches below
+[[ -n "${CMM_PHP_SLOT:-}" ]] || checkmemcachedtar
 
+if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
 # Set LIBDIR
 if [ "${ARCH}" == 'x86_64' ];
 then
@@ -316,6 +325,7 @@ elif [[ "$CENTOS_SEVEN" -eq '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq
 fi
 sleep 2
 memcached_service_restart
+fi # PHP slot: no libevent or memcached server build or restart
 
 #############################################
 # websupport-sk/pecl-memcache has no PHP 8.6 support yet (zval_dtor, WRONG_PARAM_COUNT
@@ -323,11 +333,11 @@ memcached_service_restart
 MEMCACHE_PHP_SKIP='n'
     if [[ "$PHP_INSTALL" = [yY] ]]; then
 if [ "$PHP_MEMCACHE" == 'y' ]; then
-    MEMCACHE_PHP_VERNUM=$(/usr/local/bin/php-config --vernum 2>/dev/null)
+    MEMCACHE_PHP_VERNUM=$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --vernum 2>/dev/null)
     if [[ -n "$MEMCACHE_PHP_VERNUM" && "$MEMCACHE_PHP_VERNUM" -ge "${PHPMEMCACHE_MAXVERNUM:-80600}" ]]; then
         MEMCACHE_PHP_SKIP='y'
         cecho "skipping memcache PHP extension - no upstream support for this PHP yet (memcached PHP extension is unaffected)" $boldyellow
-        MEMCACHE_PHP_EXTDIR=$(/usr/local/bin/php-config --extension-dir 2>/dev/null)
+        MEMCACHE_PHP_EXTDIR=$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --extension-dir 2>/dev/null)
         if [ -f "${CONFIGSCANDIR}/memcache.ini" ] && [ -n "$MEMCACHE_PHP_EXTDIR" ] && [ ! -f "${MEMCACHE_PHP_EXTDIR}/memcache.so" ]; then
             cecho "removing orphaned ${CONFIGSCANDIR}/memcache.ini" $boldyellow
             rm -f "${CONFIGSCANDIR}/memcache.ini"
@@ -335,7 +345,7 @@ if [ "$PHP_MEMCACHE" == 'y' ]; then
     fi
 fi
 if [ "$PHP_MEMCACHE" == 'y' ] && [[ "$MEMCACHE_PHP_SKIP" != 'y' ]]; then
-    PHPCURRENTVER=$(php-config --version | cut -d . -f1,2)
+    PHPCURRENTVER=$("${CMM_PHP_CONFIG:-php-config}" --version | cut -d . -f1,2)
     if [[ "$PHPCURRENTVER" = '7.0' || "$PHPMUVER" = '7.0' || "$PHPCURRENTVER" = '7.1' || "$PHPMUVER" = '7.1' || "$PHPCURRENTVER" = '7.2' || "$PHPMUVER" = '7.2' || "$PHPCURRENTVER" = '7.3' || "$PHPMUVER" = '7.3' || "$PHPCURRENTVER" = '7.4' || "$PHPMUVER" = '7.4' || "$PHPCURRENTVER" = '8.0' || "$PHPMUVER" = '8.0' || "$PHPCURRENTVER" = '8.1' || "$PHPMUVER" = '8.1' || "$PHPCURRENTVER" = '8.2' || "$PHPMUVER" = '8.2' || "$PHPCURRENTVER" = '8.3' || "$PHPMUVER" = '8.3' || "$PHPCURRENTVER" = '8.4' || "$PHPMUVER" = '8.4' || "$PHPCURRENTVER" = '8.5' || "$PHPMUVER" = '8.5' || "$PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$PHPVER_ID" -ge '80000' || "$PHPMUVER" = 'NGDEBUG' || "$PHPSEVEN_CHECKVER" = '0' ]]; then
         echo
         if [[ "$PHPMUVER" = '8.0' || "$PHPCURRENTVER" = '8.0' || "$PHPMUVER" = '8.1' || "$PHPCURRENTVER" = '8.1' || "$PHPMUVER" = '8.2' || "$PHPCURRENTVER" = '8.2' || "$PHPMUVER" = '8.3' || "$PHPCURRENTVER" = '8.3' || "$PHPMUVER" = '8.4' || "$PHPCURRENTVER" = '8.4' || "$PHPMUVER" = '8.5' || "$PHPCURRENTVER" = '8.5' || "$PHPMUVER" = '8.6' || "$PHPCURRENTVER" = '8.6' || "$PHPVER_ID" -ge '80000' ]]; then
@@ -353,11 +363,11 @@ if [ "$PHP_MEMCACHE" == 'y' ] && [[ "$MEMCACHE_PHP_SKIP" != 'y' ]]; then
         if [[ "$PHPMUVER" = '8.0' || "$PHPCURRENTVER" = '8.0' || "$PHPMUVER" = '8.1' || "$PHPCURRENTVER" = '8.1' || "$PHPMUVER" = '8.2' || "$PHPCURRENTVER" = '8.2' || "$PHPMUVER" = '8.3' || "$PHPCURRENTVER" = '8.3' || "$PHPMUVER" = '8.4' || "$PHPCURRENTVER" = '8.4' || "$PHPMUVER" = '8.5' || "$PHPCURRENTVER" = '8.5' || "$PHPMUVER" = '8.6' || "$PHPCURRENTVER" = '8.6' || "$PHPVER_ID" -ge '80000' ]]; then
             rm -rf memcache-php8
             time git clone https://github.com/websupport-sk/pecl-memcache.git memcache-php8
-            cd memcache-php8
+            cd memcache-php8 || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
         else
             rm -rf memcache-php7
             time git clone -b NON_BLOCKING_IO_php7 https://github.com/websupport-sk/pecl-memcache.git memcache-php7
-            cd memcache-php7
+            cd memcache-php7 || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
         fi
         if [[ "$INITIALINSTALL" != [yY] ]]; then
             make clean
@@ -402,10 +412,10 @@ if [ "$PHP_MEMCACHE" == 'y' ] && [[ "$MEMCACHE_PHP_SKIP" != 'y' ]]; then
            # git checkout 4a9e4ab0d1
            echo "skip git checkout 4a9e4ab0d1"
         fi
-        /usr/local/bin/phpize
-        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --enable-memcache --with-php-config=/usr/local/bin/php-config
-        make${MAKETHREADS}
-        make install
+        "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --enable-memcache --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+        make${MAKETHREADS} || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+        make install || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
         cecho "PHP memcache extension installed" $boldgreen
         popd
     else
@@ -425,26 +435,42 @@ if [ "$PHP_MEMCACHE" == 'y' ] && [[ "$MEMCACHE_PHP_SKIP" != 'y' ]]; then
             rm -rf "${DIR_TMP}/memcache-${MEMCACHE_VERSION}*"
             memcacheextlocaltarball
         fi
-        cd "${DIR_TMP}/memcache-${MEMCACHE_VERSION}"
+        cd "${DIR_TMP}/memcache-${MEMCACHE_VERSION}" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
         if [[ "$INITIALINSTALL" != [yY] ]]; then
             make clean
         fi
-        /usr/local/bin/phpize
-        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --enable-memcache --with-php-config=/usr/local/bin/php-config
-        make${MAKETHREADS}
-        make install
+        "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --enable-memcache --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+        make${MAKETHREADS} || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+        make install || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
         cecho "PHP memcache extension installed" $boldgreen
     
     fi
+    # phpslot reads memcache.ini as built: the memcache.ini step below runs only with PHP_MEMCACHED='y'
+    if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
+        if [[ ! -s "${PHPEXTDIRD}/memcache.so" ]]; then
+            echo "PHP slot $CMM_PHP_SLOT: memcache.so is not in ${PHPEXTDIRD}"
+            return 1
+        fi
+        echo "extension=${PHPEXTDIRD}/memcache.so" > "${CONFIGSCANDIR}/memcache.ini" || return 1
+    fi
 elif [ "$PHP_MEMCACHE" != 'y' ]; then
-    # if PHP_MEMCACHE=n remove memcache PHP extension setting file
-    rm -rf "${CONFIGSCANDIR}/memcache.ini"
+    # if PHP_MEMCACHE=n remove memcache PHP extension setting file; a PHP slot builds the one
+    # it was asked for here, and php_slot_extensions decides which of its inis stay
+    [[ -n "${CMM_PHP_SLOT:-}" ]] || rm -rf "${CONFIGSCANDIR}/memcache.ini"
 fi # PHP_MEMCACHE = y
     fi # PHP_INSTALL=y
 
 #############################################
+MEMCACHED_PHP_SKIP='n'
 if [ "$PHP_MEMCACHED" == 'y' ]; then
-if [[ "$LIBMEMCACHED_YUM" = [yY] ]]; then
+if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
+    # a PHP slot builds against the libmemcached the main install has and installs none
+    if [[ ! -f "$(memcached_libmemcached_dir)/include/libmemcached/memcached.h" ]]; then
+        MEMCACHED_PHP_SKIP='y'
+        echo "PHP slot $CMM_PHP_SLOT: skipping memcached: libmemcached development headers are not installed (install memcached for the main PHP with centmin.sh menu 10 first)"
+    fi
+elif [[ "$LIBMEMCACHED_YUM" = [yY] ]]; then
     if [[ "$CENTOS_TEN" -eq '10' ]]; then
         cecho "Installing libmemcached via EPEL YUM repo ..." $boldgreen
         ${YUMDNFBIN}${CACHESKIP} -q -y install libmemcached-awesome libmemcached-awesome-devel --enablerepo=epel --disablerepo=remi --disableplugin=priorities
@@ -512,6 +538,7 @@ fi
 wait
 
     if [[ "$PHP_INSTALL" = [yY] ]]; then
+if [[ "$MEMCACHED_PHP_SKIP" != 'y' ]]; then
 #############################################
     cecho "Compiling PHP memcached-${MEMCACHEDPHP_VER} extension..." $boldgreen
 
@@ -527,8 +554,8 @@ fi
 
 # the PHP 8 checks below need the installed PHP branch even when the memcache block
 # above was skipped (PHPMEMCACHE_MAXVERNUM) or PHP_MEMCACHE='n'
-PHPCURRENTVER=$(php-config --version | cut -d . -f1,2)
-php-config --version | cut -d . -f1,2 | grep -Ew '7.0|7.1|7.2|7.3|7.4|8.0|8.1|8.2|8.3|8.4|8.5|8.6'
+PHPCURRENTVER=$("${CMM_PHP_CONFIG:-php-config}" --version | cut -d . -f1,2)
+"${CMM_PHP_CONFIG:-php-config}" --version | cut -d . -f1,2 | grep -Ew '7.0|7.1|7.2|7.3|7.4|8.0|8.1|8.2|8.3|8.4|8.5|8.6'
 PHPSEVEN_CHECKVER=$?
 echo "$PHPSEVEN_CHECKVER"
 
@@ -560,23 +587,24 @@ if [[ "$PHPMUVER" > 7 || "$PHPSEVEN_CHECKVER" = '0' ]]; then
       rm -rf memcached-php8
       time git clone --depth=1 https://github.com/php-memcached-dev/php-memcached.git memcached-php8
       popd
-      cd "${DIR_TMP}/memcached-php8"
+      cd "${DIR_TMP}/memcached-php8" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     else
       if [ ! -d "${DIR_TMP}/memcached-${MEMCACHEDPHP_VER}" ]; then
           rm -rf "${DIR_TMP}/memcached-${MEMCACHEDPHP_VER}*"
           memcachedphplocaltarball
       fi
-      cd "${DIR_TMP}/memcached-${MEMCACHEDPHP_VER}"
+      cd "${DIR_TMP}/memcached-${MEMCACHEDPHP_VER}" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     fi
     if [[ "$INITIALINSTALL" != [yY] ]]; then
         make clean
     fi
-    /usr/local/bin/phpize
-    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config --enable-memcached-json --with-libmemcached-dir="$(memcached_libmemcached_dir)"
+    "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --enable-memcached-json --with-libmemcached-dir="$(memcached_libmemcached_dir)" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     if make${MAKETHREADS} && make install; then
         cecho "memcached PHP extension installed" $boldgreen
     else
         cecho "memcached PHP extension build failed, see the output above" $boldyellow
+        [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     fi
 else
     echo
@@ -585,18 +613,24 @@ else
         rm -rf "${DIR_TMP}/memcached-${MEMCACHEDPHP_VER}*"
         memcachedphplocaltarball
     fi
-    cd "${DIR_TMP}/memcached-${MEMCACHEDPHP_VER}"
+    cd "${DIR_TMP}/memcached-${MEMCACHEDPHP_VER}" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     if [[ "$INITIALINSTALL" != [yY] ]]; then
         make clean
     fi
-    /usr/local/bin/phpize
-    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config --enable-memcached-json --with-libmemcached-dir="$(memcached_libmemcached_dir)"
+    "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --enable-memcached-json --with-libmemcached-dir="$(memcached_libmemcached_dir)" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     if make${MAKETHREADS} && make install; then
         cecho "memcached PHP extension installed" $boldgreen
     else
         cecho "memcached PHP extension build failed, see the output above" $boldyellow
+        [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     fi
 fi # php 7 or not
+if [[ -n "${CMM_PHP_SLOT:-}" && ! -s "${PHPEXTDIRD}/memcached.so" ]]; then
+    echo "PHP slot $CMM_PHP_SLOT: memcached.so is not in ${PHPEXTDIRD}"
+    return 1
+fi
+fi # MEMCACHED_PHP_SKIP
 
 #############################################
 #     cecho "Compiling twemperf-${TWEMPERF_VER}..." $boldgreen
@@ -614,7 +648,7 @@ fi # php 7 or not
 #######################################################
 # check to see if memcache.so already loaded in php.ini
 
-MEMCACHESOCHECK=$(grep 'memcache.so' /usr/local/lib/php.ini)
+MEMCACHESOCHECK=$(grep 'memcache.so' "${CMM_PHP_INI:-/usr/local/lib/php.ini}")
 echo "check ${CONFIGSCANDIR}/memcache.ini"
 MEMCACHESOCHECKB=$(grep 'memcache.so' "${CONFIGSCANDIR}/memcache.ini")
 PHPEXTDIR=$(php_extension_dir)
@@ -635,14 +669,14 @@ fi # memcache.so check
 #######################################################
 # check to see if memcached.so already loaded in php.ini
 
-MEMCACHEDSOCHECK=$(grep 'memcached.so' /usr/local/lib/php.ini)
+MEMCACHEDSOCHECK=$(grep 'memcached.so' "${CMM_PHP_INI:-/usr/local/lib/php.ini}")
 echo "check ${CONFIGSCANDIR}/memcached.ini"
 MEMCACHEDSOCHECKB=$(grep 'memcached.so' "${CONFIGSCANDIR}/memcached.ini")
 PHPEXTDIRD=$(php_extension_dir)
 
 if [[ -z "$MEMCACHEDSOCHECK" || -z "$MEMCACHEDSOCHECKB" ]]; then
     echo ""
-    if [ "$PHP_MEMCACHED" == 'y' ]; then
+    if [ "$PHP_MEMCACHED" == 'y' ] && [[ "$MEMCACHED_PHP_SKIP" != 'y' ]]; then
         echo ""
         echo "extension=${PHPEXTDIRD:+$PHPEXTDIRD/}memcached.so" > "${CONFIGSCANDIR}/memcached.ini"
         echo "memcached.sess_connect_timeout=3000" >> "${CONFIGSCANDIR}/memcached.ini"
@@ -672,12 +706,13 @@ fi # memcached.so check
         fi   
 
 else
-    # if PHP_MEMCACHED=n remove memcached PHP extension setting file
-    rm -rf "${CONFIGSCANDIR}/memcached.ini"
+    # if PHP_MEMCACHED=n remove memcached PHP extension setting file (a PHP slot: see memcache above)
+    [[ -n "${CMM_PHP_SLOT:-}" ]] || rm -rf "${CONFIGSCANDIR}/memcached.ini"
 fi # PHP_MEMCACHED = y
 
     fi # PHP_INSTALL=y
 
+if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
 if [[ "$CENTOS_SIX" = '6' ]]; then
     kill -9 "$(pidof memcached)"
 elif [[ "$CENTOS_SEVEN" -eq '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]]; then
@@ -689,15 +724,16 @@ echo
 php_fpm_apply restart
 echo
 journalctl -xe -u php-fpm --no-pager | tail -20
+fi # PHP slot: memcached server and PHP-FPM are not restarted
 echo
 echo "memcached -V"
 memcached -V
 echo
 echo "php --ri memcache"
-php --ri memcache
+"${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}php" --ri memcache
 echo
 echo "php --ri memcached"
-php --ri memcached
+"${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}php" --ri memcached
 echo
 cecho "memcache/memcached routines completed" $boldgreen
 }

@@ -1,6 +1,6 @@
 checkphpextmailparse() {
     if [[ "$INITIALINSTALL" != [yY] ]]; then
-        MAILPARSE_PHPVER=$(php-config --version | cut -d . -f1,2)
+        MAILPARSE_PHPVER=$("${CMM_PHP_CONFIG:-php-config}" --version | cut -d . -f1,2)
     else
         MAILPARSE_PHPVER=$(echo $PHP_VERSION | cut -d . -f1,2)
     fi
@@ -41,7 +41,7 @@ mailparseinstall() {
             # PIE builds from GitHub, so only fetch the PECL tarball when PIE is off or falls back
             [[ "$PHP_PIE_INSTALL" = [yY] ]] || checkphpextmailparse
             if [[ "$INITIALINSTALL" != [yY] ]]; then
-                MAILPARSE_PHPVER=$(php-config --version | cut -d . -f1,2)
+                MAILPARSE_PHPVER=$("${CMM_PHP_CONFIG:-php-config}" --version | cut -d . -f1,2)
             else
                 MAILPARSE_PHPVER=$(echo $PHP_VERSION | cut -d . -f1,2)
             fi
@@ -87,19 +87,25 @@ mailparseinstall() {
             else
                 cd mailparse-git
             fi
-            /usr/local/bin/phpize
-            CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config
-            make${MAKETHREADS}
-            make install
+            # a PHP slot build stops at the first failed step; the main PHP carries on as before
+            "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+            CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+            make${MAKETHREADS} || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+            make install || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+            fi
+            if [[ -n "${CMM_PHP_SLOT:-}" && ! -s "$(php_extension_dir)/mailparse.so" ]]; then
+                echo "PHP slot $CMM_PHP_SLOT: mailparse.so is not in $(php_extension_dir)"
+                return 1
             fi
 
             #######################################################
             # check if mailparse.so exists in php.ini
 
-            MAILPARSESOCHECK=$(grep 'extension=mailparse.so' /usr/local/lib/php.ini >/dev/null 2>&1; echo $?)
+            MAILPARSESOCHECK=$(grep 'extension=mailparse.so' "${CMM_PHP_INI:-/usr/local/lib/php.ini}" >/dev/null 2>&1; echo $?)
             MAILPARSESOCHECKB=$(grep 'extension=mailparse.so' "${CONFIGSCANDIR}/mailparse.ini" >/dev/null 2>&1; echo $?)
 
-            if [[ "$MAILPARSESOCHECK" = '1' || "$MAILPARSESOCHECKB" = '1' ]]; then
+            # a PHP slot build removed the ini first, and phpslot reads the extension as built only from it
+            if [[ "$MAILPARSESOCHECK" = '1' || "$MAILPARSESOCHECKB" = '1' || -n "${CMM_PHP_SLOT:-}" ]]; then
                 echo -e "\nCopying mailparse.ini > ${CONFIGSCANDIR}/mailparse.ini\n"
                 echo "extension=mailparse.so" > ${CONFIGSCANDIR}/mailparse.ini
             fi #check if mailparse.so exists in php.ini

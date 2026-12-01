@@ -509,11 +509,22 @@ imagickinstall() {
     imagick_submenu=$1
     if [[ "$PHP_INSTALL" = [yY] ]]; then
     if [[ "$PHPIMAGICK" = [yY] ]]; then
+    # a PHP slot builds against the ImageMagick already installed for the main PHP and
+    # changes no packages, ImageMagick policy or ImageMagick/libheif source install
+    if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
+        local imagick_slot_prefix=/usr
+        [[ "$IMAGEMAGICK_SOURCE_INSTALL" = [yY] ]] && imagick_slot_prefix=/usr/local
+        if ! compgen -G "${imagick_slot_prefix}/include/ImageMagick*/*/MagickWand.h" >/dev/null; then
+            echo "PHP slot $CMM_PHP_SLOT: skipping imagick: ImageMagick development headers are not installed (install imagick for the main PHP with centmin.sh menu 15 first)"
+            return 0
+        fi
+    fi
       # set extra cflags fro devtoolset-7 and devtoolset-8 compatibility
       # notes for users if PHP 7.0 detected
       check_devtoolset_php
       enable_devtoolset "$CLANG_PHP" || return 1
         checkphpext
+    if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
         checkimagicksys
         imagick_fixes
     if [[ "$IMAGEMAGICK_SOURCE_INSTALL" = [yY] ]]; then
@@ -527,6 +538,7 @@ imagickinstall() {
     else
         imagemagick_source_uninstall
     fi
+    fi # PHP slot: ImageMagick is detect-only
 
     if [[ "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]] && [[ -d /opt/libheif/lib64 && -d /opt/libheif/include ]]; then
         echo
@@ -545,10 +557,10 @@ imagickinstall() {
     echo "cd $DIR_TMP"
     cd $DIR_TMP
 
-php-config --version | cut -d . -f1,2 | grep -E -w '7.0||7.1|7.2|7.3|7.4'
+"${CMM_PHP_CONFIG:-php-config}" --version | cut -d . -f1,2 | grep -E -w '7.0||7.1|7.2|7.3|7.4'
 PHPSEVEN_CHECKVER=$?
 echo $PHPSEVEN_CHECKVER
-php-config --version | cut -d . -f1,2 | grep -E -w '8.0|8.1|8.2|8.3|8.4|8.5|8.6'
+"${CMM_PHP_CONFIG:-php-config}" --version | cut -d . -f1,2 | grep -E -w '8.0|8.1|8.2|8.3|8.4|8.5|8.6'
 PHPEIGHT_CHECKVER=$?
 echo $PHPEIGHT_CHECKVER
 
@@ -564,6 +576,7 @@ if [[ "$CENTOS_SIX" -eq '6' ]]; then
     fi
 fi
 
+# a PHP slot build stops at the first failed step below; the main PHP carries on as before
 if [[ "$PHPMUVER" = '8.4' || "$PHPMUVER" = '8.5' || "$PHPVER_ID" -ge '80500' || "$PHPMUVER" = 'NGDEBUG' || "$PHPEIGHT_CHECKVER" = '0' ]]; then
     IMAGICKGITLINK='https://github.com/Imagick/imagick'
     # fallback mirror if official github is down, use gitlab mirror
@@ -591,23 +604,23 @@ if [[ "$PHPMUVER" = '8.4' || "$PHPMUVER" = '8.5' || "$PHPVER_ID" -ge '80500' || 
     fi
     echo
     echo "compiling imagick PHP extension for PHP 8.4 ..."
-    cd imagick-php8
+    cd imagick-php8 || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     imagick_php_patches
     if [[ "$INITIALINSTALL" != [yY] ]]; then
         make clean
     fi
     export PHP_AUTOCONF=/usr/bin/autoconf
     export PHP_AUTOHEADER=/usr/bin/autoheader
-    /usr/local/bin/phpize
+    "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     if [[ "$IMAGEMAGICK_SOURCE_INSTALL" = [yY] ]]; then
-        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config=/usr/local/bin/php-config --with-imagick=/usr/local
+        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --with-imagick=/usr/local || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     else
-        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config=/usr/local/bin/php-config --with-imagick=/usr
+        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --with-imagick=/usr || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     fi
     sar_call
-    make${MAKETHREADS}
+    make${MAKETHREADS} || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     sar_call
-    make install
+    make install || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     sar_call
 elif [[ "$PHPMUVER" = '8.0' || "$PHPVER_ID" -ge '80000' || "$PHPMUVER" = 'NGDEBUG' || "$PHPEIGHT_CHECKVER" = '0' ]] && [[ "$(echo $IMAGICKPHP_VER | cut -d . -f1,2 | sed -e 's|\.||')" -le '34' ]]; then
     IMAGICKGITLINK='https://github.com/Imagick/imagick'
@@ -636,23 +649,23 @@ elif [[ "$PHPMUVER" = '8.0' || "$PHPVER_ID" -ge '80000' || "$PHPMUVER" = 'NGDEBU
     fi
     echo
     echo "compiling imagick PHP extension for PHP 8.x ..."
-    cd imagick-php8
+    cd imagick-php8 || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     imagick_php_patches
     if [[ "$INITIALINSTALL" != [yY] ]]; then
         make clean
     fi
     export PHP_AUTOCONF=/usr/bin/autoconf
     export PHP_AUTOHEADER=/usr/bin/autoheader
-    /usr/local/bin/phpize
+    "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     if [[ "$IMAGEMAGICK_SOURCE_INSTALL" = [yY] ]]; then
-        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config=/usr/local/bin/php-config --with-imagick=/usr/local
+        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --with-imagick=/usr/local || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     else
-        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config=/usr/local/bin/php-config --with-imagick=/usr
+        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --with-imagick=/usr || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     fi
     sar_call
-    make${MAKETHREADS}
+    make${MAKETHREADS} || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     sar_call
-    make install
+    make install || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     sar_call
 elif [[ "$PHPMUVER" = '7.0' || "$PHPMUVER" = '7.1' || "$PHPMUVER" = '7.2' || "$PHPMUVER" = '7.3' || "$PHPMUVER" = '7.4' || "$PHPMUVER" = 'NGDEBUG' || "$PHPSEVEN_CHECKVER" = '0' ]] && [[ "$(echo $IMAGICKPHP_VER | cut -d . -f1,2 | sed -e 's|\.||')" -le '33' ]]; then
     IMAGICKGITLINK='https://github.com/Imagick/imagick'
@@ -681,22 +694,22 @@ elif [[ "$PHPMUVER" = '7.0' || "$PHPMUVER" = '7.1' || "$PHPMUVER" = '7.2' || "$P
     fi
     echo
     echo "compiling imagick PHP extension for PHP 7.x ..."
-    cd imagick-php7
+    cd imagick-php7 || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     if [[ "$INITIALINSTALL" != [yY] ]]; then
         make clean
     fi
     export PHP_AUTOCONF=/usr/bin/autoconf
     export PHP_AUTOHEADER=/usr/bin/autoheader
-    /usr/local/bin/phpize
+    "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     if [[ "$IMAGEMAGICK_SOURCE_INSTALL" = [yY] ]]; then
-        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config=/usr/local/bin/php-config --with-imagick=/usr/local
+        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --with-imagick=/usr/local || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     else
-        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config=/usr/local/bin/php-config --with-imagick=/usr
+        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --with-imagick=/usr || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     fi
     sar_call
-    make${MAKETHREADS}
+    make${MAKETHREADS} || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     sar_call
-    make install
+    make install || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     sar_call
 else
     echo "compiling imagick PHP extension for fallback nont PHP 7/8 ..."
@@ -706,26 +719,31 @@ else
     fi
     export PHP_AUTOCONF=/usr/bin/autoconf
     export PHP_AUTOHEADER=/usr/bin/autoheader
-    /usr/local/bin/phpize
+    "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     if [[ "$IMAGEMAGICK_SOURCE_INSTALL" = [yY] ]]; then
-        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config=/usr/local/bin/php-config --with-imagick=/usr/local
+        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --with-imagick=/usr/local || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     else
-        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config=/usr/local/bin/php-config --with-imagick=/usr
+        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -Wno-deprecated-declarations -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie${PHP_IMAGICK_LIBHEIF_LIB}" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --with-imagick=/usr || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     fi
     sar_call
-    make${MAKETHREADS}
+    make${MAKETHREADS} || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     sar_call
-    make install
+    make install || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     sar_call
 fi # php 7 or not
+if [[ -n "${CMM_PHP_SLOT:-}" && ! -s "$(php_extension_dir)/imagick.so" ]]; then
+    echo "PHP slot $CMM_PHP_SLOT: imagick.so is not in $(php_extension_dir)"
+    return 1
+fi
 
 #######################################################
 # check if imagick.so exists in php.ini
 
-IMAGICKSOCHECK=$(grep 'extension=imagick.so' /usr/local/lib/php.ini >/dev/null 2>&1; echo $?)
+IMAGICKSOCHECK=$(grep 'extension=imagick.so' "${CMM_PHP_INI:-/usr/local/lib/php.ini}" >/dev/null 2>&1; echo $?)
 IMAGICKSOCHECKB=$(grep 'extension=imagick.so' "${CONFIGSCANDIR}/imagick.ini" >/dev/null 2>&1; echo $?)
 
-if [[ "$IMAGICKSOCHECK" = '1' || "$IMAGICKSOCHECKB" = '1' ]]; then
+# a PHP slot build removed the ini first, and phpslot reads the extension as built only from it
+if [[ "$IMAGICKSOCHECK" = '1' || "$IMAGICKSOCHECKB" = '1' || -n "${CMM_PHP_SLOT:-}" ]]; then
     echo -e "\nCopying imagick.ini > ${CONFIGSCANDIR}/imagick.ini\n"
     echo "extension=imagick.so" > "${CONFIGSCANDIR}/imagick.ini"
     echo ";imagick.skip_version_check=1" >> "${CONFIGSCANDIR}/imagick.ini"

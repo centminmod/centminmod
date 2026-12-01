@@ -7,12 +7,16 @@
 #   centmin-cli.sh phpslot remove XY                remove a slot no site uses
 #   centmin-cli.sh phpslot switch DOMAIN XY|primary move a site to a slot or back
 #   centmin-cli.sh phpslot sync                     regenerate the slot nginx includes
+#   centmin-cli.sh phpslot ext XY [add|remove EXT]  show or change a slot's PECL extensions
 #
 # Slot XY (PHP X.Y) lives in /usr/local/phpXY with its own ini scan dir
 # /etc/centminmod/phpXY.d and runs as phpXY-fpm.service on 127.0.0.1:90XY.
 # The build is a child `centmin-cli.sh phpupgrade X.Y.Z` run with CMM_PHP_SLOT=XY:
 # the hooks in inc/php_upgrade.inc, inc/php_configure.inc and the other PHP build
 # files call the php_slot_* functions below and skip what belongs to the primary.
+# A slot's PECL extensions are built by the menu 5 installers pointed at the slot
+# (php_slot_extensions); `phpslot ext` runs the same child with CMM_PHP_SLOT_EXTONLY set,
+# which rebuilds only the extensions (ext add) or takes one out without a rebuild (ext remove).
 
 PHP_SLOT_REG_DIR=/etc/centminmod/php-slots
 PHP_SLOT_LOCK=/run/centminmod-phpslot.lock
@@ -21,6 +25,9 @@ PHP_SLOT_WPTOOLS=/root/tools
 PHP_SLOT_BRANCHES='72 73 74 80 81 82 83 84 85 86'
 # signals php_slot_build handles, and that its rollback and commit step ignore
 PHP_SLOT_SIGS='INT TERM HUP TSTP QUIT'
+# PECL extensions phpslot can build into a slot, in build order: igbinary comes before
+# redis, which can use it
+PHP_SLOT_EXTS='igbinary redis memcache memcached imagick mailparse timezonedb'
 
 php_slot_msg() {
   cecho "phpslot: $*" $boldgreen
@@ -83,13 +90,15 @@ php_slot_min_branch() {
 }
 
 php_slot_usage() {
-  echo "Usage: $0 phpslot add X.Y.Z | upgrade X.Y.Z | list | remove XY | switch DOMAIN XY|primary | sync"
+  echo "Usage: $0 phpslot add X.Y.Z | upgrade X.Y.Z | list | remove XY | switch DOMAIN XY|primary | sync | ext XY [add|remove EXT]"
   echo "  add      build PHP X.Y.Z as slot XY in /usr/local/phpXY, served on 127.0.0.1:90XY"
-  echo "  upgrade  rebuild an existing slot with a newer X.Y.Z of the same branch"
+  echo "  upgrade  rebuild an existing slot and its PECL extensions with an X.Y.Z of its branch"
   echo "  list     show every PHP slot and its state"
   echo "  remove   stop and delete slot XY; its php.ini, scan dir and php-fpm.conf are archived first"
   echo "  switch   serve DOMAIN's PHP from slot XY, or from the primary PHP again"
   echo "  sync     regenerate phpXY.conf, phpXY-wpsc.conf and phpXY-rediscache.conf from php.conf"
+  echo "  ext      show slot XY's PECL extensions, rebuild them with one added (add), or drop one (remove):"
+  echo "           $PHP_SLOT_EXTS"
 }
 
 # fastcgi_pass directives in an nginx file, inline ones in a location block too
@@ -415,6 +424,14 @@ php_slot_libs_check() {
   return 0
 }
 
+# an upgrade or ext change that did not finish leaves its copies or its marker behind
+php_slot_recovery_hint() {
+  # a marker that matches the registry holds nothing to restore (the next build drops it)
+  [[ -e "$slot_prefix.phpslot-prev" || -e "$slot_scandir.phpslot-prev" ]] ||
+    { [[ -e "$PHP_SLOT_REG_DIR/.$slot_xy.tx" ]] && ! cmp -s "$PHP_SLOT_REG_DIR/.$slot_xy.tx" "$slot_reg"; } || return 0
+  php_slot_fail "an earlier upgrade or ext change of slot $slot_xy did not finish: phpslot upgrade $(awk -F= '$1 == "VERSION" {print $2}' "$slot_reg" 2>/dev/null) prints how to restore its copy"
+}
+
 php_slot_remove() {
   local arg=${1:-} xy users archive f clones=() inputs=() state enabled ours=n
   if [[ "$arg" =~ ^[0-9]{2}$ ]]; then
@@ -469,8 +486,11 @@ php_slot_remove() {
   fi
   mkdir -p "${CENTMINLOGDIR}/phpslot" || return 1
   archive="${CENTMINLOGDIR}/phpslot/php${xy}-removed-$(date +%Y%m%d-%H%M%S).tar.gz"
-  # archive every one of these that exists, completely, before anything is deleted
-  for f in "$slot_scandir" "$slot_conf" "$slot_ini" "$slot_reg" "$slot_unitfile" "/etc/systemd/system/$slot_unit.service.d"; do
+  # archive every one of these that exists, completely, before anything is deleted: an
+  # unfinished upgrade's copies and marker hold the settings of the last good build
+  for f in "$slot_scandir" "$slot_conf" "$slot_ini" "$slot_reg" "$slot_unitfile" "$slot_unitfile.d" \
+           "$slot_scandir.phpslot-prev" "$slot_prefix.phpslot-prev/etc/php-fpm.conf" "$slot_prefix.phpslot-prev/lib/php.ini" \
+           "$PHP_SLOT_REG_DIR/.$xy.tx"; do
     [[ -e "$f" ]] && inputs+=("$f")
   done
   if (( ${#inputs[@]} )); then
@@ -491,24 +511,25 @@ php_slot_remove() {
       return 1
     fi
     rm -f "$slot_unitfile"
-    rm -rf "/etc/systemd/system/$slot_unit.service.d"
+    rm -rf "$slot_unitfile.d"
   fi
   [[ -f "$slot_logrotate" ]] && php_slot_logrotate_ours && rm -f "$slot_logrotate"
   systemctl daemon-reload
   [[ -f "$slot_prefix/.centminmod-phpslot" || -f "$slot_reg" ]] && ours=y
   # the registry goes before the includes, so a sync running meanwhile cannot make them again
   rm -f "$slot_reg"
-  [[ "$ours" != y ]] || rm -rf "$slot_prefix" "$slot_prefix.phpslot-prev" "$slot_scandir.phpslot-prev"
-  rm -rf "$slot_scandir" "$slot_logdir"
+  [[ "$ours" != y ]] || rm -rf "$slot_prefix" "$slot_prefix.phpslot-prev" "$slot_scandir.phpslot-prev" "$PHP_SLOT_REG_DIR/.$xy.tx" "$PHP_SLOT_REG_DIR/.$xy.tx.new"
+  # the slot's PECL extension build trees (php_slot_extensions)
+  rm -rf "$slot_scandir" "$slot_logdir" "${DIR_TMP:-/svr-setup}/phpslot$xy-ext"
   (( ${#clones[@]} == 0 )) || rm -f "${clones[@]}"
   php_slot_ports_apply
   php_libs_lock_warn
-  php_slot_msg "slot $xy removed; its php.ini, scan dir and php-fpm.conf are in $archive"
+  php_slot_msg "slot $xy removed; its php.ini, scan dir and php-fpm.conf (and an unfinished upgrade's copies) are in $archive"
 }
 
 # read-only checks, before any slot file is written or the child build starts
 php_slot_admit() {
-  local mode=$1 ver=$2 xy min primary listen frag
+  local mode=$1 ver=$2 xy min primary listen frag f t p
   [[ "$(uname -m)" = x86_64 ]] || { php_slot_fail "PHP slots are supported on x86_64 only"; return 1; }
   min=$(php_slot_min_branch) || { php_slot_fail "PHP slots are supported on EL8, EL9 and EL10 only"; return 1; }
   systemctl show-environment >/dev/null 2>&1 || { php_slot_fail "PHP slots need systemd running as the service manager"; return 1; }
@@ -519,8 +540,31 @@ php_slot_admit() {
     return 1
   fi
   # custom_config.inc settings that would place slot files elsewhere: refuse before any write
-  php_slot_check_scanbase && php_slot_extraopts_check || return 1
+  # (phpslot ext configures no PHP, so PHP_EXTRAOPTS does not matter to it)
+  php_slot_check_scanbase || return 1
+  [[ "$mode" = ext ]] || php_slot_extraopts_check || return 1
   php_slot_paths "$xy" || return 1
+  # before php_slot_prepare writes: a link in the slot would put those writes (the sentinel,
+  # php.ini, php-fpm.conf, the build, the extension inis) into another PHP's files. Every link
+  # under the prefix must resolve inside it (bin/phar -> phar.phar does)
+  [[ ! -L "$slot_scandir" ]] || { php_slot_fail "$slot_scandir is a symlink: PHP slots need their own directories"; return 1; }
+  if [[ -e "$slot_prefix" || -L "$slot_prefix" ]]; then
+    [[ ! -L "$slot_prefix" ]] || { php_slot_fail "$slot_prefix is a symlink: PHP slots need their own directories"; return 1; }
+    # compared physically: /usr/local itself may be a link
+    p=$(cd "$slot_prefix" && pwd -P) || { php_slot_fail "could not resolve $slot_prefix"; return 1; }
+    # the scan must finish: a find that fails part way would read as "no links"
+    t=$(find "$slot_prefix" -type l -exec sh -c 'for f; do r=$(readlink -f -- "$f") || exit 1; case "$r" in "$0"/*) ;; *) printf "%s\n" "$f" ;; esac; done' "$p" {} +) ||
+      { php_slot_fail "could not check the links under $slot_prefix"; return 1; }
+    [[ -z "$t" ]] || { php_slot_fail "${t%%$'\n'*} links outside $slot_prefix: PHP slots need their own files"; return 1; }
+  fi
+  # the build and the extension installers write inis in the scan dir: no links there at all
+  if [[ -d "$slot_scandir" ]]; then
+    t=$(find "$slot_scandir" -type l) || { php_slot_fail "could not check the links in $slot_scandir"; return 1; }
+    [[ -z "$t" ]] || { php_slot_fail "${t%%$'\n'*} is a symlink: copy the file into $slot_scandir instead"; return 1; }
+  fi
+  # a hard link shares its file with another PHP: a copy over it changes both
+  t=$(find "$slot_scandir" "$slot_ini" "$slot_conf" -maxdepth 1 -type f -links +1 2>/dev/null)
+  [[ -z "$t" ]] || { php_slot_fail "${t%%$'\n'*} is hard-linked to another file: give the slot its own copy"; return 1; }
   # add and upgrade both rewrite the unit and logrotate files: only phpslot's own
   if { [[ -e "$slot_unitfile" ]] && ! php_slot_unit_ours; } || ! php_slot_logrotate_ours; then
     php_slot_fail "$slot_unitfile or $slot_logrotate already exists and was not made by phpslot"
@@ -541,6 +585,11 @@ php_slot_admit() {
     # a failed add leaves its prefix (with the marker) and maybe its unit behind, so a retry may reuse them
     if [[ -e "$slot_prefix" && ! -f "$slot_prefix/.centminmod-phpslot" ]]; then
       php_slot_fail "$slot_prefix already exists and was not made by phpslot"
+      return 1
+    fi
+    # the scan dir too: an add takes no copy of it, and the extension step rewrites its inis
+    if [[ -e "$slot_scandir" && ! -f "$slot_prefix/.centminmod-phpslot" ]]; then
+      php_slot_fail "$slot_scandir already exists and was not made by phpslot: move it aside first"
       return 1
     fi
     listen=$(ss -ltnH "sport = :$slot_port" 2>/dev/null) || { php_slot_fail "could not check port $slot_port with ss"; return 1; }
@@ -652,14 +701,69 @@ php_slot_render_logrotate() {
   chmod 0644 "$tmp" && mv -f "$tmp" "$slot_logrotate"
 }
 
+# the phpslot PECL extensions the slot's scan dir enables
+php_slot_ext_enabled() {
+  local e list=''
+  for e in $PHP_SLOT_EXTS; do
+    [[ -f "$slot_scandir/$e.ini" ]] && list+="${list:+ }$e"
+  done
+  printf '%s\n' "$list"
+}
+
+# the registry's EXTENSIONS list, one space between names; status 1 for a slot registered
+# before phpslot built them, 2 when the registry cannot be read or the list names something
+# phpslot does not build (never mistaken for an old slot)
+php_slot_ext_recorded() {
+  local rc line e list='' toks=()
+  line=$(grep '^EXTENSIONS=' "$slot_reg" 2>/dev/null); rc=$?
+  [[ "$rc" -eq 0 ]] || return "$(( rc == 1 ? 1 : 2 ))"
+  # phpslot writes one EXTENSIONS line: a hand-edited second one does not add a second list
+  line=${line##*$'\n'}
+  read -ra toks <<< "${line#EXTENSIONS=}"
+  for e in "${toks[@]}"; do
+    [[ " $PHP_SLOT_EXTS " = *" $e "* ]] || { php_slot_fail "$slot_reg: '$e' in its EXTENSIONS list is not a PECL extension phpslot builds ($PHP_SLOT_EXTS)"; return 2; }
+    [[ " $list " = *" $e "* ]] || list+="${list:+ }$e"
+  done
+  printf '%s\n' "$list"
+}
+
+# phpslot ext add|remove NAME: the recorded list (or what the scan dir enables, on a slot
+# registered before) with NAME added or taken out, in build order
+php_slot_ext_change() {
+  local op=$1 name=$2 cur e list='' rc
+  cur=$(php_slot_ext_recorded); rc=$?
+  case "$rc" in
+    0) ;;
+    1) cur=$(php_slot_ext_enabled) ;;
+    *) php_slot_fail "could not read the EXTENSIONS list in $slot_reg"; return 1 ;;
+  esac
+  if [[ "$op" = add ]]; then
+    [[ " $cur " != *" $name "* ]] || { php_slot_fail "slot $slot_xy already has $name"; return 1; }
+    cur+=" $name"
+  else
+    [[ " $cur " = *" $name "* ]] || { php_slot_fail "slot $slot_xy does not have $name"; return 1; }
+  fi
+  for e in $PHP_SLOT_EXTS; do
+    [[ " $cur " = *" $e "* && ! ( "$op" = remove && "$e" = "$name" ) ]] && list+="${list:+ }$e"
+  done
+  printf '%s\n' "$list"
+}
+
 php_slot_write_registry() {
-  local ver=$1 tmp added now
+  local ver=$1 tmp added now exts
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # EXTENSIONS: the slot's list the child built and checked (PHP_SLOT_TX_RECORD), else, for
+  # a best-effort build, what it left enabled. The next upgrade rebuilds that list
+  if [[ -n "${PHP_SLOT_TX_RECORD+set}" ]]; then
+    exts=$PHP_SLOT_TX_RECORD
+  else
+    exts=$(php_slot_ext_enabled)
+  fi
   mkdir -p "$PHP_SLOT_REG_DIR" || return 1
   added=$(awk -F= '$1 == "ADDED" {print $2}' "$slot_reg" 2>/dev/null)
   tmp=$(mktemp "$PHP_SLOT_REG_DIR/.$slot_xy.XXXXXX") || return 1
-  printf 'SLOT=%s\nVERSION=%s\nPORT=%s\nADDED=%s\nUPDATED=%s\n' \
-    "$slot_xy" "$ver" "$slot_port" "${added:-$now}" "$now" > "$tmp" || { rm -f "$tmp"; return 1; }
+  printf 'SLOT=%s\nVERSION=%s\nPORT=%s\nADDED=%s\nUPDATED=%s\nEXTENSIONS=%s\n' \
+    "$slot_xy" "$ver" "$slot_port" "${added:-$now}" "$now" "$exts" > "$tmp" || { rm -f "$tmp"; return 1; }
   chmod 0644 "$tmp" && mv -f "$tmp" "$slot_reg"
 }
 
@@ -675,8 +779,9 @@ php_slot_healthy() {
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] || { php_slot_fail "$slot_unit has no main process"; return 1; }
   # the listener nginx uses (127.0.0.1:90XY) must be this unit's master, not another program
   ss -ltnpH "src 127.0.0.1:$slot_port" 2>/dev/null | grep -qF "pid=$pid," || { php_slot_fail "127.0.0.1:$slot_port is not served by $slot_unit (main PID $pid)"; return 1; }
+  # both resolved: /usr/local may be a link (a replaced binary shows as "... (deleted)")
   exe=$(readlink -f "/proc/$pid/exe" 2>/dev/null)
-  [[ "$exe" = "$slot_prefix/sbin/php-fpm" ]] || { php_slot_fail "$slot_unit runs '$exe', not $slot_prefix/sbin/php-fpm"; return 1; }
+  [[ -n "$exe" && "$exe" = "$(readlink -f "$slot_prefix/sbin/php-fpm" 2>/dev/null)" ]] || { php_slot_fail "$slot_unit runs '$exe', not $slot_prefix/sbin/php-fpm"; return 1; }
   # the binary the master runs (not deleted, so the file on disk) must be the expected version
   [[ "$("$slot_prefix/sbin/php-fpm" -n -v 2>/dev/null | awk 'NR == 1 {print $2}')" = "$ver" ]] || { php_slot_fail "$slot_prefix/sbin/php-fpm is not PHP $ver"; return 1; }
 }
@@ -702,6 +807,10 @@ php_slot_commit() {
   trap '' $PHP_SLOT_SIGS
   php_slot_write_registry "$1" && PHP_SLOT_COMMITTED=y
   rc=$?
+  # recorded: the copies taken before the build are no longer the good one
+  if [[ "$rc" -eq 0 ]] && ! rm -f "$PHP_SLOT_REG_DIR/.$slot_xy.tx" "$PHP_SLOT_REG_DIR/.$slot_xy.tx.new"; then
+    php_slot_fail "slot $slot_xy is recorded on the new build, but $PHP_SLOT_REG_DIR/.$slot_xy.tx could not be removed: remove it by hand (it is the old registry)"
+  fi
   php_slot_trap_restore "$saved"
   return "$rc"
 }
@@ -749,7 +858,7 @@ php_slot_rollback() {
   if ! { rm -rf "$slot_prefix" "$slot_scandir" && mv "$slot_prefix.phpslot-prev" "$slot_prefix" && mv "$slot_scandir.phpslot-prev" "$slot_scandir"; }; then
     php_slot_fail "could not restore slot $slot_xy from $slot_prefix.phpslot-prev"
     rc=1
-  elif ! { php_slot_render_unit "$prev" && systemctl daemon-reload; }; then
+  elif ! { rm -f "$PHP_SLOT_REG_DIR/.$slot_xy.tx"; php_slot_render_unit "$prev" && systemctl daemon-reload; }; then
     php_slot_fail "slot $slot_xy files are back on PHP $prev, but its service file is not: run centmin-cli.sh phpslot upgrade $prev"
     rc=1
   elif [[ "$restart" != y ]] && systemctl is-active --quiet "$slot_unit"; then
@@ -786,6 +895,10 @@ php_slot_build_interrupted() {
   php_slot_icu_restore "${PHP_SLOT_TX_ICU[@]}"
   if [[ "$PHP_SLOT_COMMITTED" = y ]]; then
     rm -rf "$slot_prefix.phpslot-prev" "$slot_scandir.phpslot-prev"
+  elif [[ -n "$PHP_SLOT_TX_PREV" && "$PHP_SLOT_TX_COPIED" != y ]]; then
+    # stopped while the copies were made: the slot itself is untouched
+    rm -rf "$slot_prefix.phpslot-prev" "$slot_scandir.phpslot-prev"
+    rm -f "$PHP_SLOT_REG_DIR/.$slot_xy.tx" "$PHP_SLOT_REG_DIR/.$slot_xy.tx.new"
   elif [[ -n "$PHP_SLOT_TX_PREV" ]]; then
     php_slot_rollback "$PHP_SLOT_TX_PREV" "$PHP_SLOT_RESTARTED"
   elif [[ "$PHP_SLOT_TX_MODE" = add ]]; then
@@ -794,63 +907,149 @@ php_slot_build_interrupted() {
   exit "${1:-130}"
 }
 
+# mode add or upgrade: build PHP $2 (and its PECL extensions) into the slot.
+# mode ext: $2 is the slot's running version; $3 add rebuilds only its PECL extensions with
+# $4 added, $3 remove takes $4 out without a rebuild, under the same copies, rollback and
+# signal handling as upgrade
 php_slot_build() {
-  local mode=$1 ver=${2:-} rc reg_ver cur saved icu_list f copies=()
+  local mode=$1 ver=${2:-} op=${3:-} name=${4:-} rc reg_ver cur saved icu_list f copies=() exts extonly=n marker
   [[ -n "$ver" ]] || { php_slot_usage; return 1; }
   php_slot_admit "$mode" "$ver" || return 1
   php_slot_lock || return 1
   # the first check ran before the lock: check again now that this command holds it
   php_slot_admit "$mode" "$ver" || return 1
-  PHP_SLOT_COMMITTED=n PHP_SLOT_RESTARTED=n PHP_SLOT_TX_XY=$slot_xy PHP_SLOT_TX_MODE=$mode PHP_SLOT_TX_PREV=''
+  PHP_SLOT_COMMITTED=n PHP_SLOT_RESTARTED=n PHP_SLOT_TX_XY=$slot_xy PHP_SLOT_TX_MODE=$mode PHP_SLOT_TX_PREV='' PHP_SLOT_TX_COPIED=n
   PHP_SLOT_TX_ICU=()
-  if [[ "$mode" = upgrade ]]; then
+  unset PHP_SLOT_TX_RECORD
+  marker=$PHP_SLOT_REG_DIR/.$slot_xy.tx
+  if [[ "$mode" = add ]]; then
+    # copies or a marker with no registry are left by a remove that was cut short: not this slot's
+    rm -rf "$slot_prefix.phpslot-prev" "$slot_scandir.phpslot-prev" "$marker" "$marker.new"
+  else
     reg_ver=$(awk -F= '$1 == "VERSION" {print $2}' "$slot_reg")
     cur=$("$slot_prefix/bin/php" -n -r 'echo PHP_VERSION;' 2>/dev/null)
     for f in "$slot_prefix" "$slot_scandir"; do
       [[ -e "$f.phpslot-prev" ]] && copies+=("$f")
     done
     if (( ${#copies[@]} )); then
-      # copies an earlier upgrade left are stale only when the live slot runs its recorded version
-      if [[ -n "$reg_ver" && "$cur" = "$reg_ver" && -x "$slot_prefix/sbin/php-fpm" && -d "$slot_scandir" ]]; then
-        rm -rf "$slot_prefix.phpslot-prev" "$slot_scandir.phpslot-prev"
+      # the marker (a copy of the registry as it was) is written once the copies are complete
+      # and removed when the build is recorded or restored: with it, the copies and the marker
+      # are the good build. Without it the copies are disposable when the live slot runs its
+      # recorded version: a recorded build whose cleanup was cut short, a copy cut short
+      # before its marker was written, or copies an older phpslot left
+      if [[ ! -e "$marker" && -n "$reg_ver" && "$cur" = "$reg_ver" && -x "$slot_prefix/sbin/php-fpm" && -d "$slot_scandir" ]]; then
+        rm -rf "$slot_prefix.phpslot-prev" "$slot_scandir.phpslot-prev" "$marker.new"
+        [[ ! -e "$slot_prefix.phpslot-prev" && ! -e "$slot_scandir.phpslot-prev" ]] || { php_slot_fail "could not remove the leftover copies $slot_prefix.phpslot-prev and $slot_scandir.phpslot-prev"; return 1; }
       else
-        php_slot_fail "an earlier upgrade of slot $slot_xy stopped before its copy was put back. Check the copy, then restore it with:"
-        for f in "${copies[@]}"; do printf '  rm -rf %s && mv %s.phpslot-prev %s\n' "$f" "$f" "$f" >&2; done
+        # the marker is renamed into place complete: one without a SLOT line is not the old registry
+        grep -q '^SLOT=' "$marker" 2>/dev/null; rc=$?
+        if [[ "$rc" -eq 2 && -e "$marker" ]]; then
+          php_slot_fail "an earlier upgrade or ext change of slot $slot_xy stopped before its copy was put back, and its marker $marker (the registry as it was) cannot be read: check both before you restore anything"
+          return 1
+        fi
+        php_slot_fail "an earlier upgrade or ext change of slot $slot_xy stopped before its copy was put back. Check the copy, then restore it with this one command (each step runs only if the one before it worked, and a copy already put back is skipped, so it is safe to run again):"
+        for f in "${copies[@]}"; do printf '  { [ ! -e %s.phpslot-prev ] || { rm -rf %s && mv %s.phpslot-prev %s; }; } && \\\n' "$f" "$f" "$f" "$f" >&2; done
+        if [[ "$rc" -eq 0 ]]; then
+          printf '  { [ ! -e %s ] || mv -f %s %s; } && \\\n' "$marker" "$marker" "$slot_reg" >&2
+        elif [[ -e "$marker" ]]; then
+          printf '  rm -f %s && \\\n' "$marker" >&2
+        fi
+        printf '  systemctl restart %s\n' "$slot_unit" >&2
         return 1
       fi
+    elif [[ -e "$marker" ]]; then
+      # a marker with no copies is left by a restore or a remove cut short. One that matches the
+      # registry (or is incomplete) holds nothing the registry does not; else a restore of the
+      # copies stopped before the registry was put back
+      grep -q '^SLOT=' "$marker" 2>/dev/null; rc=$?
+      cmp -s "$marker" "$slot_reg"; f=$?
+      if [[ "$rc" -eq 2 || "$f" -gt 1 ]]; then
+        php_slot_fail "could not compare $marker with $slot_reg: check both, then remove the marker or move it over the registry"
+        return 1
+      elif [[ "$f" -eq 0 || "$rc" -eq 1 ]]; then
+        rm -f "$marker" "$marker.new"
+      else
+        # a restore cut short before the registry went back, or a commit whose marker unlink failed
+        php_slot_fail "$marker (the registry from before an upgrade or ext change) is still there, with no copies. If you put the copies back by hand, finish the restore with:"
+        printf '  mv -f %s %s && systemctl restart %s\n' "$marker" "$slot_reg" "$slot_unit" >&2
+        php_slot_fail "if the slot runs the build $slot_reg records (check: centmin-cli.sh phpslot ext $slot_xy), remove the marker instead:"
+        printf '  rm -f %s\n' "$marker" >&2
+        return 1
+      fi
+    fi
+    if [[ "$mode" = ext ]]; then
+      # the version phpslot ext read before the lock may be stale: use the live one
+      [[ "$(php_slot_branch "$cur")" = "$slot_xy" ]] || { php_slot_fail "$slot_prefix/bin/php reports '$cur', not a PHP ${slot_xy:0:1}.${slot_xy:1:1} release"; return 1; }
+      ver=$cur
     fi
     # roll back to the build that is copied aside: the version it runs, else the recorded one
     PHP_SLOT_TX_PREV=${cur:-$reg_ver}
     [[ -n "$PHP_SLOT_TX_PREV" ]] || { php_slot_fail "slot $slot_xy has no recorded version and $slot_prefix/bin/php does not run: remove the slot and add it again"; return 1; }
   fi
-  # the ICU headers packages the build may erase (EL8 PHP 7.2/7.3), restored after it
-  icu_list=$(rpm -qa --qf '%{NAME}\n' 'libicu*-devel' 2>/dev/null) || { php_slot_fail "could not list the installed libicu*-devel packages with rpm"; return 1; }
-  [[ -z "$icu_list" ]] || mapfile -t PHP_SLOT_TX_ICU <<< "$icu_list"
-  php_slot_prepare || return 1
-  if [[ "$mode" = upgrade ]]; then
-    # the child installs over the slot: keep the current build to restore on failure
-    if ! { cp -a "$slot_prefix" "$slot_prefix.phpslot-prev" && cp -a "$slot_scandir" "$slot_scandir.phpslot-prev"; }; then
-      rm -rf "$slot_prefix.phpslot-prev" "$slot_scandir.phpslot-prev"
-      php_slot_fail "could not copy slot $slot_xy aside before the upgrade"
-      return 1
-    fi
+  # the PECL extensions the child builds: the menu 5 toggles for a new slot, the toggles plus
+  # what its scan dir already enables for one registered before phpslot built them, else the
+  # recorded list. ext remove only takes the one extension out (no rebuild of the others)
+  case "$mode" in
+    add) exts=@toggles ;;
+    upgrade)
+      exts=$(php_slot_ext_recorded); rc=$?
+      case "$rc" in
+        0) ;;
+        1) exts=$(php_slot_ext_enabled); exts="@toggles${exts:+ $exts}" ;;
+        *) php_slot_fail "could not read the EXTENSIONS list in $slot_reg"; return 1 ;;
+      esac ;;
+    ext)
+      exts=$(php_slot_ext_change "$op" "$name") || return 1
+      extonly=y
+      [[ "$op" != remove ]] || extonly="remove $name" ;;
+  esac
+  # the slot's own list must build and load in full: the registry records it as checked
+  [[ "$exts" = @toggles* ]] || PHP_SLOT_TX_RECORD=$exts
+  # the ICU headers packages a PHP build may erase (EL8 PHP 7.2/7.3), restored after it;
+  # phpslot ext builds no PHP
+  if [[ "$mode" != ext ]]; then
+    icu_list=$(rpm -qa --qf '%{NAME}\n' 'libicu*-devel' 2>/dev/null) || { php_slot_fail "could not list the installed libicu*-devel packages with rpm"; return 1; }
+    [[ -z "$icu_list" ]] || mapfile -t PHP_SLOT_TX_ICU <<< "$icu_list"
   fi
-  php_slot_msg "building PHP $ver as slot $slot_xy in $slot_prefix"
-  # an interrupted build still gets the primary's ICU headers back and the slot restored
+  php_slot_prepare || return 1
+  # an interrupted build still gets the primary's ICU headers back and the slot restored; set
+  # before the copies, so an interrupt while they are made drops them (the slot is untouched)
   saved=$(trap -p $PHP_SLOT_SIGS)
   trap 'php_slot_build_interrupted 130' INT
   trap 'php_slot_build_interrupted 143' TERM
   trap 'php_slot_build_interrupted 129' HUP
   trap 'php_slot_build_interrupted 148' TSTP
   trap 'php_slot_build_interrupted 131' QUIT
+  if [[ "$mode" != add ]]; then
+    # the child installs over the slot: keep the current build to restore on failure, and mark
+    # the copies as the good build until this one is recorded (see the check above).
+    # The marker is written complete and renamed into place, so a partial one is never the marker
+    if ! { cp -a "$slot_prefix" "$slot_prefix.phpslot-prev" && cp -a "$slot_scandir" "$slot_scandir.phpslot-prev" &&
+           rm -f "$marker.new" && cp -p "$slot_reg" "$marker.new" && mv -f "$marker.new" "$marker"; }; then
+      rm -rf "$slot_prefix.phpslot-prev" "$slot_scandir.phpslot-prev"
+      rm -f "$marker" "$marker.new"
+      php_slot_fail "could not copy slot $slot_xy aside before the $mode"
+      php_slot_trap_restore "$saved"
+      return 1
+    fi
+    PHP_SLOT_TX_COPIED=y
+  fi
+  if [[ "$mode" = ext && "$op" = remove ]]; then
+    php_slot_msg "removing $name from slot $slot_xy (PHP $ver); it keeps: ${exts:-none}"
+  elif [[ "$mode" = ext ]]; then
+    php_slot_msg "rebuilding the PECL extensions of slot $slot_xy (PHP $ver): ${exts:-none}"
+  else
+    php_slot_msg "building PHP $ver as slot $slot_xy in $slot_prefix"
+  fi
   # the child checks that it runs under this command's lock through the inherited descriptor
   CMM_PHP_SLOT=$slot_xy CMM_PHP_SLOT_PREPARED=$slot_xy CMM_PHP_SLOT_LOCK_FD=$PHP_SLOT_LOCK_FD \
+  CMM_PHP_SLOT_EXTS=$exts CMM_PHP_SLOT_EXTONLY=$extonly \
     "$SCRIPT_DIR/centmin-cli.sh" phpupgrade "$ver"
   rc=$?
   php_slot_icu_restore "${PHP_SLOT_TX_ICU[@]}"
   if [[ "$rc" -ne 0 || ! -x "$slot_prefix/sbin/php-fpm" ]]; then
     [[ "$rc" -ne 0 ]] || rc=1
-    php_slot_fail "the PHP $ver slot build failed (status $rc); see the PHP upgrade log in $CENTMINLOGDIR"
+    php_slot_fail "the PHP $ver slot $mode failed (status $rc); see the PHP upgrade log in $CENTMINLOGDIR"
     [[ -z "$PHP_SLOT_TX_PREV" ]] || php_slot_rollback "$PHP_SLOT_TX_PREV" n
     php_slot_trap_restore "$saved"
     return "$rc"
@@ -862,8 +1061,82 @@ php_slot_build() {
   fi
   php_slot_trap_restore "$saved"
   rm -rf "$slot_prefix.phpslot-prev" "$slot_scandir.phpslot-prev"
+  rm -f "$marker" "$marker.new"
   php_slot_msg "PHP $ver slot $slot_xy is running as $slot_unit on 127.0.0.1:$slot_port"
-  php_slot_msg "php.ini: $slot_ini, extra settings: $slot_scandir/zz-*.ini, logs: $slot_logdir"
+  [[ "$mode" = ext ]] || php_slot_msg "php.ini: $slot_ini, extra settings: $slot_scandir/zz-*.ini, logs: $slot_logdir"
+  ! exts=$(php_slot_ext_recorded) || php_slot_msg "PECL extensions: ${exts:-none}"
+}
+
+# phpslot ext XY: list the slot's PECL extensions and whether they load.
+# phpslot ext XY add NAME: rebuild the slot's extensions with NAME added.
+# phpslot ext XY remove NAME: take NAME out of the slot, without a rebuild
+php_slot_ext() {
+  local arg=${1:-} op=${2:-} name=${3:-} nargs=$# xy ver e rec rc
+  if [[ "$arg" =~ ^[0-9]{2}$ ]]; then
+    xy=$arg
+  elif [[ "$arg" =~ ^([78])\.([0-9])(\.[0-9]+)?$ ]]; then
+    xy=${BASH_REMATCH[1]}${BASH_REMATCH[2]}
+  else
+    php_slot_usage
+    return 1
+  fi
+  php_slot_paths "$xy" || return 1
+  [[ -f "$slot_reg" ]] || { php_slot_fail "there is no PHP slot $xy"; return 1; }
+  ver=$("$slot_prefix/bin/php" -n -r 'echo PHP_VERSION;' 2>/dev/null)
+  if [[ -z "$ver" ]]; then
+    php_slot_fail "$slot_prefix/bin/php does not run: rebuild the slot with phpslot upgrade"
+    php_slot_recovery_hint
+    return 1
+  fi
+  # admission derives the slot from this version: it must be this slot's branch
+  if [[ "$(php_slot_branch "$ver")" != "$xy" ]]; then
+    php_slot_fail "$slot_prefix/bin/php reports '$ver', not a PHP ${xy:0:1}.${xy:1:1} release"
+    php_slot_recovery_hint
+    return 1
+  fi
+  if [[ "$nargs" -eq 1 ]]; then
+    # an ext change or upgrade running now takes the inis out while it rebuilds them
+    php_slot_lock || return 1
+    rec=$(php_slot_ext_recorded); case $? in
+      0) ;;
+      1) rec=$(php_slot_ext_enabled)
+         echo "slot $xy was registered before phpslot built PECL extensions: the next phpslot upgrade builds the ones menu 5 turns on plus those listed here, unless a phpslot ext change records this list first" ;;
+      *) php_slot_fail "could not read the EXTENSIONS list in $slot_reg"; return 1 ;;
+    esac
+    echo "slot $xy (PHP $ver) PECL extensions: ${rec:-none}"
+    rc=0
+    for e in $rec; do
+      # the slot's own ini set, whatever the caller's shell points PHP at
+      env -u PHPRC -u PHP_INI_SCAN_DIR "$slot_prefix/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$e" >/dev/null 2>&1
+      case $? in
+        0) printf '  %-11s loaded\n' "$e" ;;
+        3) printf '  %-11s NOT LOADED\n' "$e" ;;
+        *) printf '  %-11s UNKNOWN (the slot php failed to run)\n' "$e"; rc=1 ;;
+      esac
+    done
+    echo "phpslot can build: $PHP_SLOT_EXTS"
+    return "$rc"
+  fi
+  [[ "$op" = add || "$op" = remove ]] || { php_slot_usage; return 1; }
+  # one name, matched whole: 'redis memcache' must not pass as two adjacent names
+  for e in $PHP_SLOT_EXTS; do [[ "$name" = "$e" ]] && break; done
+  [[ "$name" = "$e" ]] || { php_slot_fail "'$name' is not a PECL extension phpslot can build: $PHP_SLOT_EXTS"; return 1; }
+  if [[ "$op" = add && ! -e "$slot_scandir/$name.ini" ]]; then
+    # a module of that name the slot already loads (built by hand, from another ini) is not
+    # phpslot's to replace: a second copy would load twice
+    env -u PHPRC -u PHP_INI_SCAN_DIR "$slot_prefix/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$name" >/dev/null 2>&1
+    case $? in
+      0) php_slot_fail "slot $xy already loads $name from another ini file: remove that line and its .so first, or keep it as it is"; return 1 ;;
+      3) ;;
+      *) php_slot_fail "could not check whether slot $xy already loads $name ($slot_prefix/bin/php failed to run)"; return 1 ;;
+    esac
+    # refused here, before any copy: memcache has no release for PHP 8.6 yet
+    if [[ "$name" = memcache ]] && (( $("$slot_prefix/bin/php" -n -r 'echo PHP_VERSION_ID;' 2>/dev/null || echo 0) >= ${PHPMEMCACHE_MAXVERNUM:-80600} )); then
+      php_slot_fail "memcache is not built for PHP ${ver%.*} (no upstream support yet); memcached is"
+      return 1
+    fi
+  fi
+  php_slot_build ext "$ver" "$op" "$name"
 }
 
 php_slot_list() {
@@ -905,7 +1178,7 @@ php_slot_main() {
   shift
   # an argument a command does not take (remove 74 --dry-run) stops it before anything runs
   case "$cmd:$#" in
-    add:1|upgrade:1|list:0|remove:1|switch:2|sync:0) ;;
+    add:1|upgrade:1|list:0|remove:1|switch:2|sync:0|ext:1|ext:3) ;;
     add:2|upgrade:2)
       [[ "$2" = --force ]] || { php_slot_usage; return 1; }
       # older builds needed --force on EL8; it is no longer used
@@ -919,6 +1192,7 @@ php_slot_main() {
     remove) php_slot_remove "$@" ;;
     switch) php_slot_lock && php_slot_vhost_switch "$@" ;;
     sync) php_slot_lock && php_slot_nginx_sync && php_slot_msg "slot nginx includes are up to date" ;;
+    ext) php_slot_ext "$@" ;;
     *) php_slot_usage; return 1 ;;
   esac
 }
@@ -972,6 +1246,8 @@ php_slot_env_apply() {
   php_slot_check_scanbase || return 1
   php_slot_paths "$xy" || return 1
   [[ -f "$slot_conf" && -f "$slot_ini" && -d "$slot_scandir" ]] || { php_slot_fail "slot $xy files are missing"; return 1; }
+  # before any ini maintenance: a linked prefix or scan dir would point it at another PHP's files
+  [[ ! -L "$slot_prefix" && ! -L "$slot_scandir" ]] || { php_slot_fail "$slot_prefix or $slot_scandir is a symlink: PHP slots need their own directories"; return 1; }
   CMM_PHP_PREFIX=$slot_prefix
   CMM_PHP_CONFIG=$slot_prefix/bin/php-config
   CMM_PHP_INI=$slot_ini
@@ -979,12 +1255,20 @@ php_slot_env_apply() {
   CMM_PHPFPM_UNIT=$slot_unit
   export CONFIGSCANDIR=$slot_scandir
   # a caller's shell must not steer configure to other libraries or load another ini set
+  # (MAKEFLAGS and friends could set EXTENSION_DIR= for every make install, PECL ones included)
   unset OPENSSL_CFLAGS OPENSSL_LIBS CURL_CFLAGS CURL_LIBS PKG_CONFIG_PATH LD_LIBRARY_PATH \
-    PHPRC PHP_INI_SCAN_DIR PHPENCHANTOPT EXTENSION_DIR UALL INSTALL_ROOT
+    PHPRC PHP_INI_SCAN_DIR PHPENCHANTOPT EXTENSION_DIR UALL INSTALL_ROOT \
+    MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKEFILES
   # bare php, php-config and phpize resolve to the slot once it is installed
   export PATH="$slot_prefix/bin:$slot_prefix/sbin:$PATH"
   set +h
-  echo "PHP slot $xy: building PHP $ver into $slot_prefix, ini scan dir $slot_scandir"
+  if [[ "${CMM_PHP_SLOT_EXTONLY:-n}" = y ]]; then
+    echo "PHP slot $xy: rebuilding the PECL extensions of PHP $ver in $slot_prefix, ini scan dir $slot_scandir"
+  elif [[ "${CMM_PHP_SLOT_EXTONLY:-n}" != n ]]; then
+    echo "PHP slot $xy: removing the ${CMM_PHP_SLOT_EXTONLY#remove } PECL extension from PHP $ver in $slot_prefix"
+  else
+    echo "PHP slot $xy: building PHP $ver into $slot_prefix, ini scan dir $slot_scandir"
+  fi
 }
 
 # funct_phpconfigure, after its last custom_config.inc re-source
@@ -1000,8 +1284,12 @@ php_slot_force_toggles() {
   [[ "$OPCACHEOPT" != ' --disable-opcache' ]] || OPCACHEOPT=''
   php_slot_extraopts_check || return 1
   [[ -z "${EXTENSION_DIR:-}" ]] || { php_slot_fail "EXTENSION_DIR is set in the environment"; return 1; }
-  # custom_config.inc was sourced again: an exported INSTALL_ROOT would stage make install elsewhere
-  unset INSTALL_ROOT
+  # custom_config.inc was sourced again: an exported INSTALL_ROOT, MAKEFLAGS or MAKEFILES would
+  # stage make install elsewhere, and PHPRC/PHP_INI_SCAN_DIR would point the extension load check
+  # at other inis
+  unset INSTALL_ROOT MAKEFLAGS MFLAGS GNUMAKEFLAGS MAKEOVERRIDES MAKEFILES PHPRC PHP_INI_SCAN_DIR
+  # and a PATH it set must not put the primary's php, php-config or phpize first
+  export PATH="$CMM_PHP_PREFIX/bin:$CMM_PHP_PREFIX/sbin:$PATH"
 }
 
 # php_upgrade_main, before make install (cwd fpm-build): the build must target the slot only
@@ -1045,4 +1333,291 @@ php_slot_fpm_activate() {
   fi
   php_upgrade_stage=installed
   echo "PHP slot $CMM_PHP_SLOT: installed in $CMM_PHP_PREFIX; phpslot starts $CMM_PHPFPM_UNIT next"
+}
+
+# the menu 5 toggles (custom_config.inc) that turn each phpslot PECL extension on
+php_slot_ext_toggled() {
+  local e on list=''
+  for e in $PHP_SLOT_EXTS; do
+    case "$e" in
+      igbinary) on=$IGBINARY_INSTALL ;;
+      redis) on=$PHPREDIS ;;
+      memcache) on=$PHP_MEMCACHE ;;
+      memcached) on=$PHP_MEMCACHED ;;
+      imagick) on=$PHPIMAGICK ;;
+      mailparse) on=$PHPMAILPARSE ;;
+      timezonedb) on=$PHPTIMEZONEDB ;;
+    esac
+    [[ "$on" = [yY] ]] && list+="${list:+ }$e"
+  done
+  printf '%s\n' "$list"
+}
+
+# a phpslot extension a best-effort build left out (skipped, failed or not loadable): take
+# out what it left and say how to try it again
+php_slot_ext_drop() {
+  local e=$1 ext_dir=$2
+  rm -f "$CONFIGSCANDIR/$e.ini" "$ext_dir/$e.so" || { php_slot_fail "PHP slot $CMM_PHP_SLOT: could not remove $e"; return 1; }
+  cecho "phpslot: PHP slot $CMM_PHP_SLOT is built without $e (see above); once the cause is fixed, add it with: centmin-cli.sh phpslot ext $CMM_PHP_SLOT add $e" $boldyellow
+}
+
+# the slot's extension dir, checked before anything is deleted from it or the scan dir: it must
+# resolve inside the slot prefix and the scan dir must be the slot's own (a hand-edited
+# php-config, a .. or a link would otherwise point the deletions at the primary PHP)
+php_slot_ext_dir() {
+  local d p a
+  d=$(php_extension_dir) || { php_slot_fail "could not read the extension dir of slot $CMM_PHP_SLOT"; return 1; }
+  if [[ "$d" = "$CMM_PHP_PREFIX"/* && "$d" != *..* && "$CONFIGSCANDIR" = "$slot_scandir" && ! -L "$CONFIGSCANDIR" ]] &&
+     p=$(cd "$CMM_PHP_PREFIX" && pwd -P); then
+    # the deepest part that exists must already be the slot's, before mkdir makes the rest
+    a=$d
+    while [[ ! -e "$a" && ! -L "$a" && "$a" = "$CMM_PHP_PREFIX"/* ]]; do a=${a%/*}; done
+    if a=$(cd "$a" && pwd -P) && [[ "$a" = "$p" || "$a" = "$p"/* ]] &&
+       mkdir -p "$d" && d=$(cd "$d" && pwd -P) && [[ "$d" = "$p"/* ]]; then
+      printf '%s\n' "$d"
+      return 0
+    fi
+  fi
+  php_slot_fail "PHP slot $CMM_PHP_SLOT: extension dir $d or scan dir $CONFIGSCANDIR is not the slot's own"
+  return 1
+}
+
+# php_upgrade_main (after make install) and php_slot_ext_only: build the slot's PECL
+# extensions with the menu 5 installers, which use the slot's php, phpize and php-config
+# when CMM_PHP_SLOT is set. An installer that skips an extension (a missing system library,
+# a PHP version it does not support) writes no ini.
+# CMM_PHP_SLOT_EXTS from the phpslot parent is the slot's list (recorded, or changed by
+# phpslot ext): each must build and load (a skip counts as a failure), else the build fails
+# and the parent restores the slot. @toggles (a new slot), optionally followed by the names a
+# slot registered before phpslot built extensions already enables, is best effort: one that
+# is skipped or fails is left out with a hint, and the PHP build goes on
+php_slot_extensions() {
+  local req=${CMM_PHP_SLOT_EXTS-@toggles} want='' e ext_dir ver mver vernum out rc built='' skipped='' failed='' strict=y what toks=() seeds=''
+  read -ra toks <<< "$req"
+  if [[ "${toks[0]:-}" = @toggles ]]; then
+    strict=n
+    # the names after @toggles had their <name>.ini when the parent looked: phpslot's own
+    seeds=" ${toks[*]:1} "
+    toks=( $(php_slot_ext_toggled) "${toks[@]:1}" )
+  fi
+  # names phpslot builds only (the slot's list may be a hand-edited registry), in build order
+  for e in "${toks[@]}"; do
+    [[ " $PHP_SLOT_EXTS " = *" $e "* ]] || { php_slot_fail "PHP slot $CMM_PHP_SLOT: '$e' in its extension list is not a PECL extension phpslot builds"; return 1; }
+  done
+  req=" ${toks[*]} "
+  for e in $PHP_SLOT_EXTS; do
+    [[ "$req" = *" $e "* ]] && want+="${want:+ }$e"
+  done
+  ext_dir=$(php_slot_ext_dir) || return 1
+  if [[ "$strict" = n && -f "$slot_reg" ]]; then
+    # on a registered slot, a module with no <name>.ini that is in the extension dir or loads
+    # (from another ini, maybe by an absolute path) was built some other way: it is not
+    # phpslot's, so a best-effort build leaves it alone rather than replace or drop it (a new
+    # slot's prefix holds only what phpslot put there)
+    req=$want want=''
+    for e in $req; do
+      if [[ "$seeds" != *" $e "* && ! -e "$CONFIGSCANDIR/$e.ini" && ! -e "$CONFIGSCANDIR/$e.ini.missing-so" ]]; then
+        rc=0
+        [[ -e "$ext_dir/$e.so" ]] || { "$CMM_PHP_PREFIX/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$e" >/dev/null 2>&1; rc=$?; }
+        if [[ "$rc" -eq 0 ]]; then
+          cecho "phpslot: PHP slot $CMM_PHP_SLOT: $e is there but was not built by phpslot (there is no $e.ini): left as it is. To have phpslot build $e instead, delete its .so and the ini line that loads it, then run: centmin-cli.sh phpslot ext $CMM_PHP_SLOT add $e" $boldyellow
+          continue
+        elif [[ "$rc" -ne 3 ]]; then
+          php_slot_fail "PHP slot $CMM_PHP_SLOT: could not check whether $e is already loaded ($CMM_PHP_PREFIX/bin/php exited with status $rc)"
+          return 1
+        fi
+      fi
+      want+="${want:+ }$e"
+    done
+  fi
+  # the sources are chosen by this version: php-config must be this slot's branch
+  ver=$("$CMM_PHP_CONFIG" --version 2>/dev/null)
+  mver=${ver%.*}
+  vernum=$("$CMM_PHP_CONFIG" --vernum 2>/dev/null)
+  [[ "$(php_slot_branch "$ver")" = "$CMM_PHP_SLOT" && "$vernum" =~ ^[0-9]+$ ]] || { php_slot_fail "$CMM_PHP_CONFIG reports '$ver', not a PHP release of slot $CMM_PHP_SLOT"; return 1; }
+  # memcache has no release for this PHP yet (the menu 5 installer skips it the same way)
+  if [[ " $want " = *" memcache "* ]] && (( vernum >= ${PHPMEMCACHE_MAXVERNUM:-80600} )); then
+    [[ "$strict" = n ]] || { php_slot_fail "PHP slot $CMM_PHP_SLOT: memcache is not built for PHP $mver (no upstream support yet); memcached is"; return 1; }
+    echo "PHP slot $CMM_PHP_SLOT: memcache is not built for PHP $mver (no upstream support yet); memcached is"
+    want=" $want "; want=${want/ memcache / }; want=${want# }; want=${want% }
+  fi
+  # the wanted extensions are rebuilt against this PHP; a phpslot extension (one with its
+  # <name>.ini) a best-effort build no longer wants goes with its .so. A .so that another ini
+  # loads, with no <name>.ini, is not phpslot's and stays (the parent keeps copies to restore on
+  # failure). A strict build's list is the slot's record: a <name>.ini of a name not in it was
+  # added by hand after phpslot last built (phpslot took its own out then), so it stays too
+  for e in $PHP_SLOT_EXTS; do
+    if [[ " $want " = *" $e "* ]]; then
+      rm -f "$CONFIGSCANDIR/$e.ini" "$CONFIGSCANDIR/$e.ini.missing-so" || return 1
+    elif [[ -e "$CONFIGSCANDIR/$e.ini" || -e "$CONFIGSCANDIR/$e.ini.missing-so" ]]; then
+      if [[ "$strict" = y ]]; then
+        echo "PHP slot $CMM_PHP_SLOT: $e.ini is not in the slot's EXTENSIONS list: left as it is (centmin-cli.sh phpslot ext $CMM_PHP_SLOT add $e makes phpslot build it)"
+        continue
+      fi
+      rm -f "$CONFIGSCANDIR/$e.ini" "$CONFIGSCANDIR/$e.ini.missing-so" "$ext_dir/$e.so" || return 1
+    fi
+  done
+  # what the installers read: this PHP's version (a menu 5 build of 8.4 or 8.6 uses the
+  # redis git source), the PECL source path rather than PIE, a build dir of the slot's
+  # own (emptied every run, so a truncated download or a stale clone never carries over),
+  # and only the toggles of the extensions wanted here
+  local PHPMUVER=$mver PHPMVER=$mver PHPCURRENTVER=$mver REDIS_PHPCURRENTVER=$mver PHPVER_ID=$vernum
+  local REDISPHP_GIT=$REDISPHP_GIT PHPREDIS_IGBINARY=$PHPREDIS_IGBINARY PHP_PIE_INSTALL=n
+  local DIR_TMP="${DIR_TMP:-/svr-setup}/phpslot$CMM_PHP_SLOT-ext"
+  local IGBINARY_INSTALL=n PHPREDIS=n PHP_MEMCACHE=n PHP_MEMCACHED=n PHPIMAGICK=n PHPMAILPARSE=n PHPTIMEZONEDB=n
+  rm -rf "$DIR_TMP" || return 1
+  if [[ -z "$want" ]]; then
+    echo "PHP slot $CMM_PHP_SLOT: no PECL extensions to build"
+    return 0
+  fi
+  mkdir -p "$DIR_TMP" || return 1
+  echo "PHP slot $CMM_PHP_SLOT: building PECL extensions: $want"
+  [[ "$mver" != 8.4 && "$mver" != 8.6 ]] || REDISPHP_GIT=y
+  [[ " $want " = *" igbinary "* ]] || PHPREDIS_IGBINARY=n
+  for e in $want; do
+    case "$e" in
+      igbinary) IGBINARY_INSTALL=y ;;
+      redis) PHPREDIS=y ;;
+      memcache) PHP_MEMCACHE=y ;;
+      memcached) PHP_MEMCACHED=y ;;
+      imagick) PHPIMAGICK=y ;;
+      mailparse) PHPMAILPARSE=y ;;
+      timezonedb) PHPTIMEZONEDB=y ;;
+    esac
+  done
+  for e in $want; do
+    # each installer runs in a subshell: a download helper's exit then ends only that
+    # installer, and its cd and the globals it sets stay there
+    case "$e" in
+      igbinary) ( funct_igbinaryinstall ) ;;
+      redis) ( redisinstall ) ;;
+      # one installer builds memcache and memcached
+      memcache) ( funct_memcachedreinstall ) ;;
+      memcached) [[ " $want " = *" memcache "* ]] || ( funct_memcachedreinstall ) ;;
+      imagick) ( imagickinstall ) ;;
+      mailparse) ( mailparseinstall ) ;;
+      timezonedb) ( phptimezonedb_install ) ;;
+    esac && continue
+    what=$e
+    [[ "$e" != memcache || " $want " != *" memcached "* ]] || what=memcache/memcached
+    # timezonedb only refreshes PHP's built-in timezone data: optional, as for the primary
+    # (php_timezonedb_optional), so a pecl.php.net outage never blocks a slot upgrade
+    [[ "$strict" = n || "$e" = timezonedb ]] || { php_slot_fail "PHP slot $CMM_PHP_SLOT: the $what extension build failed"; return 1; }
+    cecho "phpslot: PHP slot $CMM_PHP_SLOT: the $what extension build failed (see above)" $boldyellow
+    case "$e" in
+      # the shared installer builds memcache first: with no memcache.ini, memcache failed and
+      # memcached was never tried, so it gets a run of its own (in a slot the installer deletes
+      # no ini it was not asked for). With memcache.ini, memcached was tried and failed
+      memcache)
+        if [[ " $want " = *" memcached "* && ! -f "$CONFIGSCANDIR/memcache.ini" && ! -f "$CONFIGSCANDIR/memcached.ini" ]]; then
+          ( PHP_MEMCACHE=n; funct_memcachedreinstall ) || cecho "phpslot: PHP slot $CMM_PHP_SLOT: the memcached extension build failed (see above)" $boldyellow
+        fi ;;
+      memcached) ;;
+      # one extension per installer: a failed one is left out even if it loads (redis that
+      # failed its igbinary serializer check); redis must not retry a failed igbinary
+      *) failed+=" $e"
+         [[ "$e" != igbinary ]] || IGBINARY_INSTALL=n PHPREDIS_IGBINARY=n ;;
+    esac
+  done
+  # php-fpm -n -v in the parent's health check loads no ini: check each extension loads here.
+  # Status 3 is "not loaded"; any other failure means php itself did not run
+  for e in $want; do
+    out=''
+    if [[ " $failed " != *" $e "* && -f "$CONFIGSCANDIR/$e.ini" ]]; then
+      out=$("$CMM_PHP_PREFIX/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$e" 2>&1); rc=$?
+      if [[ "$rc" -eq 0 ]]; then
+        built+="${built:+ }$e"
+        continue
+      elif [[ "$rc" -ne 3 ]]; then
+        php_slot_fail "PHP slot $CMM_PHP_SLOT: could not check that $e loads ($CMM_PHP_PREFIX/bin/php exited with status $rc)${out:+: $out}"
+        return 1
+      fi
+    fi
+    # timezonedb stays in the slot's list, so the next upgrade or ext add tries it again
+    if [[ "$strict" = y && "$e" = timezonedb ]]; then
+      [[ -z "$out" ]] || echo "$out"
+      rm -f "$CONFIGSCANDIR/$e.ini" "$ext_dir/$e.so" || return 1
+      cecho "phpslot: PHP slot $CMM_PHP_SLOT: timezonedb is not built this time; PHP uses its built-in timezone data, and the next upgrade or ext add tries it again" $boldyellow
+      skipped+="${skipped:+ }$e"
+      continue
+    fi
+    # the slot's own list: an extension it had must not be dropped (a system library removed since)
+    if [[ "$strict" = y ]]; then
+      if [[ -f "$CONFIGSCANDIR/$e.ini" ]]; then
+        php_slot_fail "PHP slot $CMM_PHP_SLOT: $e was built but does not load${out:+: $out}"
+      else
+        php_slot_fail "PHP slot $CMM_PHP_SLOT: $e was not built: see the reason above"
+      fi
+      return 1
+    fi
+    [[ -z "$out" ]] || echo "$out"
+    php_slot_ext_drop "$e" "$ext_dir" || return 1
+    skipped+="${skipped:+ }$e"
+  done
+  echo "PHP slot $CMM_PHP_SLOT: PECL extensions built: ${built:-none}${skipped:+; not built: $skipped (see above)}"
+}
+
+# phpslot ext remove: take one extension out without rebuilding the others (no compiler or
+# download). Its ini goes first and PHP must then report it not loaded while its .so is still
+# there (another ini loading that .so is found that way), then the .so goes. Every module that
+# loaded before (a kept extension, one built by hand, a PHP module) must still load after; a
+# kept extension (CMM_PHP_SLOT_EXTS) that did not load before is only reported, so two broken
+# extensions never block each other's removal
+php_slot_ext_remove_files() {
+  local name=$1 e ext_dir rc before after m
+  for e in $PHP_SLOT_EXTS; do [[ "$name" = "$e" ]] && break; done
+  [[ "$name" = "$e" ]] || { php_slot_fail "'$name' is not a PECL extension phpslot builds"; return 1; }
+  ext_dir=$(php_slot_ext_dir) || return 1
+  before=$("$CMM_PHP_PREFIX/bin/php" -m 2>/dev/null) || { php_slot_fail "PHP slot $CMM_PHP_SLOT: could not list its loaded modules ($CMM_PHP_PREFIX/bin/php -m failed)"; return 1; }
+  for e in ${CMM_PHP_SLOT_EXTS-}; do
+    grep -qixF -- "$e" <<< "$before" ||
+      cecho "phpslot: PHP slot $CMM_PHP_SLOT: $e does not load now, before $name is removed: rebuild the slot with phpslot upgrade once its cause is fixed" $boldyellow
+  done
+  rm -f "$CONFIGSCANDIR/$name.ini" "$CONFIGSCANDIR/$name.ini.missing-so" || { php_slot_fail "PHP slot $CMM_PHP_SLOT: could not remove $name.ini"; return 1; }
+  "$CMM_PHP_PREFIX/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$name" >/dev/null 2>&1; rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    php_slot_fail "PHP slot $CMM_PHP_SLOT: $name still loads from another file in $CONFIGSCANDIR or $CMM_PHP_INI: remove that line first"
+    return 1
+  elif [[ "$rc" -ne 3 ]]; then
+    php_slot_fail "PHP slot $CMM_PHP_SLOT: could not check that $name no longer loads ($CMM_PHP_PREFIX/bin/php exited with status $rc)"
+    return 1
+  fi
+  rm -f "$ext_dir/$name.so" || { php_slot_fail "PHP slot $CMM_PHP_SLOT: could not remove $ext_dir/$name.so"; return 1; }
+  after=$("$CMM_PHP_PREFIX/bin/php" -m 2>/dev/null) || { php_slot_fail "PHP slot $CMM_PHP_SLOT: $CMM_PHP_PREFIX/bin/php -m fails without $name"; return 1; }
+  # php -m lists module names, one per line, under [PHP Modules] and [Zend Modules] headings;
+  # a startup warning line is not a module
+  while IFS= read -r m; do
+    [[ "$m" =~ ^[A-Za-z0-9_][A-Za-z0-9_\ .-]*$ && "${m,,}" != "${name,,}" ]] || continue
+    grep -qixF -- "$m" <<< "$after" ||
+      { php_slot_fail "PHP slot $CMM_PHP_SLOT: $m no longer loads without $name: remove $m first"; return 1; }
+  done <<< "$before"
+  echo "PHP slot $CMM_PHP_SLOT: removed $name"
+}
+
+# funct_phpupgrade for phpslot ext: CMM_PHP_SLOT_EXTONLY=y rebuilds only the slot's PECL
+# extensions (its PHP build stays as it is) with the compiler setup menu 5 uses;
+# "remove NAME" takes one out without a rebuild
+php_slot_ext_only() {
+  [[ -x "$CMM_PHP_CONFIG" && -x "$CMM_PHP_PREFIX/sbin/php-fpm" ]] || { php_slot_fail "slot $CMM_PHP_SLOT is not installed in $CMM_PHP_PREFIX"; return 1; }
+  case "$CMM_PHP_SLOT_EXTONLY" in
+    y)
+      check_devtoolset_php
+      enable_devtoolset "$CLANG_PHP" || return $?
+      # phpslot ext skips ccacheinstall: compile without the ccache wrapper when it is missing
+      if ! command -v ccache >/dev/null 2>&1; then
+        CC=${CC#ccache } CXX=${CXX#ccache }
+        export CC CXX
+      fi
+      php_upgrade_stage=install
+      # no orphan-ini sweep here: it can rename an administrator's zz-*.ini whole
+      php_slot_extensions || return $?
+      strip_php_extensions || return $? ;;
+    'remove '*)
+      php_upgrade_stage=install
+      php_slot_ext_remove_files "${CMM_PHP_SLOT_EXTONLY#remove }" || return $? ;;
+    *) php_slot_fail "unknown CMM_PHP_SLOT_EXTONLY '$CMM_PHP_SLOT_EXTONLY'"; return 1 ;;
+  esac
+  "$CMM_PHP_PREFIX/sbin/php-fpm" -t -y "$CMM_PHPFPM_CONF" || return $?
+  php_upgrade_stage=installed
+  echo "PHP slot $CMM_PHP_SLOT: extensions installed in $CMM_PHP_PREFIX; phpslot restarts $CMM_PHPFPM_UNIT next"
 }

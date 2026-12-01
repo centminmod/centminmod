@@ -33,6 +33,15 @@ HOOKED = (
     "inc/libzip.inc",
     "inc/php_pgo_trainer.inc",
 )
+# the PECL installers a slot build calls (inc/php_slot.inc php_slot_extensions)
+INSTALLERS = (
+    "inc/igbinary.inc",
+    "inc/redis.inc",
+    "inc/memcached_install.inc",
+    "inc/imagick_install.inc",
+    "inc/mailparse.inc",
+    "inc/timezonedb.inc",
+)
 # every ${CMM_*:-default} in existing code must fall back to today's literal
 DEFAULTS = {
     "CMM_PHP_CONFIG": "/usr/local/bin/php-config",
@@ -73,11 +82,18 @@ def block(rel, start, end="fi"):
 
 
 def check_syntax():
-    for rel in HOOKED:
+    for rel in HOOKED + INSTALLERS:
         r = subprocess.run([BASH, "-n", str(ROOT / rel)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            encoding="utf-8")
         assert r.returncode == 0, (rel, r.stderr)
-    ok("bash -n on every hooked file")
+    # the PECL installers a slot build runs: every slot path falls back to the primary's literal,
+    # or to the bare command the line used before (so a primary run is unchanged)
+    allowed = {"CMM_PHP_CONFIG": {"/usr/local/bin/php-config", "php-config"}, "CMM_PHP_PREFIX": {"/usr/local"},
+               "CMM_PHP_INI": {"/usr/local/lib/php.ini"}, "CMM_PHP_SLOT": {""}}
+    for rel in INSTALLERS:
+        for var, default in re.findall(r"\$\{(CMM_[A-Z_]+):-([^}]*)\}", read(rel)):
+            assert default in allowed.get(var, set()), (rel, var, default)
+    ok("bash -n on every hooked file and PECL installer; installer slot paths fall back to the primary's")
 
 
 def check_defaults():
@@ -87,7 +103,9 @@ def check_defaults():
             name, default = m.groups()
             if name not in DEFAULTS:
                 continue  # build settings such as CMM_PHP_OPT_PAIR_READY, not slot paths
-            assert default == DEFAULTS[name], (rel, name, default)
+            # strip_php_extensions keeps the primary's PATH lookup with a bare php-config fallback
+            ok_default = default == DEFAULTS[name] or (rel, name, default) == ("inc/php_configure.inc", "CMM_PHP_CONFIG", "php-config")
+            assert ok_default, (rel, name, default)
             seen.add(name)
     assert {"CMM_PHP_CONFIG", "CMM_PHPFPM_UNIT", "CMM_PHP_INI", "CMM_PHPFPM_CONF", "CMM_PHP_PREFIX"} <= seen, seen
     ok("every ${CMM_*:-default} falls back to the primary literal")
@@ -103,7 +121,8 @@ def check_guarded_calls():
             found = len(re.findall(r"\bphp_slot_[a-z_]+\b", l))
             if found:
                 calls += found
-                guarded = SLOT in l or lines[i - 1].strip() == f"if [[ -n {SLOT} ]]; then"
+                prev = lines[i - 1].strip()
+                guarded = SLOT in l or prev == f"if [[ -n {SLOT} ]]; then" or prev.startswith(f"if [[ -n {SLOT} && ")
                 # the one registry-only helper primary builds call: it acts only on registered slots
                 registry_only = "! declare -F php_slot_libs_check >/dev/null || php_slot_libs_check" in l
                 assert guarded or registry_only, (rel, i + 1, l)
@@ -251,8 +270,27 @@ def check_slot_wiring():
     cli = read("centmin-cli.sh")
     assert '[[ "${1:-}" = phpupgrade ]] || unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED CMM_PHP_SLOT_LOCK_FD' in cli
     assert "unset PHP_SLOT_LOCK_FD" in cli and "CMM_PHP_SLOT_LOCK_FD PHP_SLOT_LOCK_FD" in read("centmin.sh")
+    # the extension list and the extensions-only switch reach only the phpslot child build
+    assert "CMM_PHP_SLOT_LOCK_FD CMM_PHP_SLOT_EXTS CMM_PHP_SLOT_EXTONLY" in cli
+    assert "PHP_SLOT_LOCK_FD CMM_PHP_SLOT_EXTS CMM_PHP_SLOT_EXTONLY" in read("centmin.sh")
     assert '        phpslot)\n        php_slot_main "${@:2}"\n        exit $?\n' in cli
-    ok("php_slot.inc is sourced by centmin.sh and centmin-cli.sh; only phpupgrade keeps CMM_PHP_SLOT")
+    # phpslot ext (EXTONLY set) skips the CSF, ccache and package setup of the phpupgrade case
+    # (ccache only for ext add, which compiles with the "ccache gcc" enable_devtoolset selects)
+    assert cli.count('"${CMM_PHP_SLOT_EXTONLY:-n}" = n ) ]]; then\n        ccacheinstall\n') == 1
+    assert "CC=${CC#ccache } CXX=${CXX#ccache }" in read(SLOT_INC)
+    assert cli.count('"${CMM_PHP_SLOT_EXTONLY:-n}" = n ) ]]; then\n        yuminstall\n') == 1
+    assert '[[ -n "${CMM_PHP_SLOT:-}" && "${CMM_PHP_SLOT_EXTONLY:-n}" != n ]] || csftweaks' in cli
+    # a slot never builds from the memcached 2.2.0 tarball (PHP 8: git, PHP 7: the 3.x release)
+    mc_src = read("inc/memcached_install.inc")
+    assert '[[ -n "${CMM_PHP_SLOT:-}" ]] || checkmemcachedtar' in mc_src
+    # the shared installer builds memcache or memcached for a slot without deleting the other's ini
+    assert mc_src.count('[[ -n "${CMM_PHP_SLOT:-}" ]] || rm -rf "${CONFIGSCANDIR}/memcache') == 2
+    # the primary's extension autodetection deletes inis its toggles turn off: never in a slot build
+    assert '[[ -n "${CMM_PHP_SLOT:-}" ]] || autodetectextensions' in read("inc/php_upgrade.inc")
+    # phpslot ext add runs no orphan-ini sweep (it can rename an administrator's zz-*.ini)
+    ext_only_fn = read(SLOT_INC).split("php_slot_ext_only() {", 1)[1].split("\n}\n", 1)[0]
+    assert "php_ext_orphan_ini_disable" not in ext_only_fn
+    ok("php_slot.inc is sourced by centmin.sh and centmin-cli.sh; only phpupgrade keeps CMM_PHP_SLOT; ext runs skip package setup")
 
 
 def check_render():
@@ -293,6 +331,9 @@ def check_admit():
     try:
         for xy in ("81", "83"):
             Path(tmp, f"{xy}.conf").write_text(f"SLOT={xy}\n")
+        # an upgrade of a slot whose lib dir links elsewhere (php.ini lives there): refused
+        Path(tmp, "elsewhere").mkdir()
+        Path(tmp, "php81").mkdir()
         # a stub primary php-config (PHP 8.3) replaces the host's, so the host's own PHP cannot change a result
         Path(tmp, "php-config").write_text("#!/bin/sh\necho 8.3.30\n")
         Path(tmp, "php-config").chmod(0o755)
@@ -303,7 +344,8 @@ def check_admit():
         base = (f"PHP_SLOT_REG_DIR={tmp}; CMM_PHP_CONFIG={tmp}/php-config; CONFIGSCANBASE=/etc/centminmod; PHP_EXTRAOPTS=''\n"
                 "uname() { echo x86_64; }; ss() { :; }; systemctl() { :; }\n"
                 "eval \"$(declare -f php_slot_paths | sed '1s/php_slot_paths/php_slot_paths_real/')\"\n"
-                f"php_slot_paths() {{ php_slot_paths_real \"$1\" || return 1; slot_prefix={tmp}/php$1; "
+                f"php_slot_paths() {{ php_slot_paths_real \"$1\" || return 1; slot_prefix={tmp}/php$1; slot_scandir={tmp}/php$1.d; "
+                f"slot_ini={tmp}/php$1/lib/php.ini; slot_conf={tmp}/php$1/etc/php-fpm.conf; "
                 f"slot_unitfile={tmp}/php$1-fpm.service; slot_logrotate={tmp}/logrotate-php$1; }}\n"
                 "try() { ( unset CENTOS_EIGHT CENTOS_NINE CENTOS_TEN; eval \"$1\"; if php_slot_admit \"$2\" \"$3\" >/dev/null 2>&1;"
                 " then echo \"$4 ok\"; else echo \"$4 refused\"; fi ); }\n")
@@ -336,8 +378,29 @@ def check_admit():
             ("CENTOS_NINE=9; CMM_PHP_CONFIG=/nonexistent/php-config", "add", "7.4.33", "primary-unknown", "refused"),
             ('CENTOS_NINE=9; PHP_EXTRAOPTS=" --with-xsl --prefix=/opt/x"', "add", "7.4.33", "extraopts-prefix", "refused"),
             ("CENTOS_NINE=9; CONFIGSCANBASE=/opt/cmm", "add", "7.4.33", "scanbase-moved", "refused"),
+            ("CENTOS_NINE=9", "upgrade", "8.1.34", "linked-lib", "refused"),
+            ("CENTOS_NINE=9", "upgrade", "8.3.31", "phar-link", "ok"),
+            ("CENTOS_NINE=9", "upgrade", "8.3.31", "linked-ini", "refused"),
+            ("CENTOS_NINE=9", "upgrade", "8.3.31", "hardlinked-ini", "refused"),
+            ("CENTOS_NINE=9", "upgrade", "8.3.31", "scandir-link", "refused"),
+            ("CENTOS_NINE=9", "add", "7.4.33", "add-foreign-scandir", "refused"),
         )
-        code = base + "\n".join(f"try '{s}' {m} {v} {name}" for s, m, v, name, _ in cases) + "\n"
+        code = base + "\n".join(f"try '{s}' {m} {v} {name}" for s, m, v, name, _ in cases if name not in ("linked-lib", "phar-link", "linked-ini", "hardlinked-ini", "scandir-link", "add-foreign-scandir")) + "\n"
+        # linked-lib runs last, once the link is there; links inside the prefix (bin/phar) are fine,
+        # a file link out of it (lib/php.ini to the primary's) is not
+        code += f"ln -s {tmp}/elsewhere {tmp}/php81/lib\ntry 'CENTOS_NINE=9' upgrade 8.1.34 linked-lib\n"
+        code += (f"mkdir -p {tmp}/php83/bin {tmp}/php83/lib; : > {tmp}/php83/bin/phar.phar; ln -s phar.phar {tmp}/php83/bin/phar\n"
+                 "try 'CENTOS_NINE=9' upgrade 8.3.31 phar-link\n"
+                 f": > {tmp}/primary-php.ini; ln -s {tmp}/primary-php.ini {tmp}/php83/lib/php.ini\n"
+                 "try 'CENTOS_NINE=9' upgrade 8.3.31 linked-ini\n"
+                 # a hard link shares the primary's file; a link anywhere in the scan dir is refused
+                 f"rm {tmp}/php83/lib/php.ini; ln {tmp}/primary-php.ini {tmp}/php83/lib/php.ini\n"
+                 "try 'CENTOS_NINE=9' upgrade 8.3.31 hardlinked-ini\n"
+                 f"rm {tmp}/php83/lib/php.ini; mkdir -p {tmp}/php83.d; ln -s {tmp}/primary-php.ini {tmp}/php83.d/zz-opcache-tuning.ini\n"
+                 "try 'CENTOS_NINE=9' upgrade 8.3.31 scandir-link\n"
+                 # add: a scan dir phpslot did not make (no slot prefix sentinel) is refused
+                 f"mkdir -p {tmp}/php74.d\n"
+                 "try 'CENTOS_NINE=9' add 7.4.33 add-foreign-scandir\n")
         r = slot_shell(code)
         got = dict(l.split() for l in r.stdout.strip().split("\n"))
         for *_, name, want in cases:
@@ -431,7 +494,8 @@ def check_remove():
         (t / "php84-fpm.service").write_text("Description=someone else's service\n")
         (t / "82.conf").write_text("SLOT=82\nVERSION=8.2.30\nPORT=9082\n")
         (t / "php82-fpm.service").write_text("Description=PHP 8.2 edited by hand\n")
-        env = (f"PHP_SLOT_NGINX={ngx}; PHP_SLOT_REG_DIR={t}; CENTMINLOGDIR={t}/logs\n"
+        # DIR_TMP: remove deletes the slot's PECL build dir under it, never the host's /svr-setup
+        env = (f"PHP_SLOT_NGINX={ngx}; PHP_SLOT_REG_DIR={t}; CENTMINLOGDIR={t}/logs; DIR_TMP={t}\n"
                "eval \"$(declare -f php_slot_paths | sed '1s/php_slot_paths/php_slot_paths_real/')\"\n"
                f"php_slot_paths() {{ php_slot_paths_real \"$1\" || return 1; slot_prefix={t}/php$1; slot_scandir={t}/php$1.d; "
                f"slot_conf={t}/php$1/etc/php-fpm.conf; slot_ini={t}/php$1/lib/php.ini; slot_unitfile={t}/php$1-fpm.service; "
@@ -483,12 +547,23 @@ def check_remove():
         assert "rc=1" in r.stdout and "could not stop php74-fpm (state: active)" in r.stderr, (r.stdout, r.stderr)
         assert "systemctl enable --quiet php74-fpm" in r.stdout, r.stdout
         assert pfx.is_dir() and (t / "74.conf").is_file() and (ngx / "php74.conf").is_file()
-        # 5. a clean removal: archive, service, prefix, scan dir, clones and registry
+        # 5. a clean removal: archive, service, prefix, scan dir, clones, registry, the unit's drop-in
+        # dir next to the unit file, the PECL build dir and the marker
+        (t / "php74-fpm.service.d").mkdir()
+        (t / "phpslot74-ext").mkdir()
+        (t / ".74.tx").write_text("SLOT=74\n")
+        # an unfinished upgrade's copies hold the last good settings: they go into the archive
+        (t / "php74.d.phpslot-prev").mkdir()
+        (t / "php74.d.phpslot-prev" / "zz-good.ini").write_text("memory_limit=256M\n")
         r = slot_shell(env + "php_slot_remove 74; echo rc=$?\n")
         assert "rc=0" in r.stdout and "systemctl disable --now --quiet php74-fpm" in r.stdout, (r.stdout, r.stderr)
         arch = list((t / "logs" / "phpslot").glob("php74-removed-*.tar.gz"))
         assert arch, "no archive"
-        for gone in (pfx, t / "php74.d", t / "74.conf", t / "php74-fpm.service", ngx / "php74.conf", ngx / "php74-wpsc.conf"):
+        # the refused removals before this one may have written their own archives: read the newest
+        listing = subprocess.run(["tar", "tzf", str(sorted(arch)[-1])], stdout=subprocess.PIPE, encoding="utf-8").stdout
+        assert "php74.d.phpslot-prev/zz-good.ini" in listing and ".74.tx" in listing, listing
+        for gone in (pfx, t / "php74.d", t / "74.conf", t / "php74-fpm.service", ngx / "php74.conf", ngx / "php74-wpsc.conf",
+                     t / "php74-fpm.service.d", t / "phpslot74-ext", t / ".74.tx", t / "php74.d.phpslot-prev"):
             assert not gone.exists(), gone
     finally:
         shutil.rmtree(tmp)
@@ -580,6 +655,454 @@ def check_rollback():
     ok("upgrade rollback: a failed build or start restores the slot; stale copies, interrupts and caller traps handled")
 
 
+def check_ext_list():
+    tmp = tempfile.mkdtemp()
+    try:
+        scan, reg = Path(tmp, "php74.d"), Path(tmp, "74.conf")
+        scan.mkdir()
+        pre = f"PHP_SLOT_REG_DIR={tmp}\nphp_slot_paths 74; slot_scandir={scan}; slot_reg={reg}\n"
+        reg.write_text("SLOT=74\nVERSION=7.4.33\nPORT=9074\nEXTENSIONS=igbinary redis\n")
+        r = slot_shell(pre + "php_slot_ext_change add memcached; php_slot_ext_change remove redis\n"
+                       "php_slot_ext_change add redis || echo refused-add\n"
+                       "php_slot_ext_change remove imagick || echo refused-remove\n")
+        assert r.stdout.split("\n")[:4] == ["igbinary redis memcached", "igbinary", "refused-add", "refused-remove"], (r.stdout, r.stderr)
+        assert "already has redis" in r.stderr and "does not have imagick" in r.stderr, r.stderr
+        reg.write_text("SLOT=74\nEXTENSIONS=redis\n")
+        r = slot_shell(pre + "x=$(php_slot_ext_change remove redis); echo \"[$x] $?\"\n")
+        assert r.stdout.strip() == "[] 0", r.stdout
+        # a hand-edited second EXTENSIONS line does not make a second list: the last one counts
+        reg.write_text("SLOT=74\nEXTENSIONS=redis\nEXTENSIONS=imagick\n")
+        r = slot_shell(pre + "php_slot_ext_recorded\n")
+        assert r.stdout == "imagick\n", repr(r.stdout)
+        # one space between names, whatever separates them; a bare EXTENSIONS line is not a list
+        reg.write_text("SLOT=74\nEXTENSIONS=igbinary\tredis  memcache\nEXTENSIONS\n")
+        r = slot_shell(pre + "php_slot_ext_recorded\n")
+        assert r.stdout == "igbinary redis memcache\n", repr(r.stdout)
+        # a name phpslot does not build (a marker word, a value with '=') is an unreadable list
+        for bad in ("@toggles", "@togglesBAD redis", "redis=x", "redis bogus"):
+            reg.write_text(f"SLOT=74\nEXTENSIONS={bad}\n")
+            r = slot_shell(pre + "php_slot_ext_recorded; echo rc=$?; php_slot_ext_change add igbinary; echo rc=$?\n")
+            assert r.stdout.split("\n")[-3:] == ["rc=2", "rc=1", ""] and "is not a PECL extension phpslot builds" in r.stderr, (bad, r.stdout, r.stderr)
+            assert "could not read the EXTENSIONS list" in r.stderr, r.stderr
+        # a slot registered before phpslot built extensions: the scan dir decides, in build order
+        reg.write_text("SLOT=74\nVERSION=7.4.33\nPORT=9074\n")
+        (scan / "redis.ini").write_text("extension=redis.so\n")
+        (scan / "zendopcache.ini").write_text("zend_extension=opcache.so\n")
+        r = slot_shell(pre + "php_slot_ext_recorded || echo unrecorded; php_slot_ext_enabled; php_slot_ext_change add igbinary\n")
+        assert r.stdout.split("\n")[:3] == ["unrecorded", "redis", "igbinary redis"], r.stdout
+        # the registry records what the scan dir enables and keeps ADDED
+        reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\nADDED=2026-01-01T00:00:00Z\n")
+        (scan / "mailparse.ini").write_text("extension=mailparse.so\n")
+        r = slot_shell(pre + "php_slot_write_registry 7.4.33 && cat \"$slot_reg\"\n")
+        assert "VERSION=7.4.33\n" in r.stdout and "ADDED=2026-01-01T00:00:00Z\n" in r.stdout, r.stdout
+        assert "EXTENSIONS=redis mailparse\n" in r.stdout, r.stdout
+        # an empty list is recorded, and read back as empty rather than unrecorded
+        for f in scan.glob("*.ini"):
+            f.unlink()
+        r = slot_shell(pre + "php_slot_write_registry 7.4.33; x=$(php_slot_ext_recorded) && echo \"recorded[$x]\"\n")
+        assert "recorded[]" in r.stdout, (r.stdout, r.stderr)
+        # the list the child built and checked is recorded as it is, whatever the scan dir holds
+        r = slot_shell(pre + "PHP_SLOT_TX_RECORD='igbinary redis'; php_slot_write_registry 7.4.33 && cat \"$slot_reg\"\n")
+        assert "EXTENSIONS=igbinary redis\n" in r.stdout, r.stdout
+        r = slot_shell(pre + "PHP_SLOT_TX_RECORD=; php_slot_write_registry 7.4.33 && cat \"$slot_reg\"\n")
+        assert "EXTENSIONS=\n" in r.stdout, r.stdout
+    finally:
+        shutil.rmtree(tmp)
+    ok("slot PECL extension list: registry EXTENSIONS, scan dir fallback, add/remove in build order")
+
+
+def check_extensions():
+    tmp = tempfile.mkdtemp()
+    try:
+        scan, extdir, pfx, log = Path(tmp, "php74.d"), Path(tmp, "php74", "lib", "ext"), Path(tmp, "php74"), Path(tmp, "calls")
+        for d in (scan, extdir, pfx / "bin"):
+            d.mkdir(parents=True)
+        cfg = pfx / "bin" / "php-config"
+        cfg.write_text('#!/bin/sh\ncase "$1" in --version) echo "${VER:-7.4.33}" ;; --vernum) echo "${VERNUM:-70433}" ;; esac\n')
+        cfg.chmod(0o755)
+        # php -r CODE -- NAME: extension_loaded() is false for the names in BADLOAD, php fails
+        # (255) for those in FATAL, and NEEDSO=a:b makes a load only while b.so is there
+        php = pfx / "bin" / "php"
+        # php -m lists Core plus the names in MODS that load (PHP_M_FATAL=y: php -m fails)
+        php.write_text(("#!/bin/sh\n"
+                        "loads() {\n"
+                        "  case \" $FATAL \" in *\" $1 \"*) return 255 ;; esac\n"
+                        "  case \" $BADLOAD \" in *\" $1 \"*) return 3 ;; esac\n"
+                        "  for d in $NEEDSO; do [ \"${d%%:*}\" = \"$1\" ] && [ ! -e \"EXTDIR/${d#*:}.so\" ] && return 3; done\n"
+                        "  return 0\n}\n"
+                        "if [ \"$1\" = -m ]; then\n  [ \"$PHP_M_FATAL\" != y ] || exit 255\n"
+                        "  echo '[PHP Modules]'; echo 'PHP Warning:  PHP Startup: Unable to load x'; echo Core\n"
+                        "  for m in $MODS; do loads \"$m\" && echo \"$m\"; done\n  echo; echo '[Zend Modules]'; exit 0\nfi\n"
+                        "[ \"$1 $3\" = '-r --' ] || exit 64\n"
+                        "loads \"$4\"; rc=$?\n[ \"$rc\" != 3 ] || echo \"cannot load $4\"\nexit $rc\n").replace("EXTDIR", str(extdir)))
+        php.chmod(0o755)
+        stubs = (f"php_extension_dir() {{ echo {extdir}; }}\n"
+                 "inst() {\n  local n=$1; shift\n"
+                 f"  echo \"$n mu=$PHPMUVER mv=$PHPMVER vid=$PHPVER_ID pie=$PHP_PIE_INSTALL tmp=${{DIR_TMP##*/}} ig=$PHPREDIS_IGBINARY git=$REDISPHP_GIT mc=$PHP_MEMCACHE/$PHP_MEMCACHED igi=$IGBINARY_INSTALL\" >> {log}\n"
+                 "  [[ \" $FAIL \" != *\" $n \"* ]] || return 1\n"
+                 "  for e; do [[ \" $SKIP \" = *\" $e \"* ]] || echo \"extension=$e.so\" > \"$CONFIGSCANDIR/$e.ini\"; done\n}\n"
+                 "funct_igbinaryinstall() { inst igbinary igbinary; }; redisinstall() { inst redis redis; }\n"
+                 "funct_memcachedreinstall() { local l=(); [[ $PHP_MEMCACHE = y ]] && l+=(memcache); "
+                 "[[ $PHP_MEMCACHED = y ]] && l+=(memcached); inst memcached-installer \"${l[@]}\"; }\n"
+                 "imagickinstall() { inst imagick imagick; }; mailparseinstall() { inst mailparse mailparse; }\n"
+                 "phptimezonedb_install() { inst timezonedb timezonedb; }\n"
+                 f"CMM_PHP_SLOT=74 CMM_PHP_CONFIG={cfg} CMM_PHP_PREFIX={pfx} CONFIGSCANDIR={scan} slot_scandir={scan} DIR_TMP={tmp}/svr\n"
+                 "PHPMUVER=8.5 PHPMVER=8.5 REDISPHP_GIT=n PHPREDIS_IGBINARY=y\n"
+                 "IGBINARY_INSTALL=y PHPREDIS=y PHP_MEMCACHE=n PHP_MEMCACHED=y PHPIMAGICK=n PHPMAILPARSE=y PHPTIMEZONEDB=n\n")
+
+        def run(code, **env):
+            if log.exists():
+                log.unlink()
+            r = slot_shell(stubs + code + "\necho rc=$?\necho \"after mu=$PHPMUVER tmp=${DIR_TMP##*/} redis=$PHPREDIS\"\n", **env)
+            return r, (log.read_text().strip().split("\n") if log.exists() else [])
+
+        def inis():
+            return sorted(p.name for p in scan.glob("*.ini"))
+
+        # no list from the parent: the menu 5 toggles, built in order with the slot's PHP version
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; php_slot_extensions")
+        assert "rc=0" in r.stdout, (r.stdout, r.stderr)
+        assert [c.split()[0] for c in calls] == ["igbinary", "redis", "memcached-installer", "mailparse"], calls
+        assert calls[1] == "redis mu=7.4 mv=7.4 vid=70433 pie=n tmp=phpslot74-ext ig=y git=n mc=n/y igi=y", calls
+        assert inis() == ["igbinary.ini", "mailparse.ini", "memcached.ini", "redis.ini"], inis()
+        assert "PECL extensions built: igbinary redis memcached mailparse" in r.stdout, r.stdout
+        # the installers' inputs are locals: the caller's values are back afterwards
+        assert "after mu=8.5 tmp=svr redis=y" in r.stdout, r.stdout
+        # a list: a phpslot extension (with its <name>.ini) no longer wanted goes with its .so; a
+        # .so with no <name>.ini (another ini loads it) stays, as do other inis and wanted .so;
+        # redis builds without igbinary when igbinary is not wanted
+        (extdir / "igbinary.so").write_text("x")
+        (scan / "igbinary.ini").write_text("extension=igbinary.so\n")
+        (extdir / "imagick.so").write_text("x")
+        (extdir / "redis.so").write_text("x")
+        (scan / "zendopcache.ini").write_text("zend_extension=opcache.so\n")
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="redis")
+        assert "rc=0" in r.stdout and calls == ["redis mu=7.4 mv=7.4 vid=70433 pie=n tmp=phpslot74-ext ig=n git=n mc=n/n igi=n"], (calls, r.stderr)
+        # the slot's own list: an igbinary.ini not in it was added by hand after phpslot built, so it stays
+        assert {"igbinary.ini", "redis.ini", "zendopcache.ini"} <= set(inis()) and "igbinary.ini is not in the slot's EXTENSIONS list" in r.stdout, (inis(), r.stdout)
+        assert (extdir / "igbinary.so").exists() and (extdir / "redis.so").exists() and (extdir / "imagick.so").exists()
+        # a build from the settings: phpslot's igbinary (toggle off) goes with its .so
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; IGBINARY_INSTALL=n PHP_MEMCACHED=n PHPMAILPARSE=n; php_slot_extensions")
+        assert "rc=0" in r.stdout and inis() == ["redis.ini", "zendopcache.ini"] and not (extdir / "igbinary.so").exists(), (inis(), r.stdout)
+        (extdir / "imagick.so").unlink()
+        # the slot's own list must name only extensions phpslot builds (a hand-edited registry)
+        for bad in ("redis bogus", "redis\r", "@togglesBAD", "redis @toggles"):
+            r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS=bad)
+            assert "rc=1" in r.stdout and "in its extension list is not a PECL extension" in r.stdout + r.stderr and calls == [], (bad, r.stdout)
+        # names separated by a tab are still two names
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="igbinary\tredis")
+        assert "rc=0" in r.stdout and [c.split()[0] for c in calls] == ["igbinary", "redis"], (calls, r.stdout)
+        (scan / "igbinary.ini").unlink()
+        # the per-slot build dir starts empty every run (a truncated download never carries over)
+        Path(tmp, "svr", "phpslot74-ext").mkdir(parents=True, exist_ok=True)
+        Path(tmp, "svr", "phpslot74-ext", "stale.tgz").write_text("x")
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="redis")
+        assert "rc=0" in r.stdout and not Path(tmp, "svr", "phpslot74-ext", "stale.tgz").exists(), r.stdout
+        # memcache and memcached come from one installer run (a strict list keeps the inis it does
+        # not name, so start from phpslot's state: none but the OPcache ini)
+        for f in scan.glob("*.ini"):
+            if f.name != "zendopcache.ini":
+                f.unlink()
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="memcached memcache")
+        assert [c.split()[0] for c in calls] == ["memcached-installer"] and calls[0].endswith("mc=y/y igi=n"), calls
+        assert inis() == ["memcache.ini", "memcached.ini", "zendopcache.ini"], inis()
+        # PHP 8.6 uses the redis git source, as a menu 5 build does
+        r, calls = run("CMM_PHP_SLOT=86; php_slot_extensions", CMM_PHP_SLOT_EXTS="redis", VER="8.6.0", VERNUM="80600")
+        assert calls == ["redis mu=8.6 mv=8.6 vid=80600 pie=n tmp=phpslot86-ext ig=n git=y mc=n/n igi=n"], calls
+        # PHP 8.6: memcache has no release; best effort says so and builds memcached alone, a list refuses it
+        r, calls = run("CMM_PHP_SLOT=86; unset CMM_PHP_SLOT_EXTS; PHP_MEMCACHE=y; php_slot_extensions", VER="8.6.0", VERNUM="80600")
+        assert "rc=0" in r.stdout and "memcache is not built for PHP 8.6" in r.stdout and "built without memcache" not in r.stdout, r.stdout
+        assert [c for c in calls if c.startswith("memcached-installer")] == ["memcached-installer mu=8.6 mv=8.6 vid=80600 pie=n tmp=phpslot86-ext ig=y git=y mc=n/y igi=y"], calls
+        r, calls = run("CMM_PHP_SLOT=86; php_slot_extensions", CMM_PHP_SLOT_EXTS="memcache", VER="8.6.0", VERNUM="80600")
+        assert "rc=1" in r.stdout and "memcache is not built for PHP 8.6" in r.stdout + r.stderr and calls == [], (calls, r.stdout)
+        # a load check where php itself fails (status 255) is not "not loaded": the build stops
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; php_slot_extensions", FATAL="mailparse")
+        assert "rc=1" in r.stdout and "could not check that mailparse loads" in r.stdout + r.stderr, r.stdout
+        # php-config must report the slot's branch: its version chooses the sources
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="redis", VER="8.3.10", VERNUM="80310")
+        assert "rc=1" in r.stdout and "not a PHP release of slot 74" in r.stdout + r.stderr and calls == [], r.stdout
+        # an installer that skips (no ini): reported with the retry hint in a build from the toggles...
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; PHPIMAGICK=y; php_slot_extensions", SKIP="imagick")
+        assert "rc=0" in r.stdout and "not built: imagick" in r.stdout and "built without imagick" in r.stdout, r.stdout
+        # ...and a failure for the slot's own list, which must not lose an extension it had
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="imagick mailparse", SKIP="imagick")
+        assert "rc=1" in r.stdout and "imagick was not built: see the reason above" in r.stdout + r.stderr, r.stdout
+        # an installer that exits (a download helper's exit 1) ends only itself: best effort goes on...
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; PHPTIMEZONEDB=y; mailparseinstall() { exit 1; }; php_slot_extensions")
+        assert "rc=0" in r.stdout and calls[-1].startswith("timezonedb ") and "built without mailparse" in r.stdout, (calls, r.stdout)
+        # ...and the slot's own list fails at that extension
+        r, calls = run("mailparseinstall() { exit 1; }; php_slot_extensions", CMM_PHP_SLOT_EXTS="mailparse timezonedb")
+        assert "rc=1" in r.stdout and "the mailparse extension build failed" in r.stdout + r.stderr and calls == [], (calls, r.stdout)
+        # memcached fails after memcache built: best effort keeps memcache (no memcached-only retry,
+        # whose PHP_MEMCACHE=n would delete memcache.ini as the real installer does); the slot's
+        # own list names the pair
+        mc = ("funct_memcachedreinstall() { echo run >> \"$DIR_TMP/../mc-runs\"; if [[ $PHP_MEMCACHE = y ]]; then "
+              "echo extension=memcache.so > \"$CONFIGSCANDIR/memcache.ini\"; else rm -f \"$CONFIGSCANDIR/memcache.ini\"; fi; return 1; }; ")
+        if Path(tmp, "svr", "mc-runs").exists():
+            Path(tmp, "svr", "mc-runs").unlink()
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; PHP_MEMCACHE=y; " + mc + "php_slot_extensions")
+        assert "rc=0" in r.stdout and "memcache.ini" in inis() and "memcached.ini" not in inis(), (inis(), r.stdout)
+        assert Path(tmp, "svr", "mc-runs").read_text() == "run\n", Path(tmp, "svr", "mc-runs").read_text()
+        assert "the memcache/memcached extension build failed" in r.stdout and "built without memcached" in r.stdout and "built without memcache " not in r.stdout + " ", r.stdout
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="memcache memcached", FAIL="memcached-installer")
+        assert "rc=1" in r.stdout and "the memcache/memcached extension build failed" in r.stdout + r.stderr, r.stdout
+        # memcache fails before memcached is tried: memcached gets a run of its own and is kept
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; PHP_MEMCACHE=y; funct_memcachedreinstall() { [[ $PHP_MEMCACHE = y ]] && return 1; "
+                       "echo extension=memcached.so > \"$CONFIGSCANDIR/memcached.ini\"; }; php_slot_extensions")
+        assert "rc=0" in r.stdout and "memcached.ini" in inis() and "memcache.ini" not in inis(), (inis(), r.stdout)
+        assert "built without memcache " in r.stdout + " " and "built without memcached" not in r.stdout, r.stdout
+        # a one-extension installer that fails is left out even when its ini was written and it loads
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; redisinstall() { echo extension=redis.so > \"$CONFIGSCANDIR/redis.ini\"; return 1; }; php_slot_extensions")
+        assert "rc=0" in r.stdout and "redis.ini" not in inis() and "built without redis" in r.stdout, (inis(), r.stdout)
+        # an extension dir that resolves outside the slot prefix through a link is refused, and
+        # nothing is made through the link first
+        Path(tmp, "outside").mkdir(exist_ok=True)
+        (pfx / "lib" / "linked").symlink_to(Path(tmp, "outside"))
+        for d in ("linked", "linked/new/api"):
+            r, calls = run(f"php_extension_dir() {{ echo {pfx}/lib/{d}; }}; php_slot_extensions", CMM_PHP_SLOT_EXTS="redis")
+            assert "rc=1" in r.stdout and "is not the slot's own" in r.stdout + r.stderr and calls == [], (calls, r.stdout)
+        assert not Path(tmp, "outside", "new").exists()
+        # a registered slot built from the settings: a module that is there with no <name>.ini
+        # (built and loaded some other way) is left as it is, not rebuilt or dropped
+        Path(tmp, "74.conf").write_text("SLOT=74\n")
+        (extdir / "imagick.so").write_text("mine")
+        nothing_loads = "igbinary redis memcache memcached imagick mailparse timezonedb"
+        r, calls = run(f"slot_reg={tmp}/74.conf; PHPIMAGICK=y; php_slot_extensions", CMM_PHP_SLOT_EXTS="@toggles", SKIP="imagick", BADLOAD=nothing_loads)
+        assert "rc=0" in r.stdout and "imagick" not in [c.split()[0] for c in calls] and (extdir / "imagick.so").read_text() == "mine", (calls, r.stdout)
+        assert "imagick is there but was not built by phpslot" in r.stdout and "built without imagick" not in r.stdout, r.stdout
+        # ...unless the parent named it (it had imagick.ini when the parent looked): phpslot's own
+        r, calls = run(f"slot_reg={tmp}/74.conf; PHPIMAGICK=y; php_slot_extensions", CMM_PHP_SLOT_EXTS="@toggles imagick", BADLOAD=nothing_loads.replace("imagick ", ""))
+        assert "rc=0" in r.stdout and "imagick" in [c.split()[0] for c in calls], (calls, r.stdout)
+        # a module that loads with no <name>.ini and no .so in the extension dir (an absolute path
+        # in another ini) is not phpslot's either
+        (extdir / "imagick.so").unlink()
+        for f in scan.glob("*.ini"):
+            if f.name != "zendopcache.ini":
+                f.unlink()
+        r, calls = run(f"slot_reg={tmp}/74.conf; PHPIMAGICK=y; php_slot_extensions", CMM_PHP_SLOT_EXTS="@toggles", BADLOAD=nothing_loads.replace("imagick ", ""))
+        assert "rc=0" in r.stdout and "imagick" not in [c.split()[0] for c in calls] and "imagick is there" in r.stdout, (calls, r.stdout)
+        (extdir / "imagick.so").write_text("mine")
+        # a new slot (no registry): what is in its prefix is phpslot's own, so it is built
+        r, calls = run("PHPIMAGICK=y; php_slot_extensions", CMM_PHP_SLOT_EXTS="@toggles")
+        assert "rc=0" in r.stdout and "imagick" in [c.split()[0] for c in calls], (calls, r.stdout)
+        (extdir / "imagick.so").unlink()
+        # a failed igbinary turns igbinary off for redis, so redis does not retry it and still builds
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; php_slot_extensions", FAIL="igbinary")
+        assert "rc=0" in r.stdout and calls[1].startswith("redis ") and calls[1].endswith("ig=n git=n mc=n/y igi=n"), (calls, r.stdout)
+        assert "redis.ini" in inis() and "built without igbinary" in r.stdout, (inis(), r.stdout)
+        # a slot registered before phpslot built extensions: the toggles plus what it already enables, best effort
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="@toggles imagick", FAIL="imagick")
+        assert "rc=0" in r.stdout and "imagick" in [c.split()[0] for c in calls] and "built without imagick" in r.stdout, (calls, r.stdout)
+        # the extension dir and scan dir must be the slot's own before anything is deleted
+        r, calls = run(f"php_extension_dir() {{ echo {tmp}/primary-ext; }}; php_slot_extensions", CMM_PHP_SLOT_EXTS="redis")
+        assert "rc=1" in r.stdout and "is not the slot's own" in r.stdout + r.stderr and calls == [], (calls, r.stdout)
+        r, calls = run(f"slot_scandir={tmp}/other.d; php_slot_extensions", CMM_PHP_SLOT_EXTS="redis")
+        assert "rc=1" in r.stdout and "is not the slot's own" in r.stdout + r.stderr, r.stdout
+        # from the toggles (best effort): a failed or unloadable extension is left out
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; PHP_MEMCACHE=y; php_slot_extensions", FAIL="redis memcached-installer")
+        assert "rc=0" in r.stdout and [c.split()[0] for c in calls] == ["igbinary", "redis", "memcached-installer", "memcached-installer", "mailparse"], (calls, r.stdout)
+        assert inis() == ["igbinary.ini", "mailparse.ini", "zendopcache.ini"], inis()
+        assert "built without redis" in r.stdout and "built without memcached" in r.stdout, r.stdout
+        assert "built: igbinary mailparse; not built: redis memcache memcached" in r.stdout, r.stdout
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; php_slot_extensions", BADLOAD="mailparse")
+        assert "rc=0" in r.stdout and "mailparse.ini" not in inis() and "built without mailparse" in r.stdout, (inis(), r.stdout)
+        # the slot's own list: a failed build stops at that extension
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="redis mailparse", FAIL="redis")
+        assert "rc=1" in r.stdout and "the redis extension build failed" in r.stdout + r.stderr, (r.stdout, r.stderr)
+        assert [c.split()[0] for c in calls] == ["redis"], calls
+        # a built extension that does not load fails the build
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="redis mailparse", BADLOAD="mailparse")
+        assert "rc=1" in r.stdout and "mailparse was built but does not load: cannot load mailparse" in r.stdout + r.stderr, r.stdout
+        # an empty list builds nothing and empties the build dir; the inis it does not list stay
+        (extdir / "mailparse.so").write_text("x")
+        Path(tmp, "svr", "phpslot74-ext").mkdir(parents=True, exist_ok=True)
+        before = inis()
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="")
+        assert "rc=0" in r.stdout and calls == [] and inis() == before, (calls, inis(), before)
+        assert not Path(tmp, "svr", "phpslot74-ext").exists() and (extdir / "mailparse.so").exists()
+        for f in scan.glob("*.ini"):
+            if f.name != "zendopcache.ini":
+                f.unlink()
+        for f in extdir.glob("*.so"):
+            f.unlink()
+        # timezonedb is optional for a slot's list too (as for the primary): it never stops the build
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="mailparse timezonedb", FAIL="timezonedb")
+        assert "rc=0" in r.stdout and "timezonedb is not built this time" in r.stdout and "mailparse.ini" in inis() and "timezonedb.ini" not in inis(), (r.stdout, inis())
+        # a hand-built check where php itself fails (status 255) stops the build rather than reading as absent
+        r, calls = run(f"slot_reg={tmp}/74.conf; PHPIMAGICK=y; php_slot_extensions", CMM_PHP_SLOT_EXTS="@toggles", FATAL="imagick")
+        assert "rc=1" in r.stdout and "could not check whether imagick is already loaded" in r.stdout + r.stderr, r.stdout
+        for f in scan.glob("*.ini"):
+            if f.name != "zendopcache.ini":
+                f.unlink()
+        # ext remove takes one extension out with no rebuild; it must stop loading and the kept ones must still load
+        def staged():
+            (scan / "redis.ini").write_text("extension=redis.so\n")
+            (extdir / "redis.so").write_text("x")
+        staged()
+        r, calls = run("php_slot_ext_remove_files redis", CMM_PHP_SLOT_EXTS="igbinary", BADLOAD="redis")
+        assert "rc=0" in r.stdout and "removed redis" in r.stdout and calls == [], (calls, r.stdout, r.stderr)
+        assert "redis.ini" not in inis() and not (extdir / "redis.so").exists(), inis()
+        # still loading once its ini is gone (another ini loads the .so): refused with the .so kept
+        staged()
+        r, calls = run("php_slot_ext_remove_files redis", CMM_PHP_SLOT_EXTS="igbinary")
+        assert "rc=1" in r.stdout and "redis still loads from another file" in r.stdout + r.stderr, r.stdout
+        assert (extdir / "redis.so").exists(), "the .so went before the probe"
+        # php that fails to run is not 'not loaded'
+        staged()
+        r, calls = run("php_slot_ext_remove_files redis", CMM_PHP_SLOT_EXTS="", FATAL="redis")
+        assert "rc=1" in r.stdout and "could not check that redis no longer loads" in r.stdout + r.stderr, r.stdout
+        assert (extdir / "redis.so").exists()
+        # a module that loaded before and not after: refused, a kept extension or one built by hand
+        for kept, mods in (("igbinary", "igbinary redis"), ("", "igbinary redis")):
+            staged()
+            r, calls = run("php_slot_ext_remove_files redis", CMM_PHP_SLOT_EXTS=kept, MODS=mods, BADLOAD="redis", NEEDSO="igbinary:redis")
+            assert "rc=1" in r.stdout and "igbinary no longer loads without redis" in r.stdout + r.stderr, (kept, r.stdout)
+        # one that did not load before is only reported: two broken extensions never block each other
+        staged()
+        r, calls = run("php_slot_ext_remove_files redis", CMM_PHP_SLOT_EXTS="igbinary", MODS="igbinary redis", BADLOAD="redis igbinary")
+        assert "rc=0" in r.stdout and "igbinary does not load now, before redis is removed" in r.stdout, r.stdout
+        assert not (extdir / "redis.so").exists()
+        # php -m that fails is not an empty module list
+        staged()
+        r, calls = run("php_slot_ext_remove_files redis", CMM_PHP_SLOT_EXTS="", BADLOAD="redis", PHP_M_FATAL="y")
+        assert "rc=1" in r.stdout and "could not list its loaded modules" in r.stdout + r.stderr and (extdir / "redis.so").exists(), r.stdout
+    finally:
+        shutil.rmtree(tmp)
+    ok("slot PECL extension step: toggles or list, build order, slot PHP version locals, skip, failure, load check, removal")
+
+
+def check_ext_build():
+    tmp = tempfile.mkdtemp()
+    try:
+        scan, envf, reg = Path(tmp, "php74.d"), Path(tmp, "childenv"), Path(tmp, "74.conf")
+        record = f"echo \"$CMM_PHP_SLOT_EXTS|$CMM_PHP_SLOT_EXTONLY\" > {envf}"
+
+        def run(cmd, registry=None, child_extra="", child_rc=0):
+            if envf.exists():
+                envf.unlink()
+            code = build_env(tmp, child_rc, 0, child_extra=record + "\n" + child_extra)
+            if registry is not None:
+                reg.write_text(registry)
+            for f in scan.glob("*.ini"):
+                if f.name != "zendopcache.ini":
+                    f.unlink()
+            r = slot_shell(code + cmd + "; echo rc=$?\n")
+            return r, (envf.read_text().strip() if envf.exists() else None)
+
+        # what the child is asked to build: toggles for add and for a slot registered before
+        # phpslot built extensions, else the recorded list; ext changes it and builds only that
+        # add: copies or a marker with no registry (a remove cut short) are not this slot's
+        Path(tmp, "php74.phpslot-prev").mkdir(parents=True)
+        Path(tmp, ".74.tx").write_text("SLOT=74\n")
+        r, env = run("rm -f $PHP_SLOT_REG_DIR/74.conf; php_slot_build add 7.4.33")
+        assert env == "@toggles|n", (env, r.stdout, r.stderr)
+        assert not Path(tmp, "php74.phpslot-prev").exists() and not Path(tmp, ".74.tx").exists()
+        r, env = run("php_slot_build upgrade 7.4.33")
+        assert env == "@toggles|n", env
+        r, env = run("php_slot_build upgrade 7.4.33", "SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=igbinary\n")
+        assert env == "igbinary|n" and "rc=0" in r.stdout, (env, r.stdout)
+        r, env = run("php_slot_build ext 7.4.32 remove redis", "SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=igbinary redis\n")
+        assert env == "igbinary|remove redis" and "rc=0" in r.stdout, (env, r.stdout, r.stderr)
+        assert "removing redis from slot 74 (PHP 7.4.32); it keeps: igbinary" in r.stdout, r.stdout
+        # the registry records the kept list the child checked, not what the scan dir holds
+        reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=igbinary redis\n")
+        code = build_env(tmp, 0, 0, activate_body="php_slot_commit \"$2\";")
+        reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=igbinary redis\n")
+        r = slot_shell(code + "php_slot_build ext 7.4.32 remove redis; echo rc=$?\n")
+        assert "rc=0" in r.stdout and "EXTENSIONS=igbinary\n" in reg.read_text(), (r.stdout, r.stderr, reg.read_text())
+        # ext add: refused before any change when the slot has it already
+        r, env = run("php_slot_build ext 7.4.32 add redis", "SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=redis\n")
+        assert "rc=1" in r.stdout and env is None and "already has redis" in r.stderr, (r.stdout, r.stderr)
+        # ext add whose strict child build fails: the slot is put back and the marker removed
+        r, env = run("php_slot_build ext 7.4.32 add redis", "SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=\n", child_rc=1)
+        assert env == "redis|y" and "rc=1" in r.stdout, (r.stdout, r.stderr)
+        assert Path(tmp, "php74", "sbin", "php-fpm").read_text() == "old build\n", "ext add failure did not restore the slot"
+        assert "back on its previous PHP 7.4.32 build" in r.stdout and not Path(tmp, ".74.tx").exists(), r.stdout
+        # a slot registered before phpslot built extensions upgrades from the toggles plus what it enables
+        code = build_env(tmp, 0, 0, child_extra=record)
+        reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\n")
+        Path(scan, "redis.ini").write_text("extension=redis.so\n")
+        r = slot_shell(code + "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert envf.read_text().strip() == "@toggles redis|n" and "rc=0" in r.stdout, (envf.read_text(), r.stdout, r.stderr)
+        # copies left with the marker (an unfinished build) are the good build: never dropped, restore
+        # printed with the restart; a marker with no SLOT line (incomplete) is not the old registry
+        Path(tmp, "php74.phpslot-prev").mkdir()
+        Path(tmp, "php74.d.phpslot-prev").mkdir()
+        Path(tmp, ".74.tx").write_text("SLOT=74\nVERSION=7.4.31\n")
+        r = slot_shell(build_env(tmp, 0, 0) + "php_slot_build ext 7.4.32 add igbinary; echo rc=$?\n")
+        assert "rc=1" in r.stdout and f"mv -f {tmp}/.74.tx {tmp}/74.conf" in r.stderr and Path(tmp, "php74.phpslot-prev").is_dir(), (r.stdout, r.stderr)
+        assert "systemctl restart php74-fpm" in r.stderr, r.stderr
+        # run the printed command (restart failing) twice: the second run keeps the restored slot
+        cmd = "\n".join(l for l in r.stderr.split("\n") if l.startswith("  ")).replace("systemctl restart php74-fpm", "false")
+        (Path(tmp, "php74.phpslot-prev") / "marker-good").write_text("good\n")
+        for _ in range(2):
+            subprocess.run([BASH, "-c", cmd])
+        assert (Path(tmp, "php74") / "marker-good").exists() and Path(tmp, "74.conf").read_text() == "SLOT=74\nVERSION=7.4.31\n", cmd
+        # put the slot back as build_env expects for the checks below
+        Path(tmp, "php74.phpslot-prev").mkdir()
+        Path(tmp, "php74.d.phpslot-prev").mkdir(exist_ok=True)
+        Path(tmp, ".74.tx").write_text("")
+        r = slot_shell(build_env(tmp, 0, 0) + "php_slot_build ext 7.4.32 add igbinary; echo rc=$?\n")
+        assert "rc=1" in r.stdout and f"rm -f {tmp}/.74.tx" in r.stderr and "mv -f " + f"{tmp}/.74.tx" not in r.stderr, r.stderr
+        # phpslot ext points at the restore when the slot php is of another branch, a lone scan dir copy too
+        shutil.rmtree(Path(tmp, "php74.phpslot-prev"))
+        Path(tmp, ".74.tx").unlink()
+        code = build_env(tmp, 0, 0)
+        Path(tmp, "php74", "bin", "php").write_text("#!/bin/sh\necho 8.3.10\n")
+        r = slot_shell(code + "php_slot_ext 74 add redis; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "reports '8.3.10'" in r.stderr and "did not finish: phpslot upgrade 7.4.32" in r.stderr, r.stderr
+        shutil.rmtree(Path(tmp, "php74.d.phpslot-prev"))
+        # a marker that matches the registry is nothing to restore: no hint
+        Path(tmp, ".74.tx").write_text(Path(tmp, "74.conf").read_text())
+        r = slot_shell(code + "php_slot_ext 74 add redis; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "did not finish" not in r.stderr, r.stderr
+        Path(tmp, ".74.tx").write_text("")
+        # a marker left with no copies (a restore cut short): one that differs from the registry is the
+        # registry the restore did not put back yet, so the build stops and prints how to finish
+        Path(tmp, ".74.tx").write_text("SLOT=74\nVERSION=7.4.31\n")
+        r = slot_shell(build_env(tmp, 0, 0) + "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "is still there, with no copies" in r.stderr and Path(tmp, ".74.tx").exists(), (r.stdout, r.stderr)
+        assert f"mv -f {tmp}/.74.tx {tmp}/74.conf && systemctl restart php74-fpm" in r.stderr and f"rm -f {tmp}/.74.tx" in r.stderr, r.stderr
+        # one that matches the registry, or is incomplete, is dropped; a new build's marker is the
+        # registry as it was, renamed into place complete
+        Path(tmp, ".74.tx").write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\n")
+        r = slot_shell(build_env(tmp, 0, 0, child_extra=f"cp {tmp}/.74.tx {tmp}/marker-seen; ls -a {tmp} > {tmp}/ls-seen") + "php_slot_build upgrade 7.4.33; echo rc=$?\n")
+        assert "rc=0" in r.stdout and not Path(tmp, ".74.tx").exists(), (r.stdout, r.stderr)
+        assert ".74.tx.new" not in Path(tmp, "ls-seen").read_text().split()
+        assert Path(tmp, "marker-seen").read_text() == "SLOT=74\nVERSION=7.4.32\nPORT=9074\n", Path(tmp, "marker-seen").read_text()
+        r, env = run("php_slot_build ext 7.4.32 add redis", "SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=\n",
+                     child_extra=f"touch {scan}/redis.ini")
+        assert env == "redis|y" and "rc=0" in r.stdout, (r.stdout, r.stderr)
+        # an interrupt while the copies are made drops them: the slot is untouched and nothing is refused later
+        cpstub = "cp() { command cp \"$@\"; [[ \"${*: -1}\" != *.tx.new ]] || kill -INT $$; }\n"
+        code = build_env(tmp, 0, 0)
+        reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=\n")
+        r = slot_shell(code + cpstub + "php_slot_build ext 7.4.32 add redis; echo rc=$?\n")
+        left = [n for n in ("php74.phpslot-prev", "php74.d.phpslot-prev", ".74.tx", ".74.tx.new") if Path(tmp, n).exists()]
+        assert left == [] and Path(tmp, "php74", "sbin", "php-fpm").read_text() == "old build\n", (left, r.stdout, r.stderr)
+        # phpslot ext builds no PHP: no ICU snapshot (no rpm, no yum)
+        rpmlog = Path(tmp, "rpm-calls")
+        r = slot_shell(code + f"rpm() {{ echo \"$*\" >> {rpmlog}; }}\nphp_slot_build ext 7.4.32 add redis; echo rc=$?\n")
+        assert "rc=0" in r.stdout and not rpmlog.exists(), (r.stdout, r.stderr)
+        # phpslot ext: show, argument and name checks (the stub php reports 7.4.32 and loads everything)
+        reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=igbinary redis\n")
+        code = build_env(tmp, 0, 0)
+        reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=igbinary redis\n")
+        r = slot_shell(code + "php_slot_ext 74\n")
+        assert "slot 74 (PHP 7.4.32) PECL extensions: igbinary redis" in r.stdout and "  igbinary    loaded" in r.stdout, r.stdout
+        r = slot_shell(code + "php_slot_ext 7.4 add bogus; echo rc=$?; php_slot_ext 74 frob redis; echo rc=$?; "
+                       "php_slot_ext 74 remove 'igbinary redis'; echo rc=$?; php_slot_ext 74 '' redis; echo rc=$?\n")
+        assert r.stdout.count("rc=1") == 4 and "'bogus' is not a PECL extension phpslot can build" in r.stderr, (r.stdout, r.stderr)
+        assert "'igbinary redis' is not a PECL extension" in r.stderr and "Usage:" in r.stdout, (r.stdout, r.stderr)
+        # a slot binary of another branch: refused before admission could pick another slot
+        Path(tmp, "php74", "bin", "php").write_text("#!/bin/sh\necho 8.3.10\n")
+        r = slot_shell(code + "php_slot_ext 74 remove redis; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "reports '8.3.10', not a PHP 7.4 release" in r.stderr, (r.stdout, r.stderr)
+    finally:
+        shutil.rmtree(tmp)
+    ok("phpslot ext: child gets the extension list and EXTONLY; failed ext rolls back; old-slot seed; marker keeps unfinished copies; show and name checks")
+
+
 def check_force_toggles():
     code = ("CMM_PHP_SLOT=74; STRIPPHP=y; OPCACHEOPT=' --disable-opcache'\n"
             "t() { PHP_EXTRAOPTS=$1; if php_slot_force_toggles >/dev/null 2>&1; then echo ok; else echo refused; fi; }\n")
@@ -597,8 +1120,12 @@ def check_force_toggles():
     assert lines[-1] == "|n|y|legacy|/etc/centminmod/php74.d", lines[-1]
     r = slot_shell("CMM_PHP_SLOT=74; PHP_EXTRAOPTS=' --with-xsl'; export EXTENSION_DIR=/x; php_slot_force_toggles; echo rc=$?")
     assert "rc=1" in r.stdout, r.stdout
-    r = slot_shell("CMM_PHP_SLOT=74; PHP_EXTRAOPTS=''; export INSTALL_ROOT=/stage; php_slot_force_toggles; echo \"rc=$? [${INSTALL_ROOT:-}]\"")
+    r = slot_shell("CMM_PHP_SLOT=74; PHP_EXTRAOPTS=''; export INSTALL_ROOT=/stage MAKEFILES=/m; php_slot_force_toggles; echo \"rc=$? [${INSTALL_ROOT:-}${MAKEFILES:-}]\"")
     assert "rc=0 []" in r.stdout, r.stdout
+    # a PATH that custom_config.inc set again must not put the primary's php-config first
+    r = slot_shell("CMM_PHP_SLOT=74; CMM_PHP_PREFIX=/usr/local/php74; PHP_EXTRAOPTS=''; PATH=/usr/local/bin:$PATH; "
+                   "php_slot_force_toggles; echo \"${PATH%%:/usr/local/bin:*}\"")
+    assert r.stdout.strip() == "/usr/local/php74/bin:/usr/local/php74/sbin", r.stdout
     ok("force_toggles: directory and program-name options in PHP_EXTRAOPTS are refused; toggles forced")
 
 
@@ -1062,13 +1589,15 @@ def check_wp_select():
 def check_main():
     code = ("php_slot_build() { echo \"build $*\"; }; php_slot_remove() { echo \"remove $*\"; }\n"
             "php_slot_list() { echo list; }; php_slot_lock() { :; }; php_slot_vhost_switch() { echo \"switch $*\"; }\n"
-            "php_slot_nginx_sync() { :; }\n"
+            "php_slot_nginx_sync() { :; }; php_slot_ext() { echo \"ext $*\"; }\n"
             "t() { local out; if out=$(php_slot_main \"$@\" 2>/dev/null); then echo \"${out%%$'\\n'*}\"; else echo usage; fi; }\n"
             "t add 7.4.33; t add 7.4.33 --force; t add 7.4.33 --dry-run; t upgrade; t list; t list x\n"
-            "t remove 74; t remove 74 --dry-run; t switch a.test 74; t switch a.test 74 --no-reload; t sync x; t bogus\n")
+            "t remove 74; t remove 74 --dry-run; t switch a.test 74; t switch a.test 74 --no-reload; t sync x; t bogus\n"
+            "t ext 74; t ext 74 add redis; t ext 74 add; t ext\n")
     r = slot_shell(code)
     assert r.stdout.strip().split("\n") == ["build add 7.4.33", "build add 7.4.33", "usage", "usage", "list", "usage",
-                                            "remove 74", "usage", "switch a.test 74", "usage", "usage", "usage"], r.stdout
+                                            "remove 74", "usage", "switch a.test 74", "usage", "usage", "usage",
+                                            "ext 74", "ext 74 add redis", "usage", "usage"], r.stdout
     ok("phpslot arguments: an extra or missing argument (remove 74 --dry-run) stops the command; --force is ignored")
 
 
@@ -1107,6 +1636,9 @@ def main():
     check_admit()
     check_icu_restore()
     check_rollback()
+    check_ext_list()
+    check_extensions()
+    check_ext_build()
     check_remove()
     check_force_toggles()
     check_env_apply()

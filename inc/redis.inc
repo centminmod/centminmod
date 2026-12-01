@@ -93,7 +93,7 @@ phpredis_igbinary_validate() {
 }
 
 phpredis_igbinary_available() {
-    php -r 'exit(extension_loaded("igbinary") && class_exists("Redis", false) && defined("Redis::SERIALIZER_IGBINARY") && (new Redis)->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_IGBINARY) ? 0 : 1);'
+    "${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}php" -r 'exit(extension_loaded("igbinary") && class_exists("Redis", false) && defined("Redis::SERIALIZER_IGBINARY") && (new Redis)->setOption(Redis::OPT_SERIALIZER, Redis::SERIALIZER_IGBINARY) ? 0 : 1);'
 }
 
 checkigbinary() {
@@ -109,8 +109,8 @@ checkigbinary() {
     fi
     
     # check for different igbinary versions
-    if [ -f /usr/local/bin/php ]; then
-        if ! php --ri igbinary >/dev/null 2>&1 || { [[ "$IGBINARYGIT" != [yY] ]] && [[ "$(php --ri igbinary | awk '/igbinary version/ {print $4}')" != "${IGBINARY_VERSION}" ]]; }; then
+    if [ -f "${CMM_PHP_PREFIX:-/usr/local}/bin/php" ]; then
+        if ! "${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}php" --ri igbinary >/dev/null 2>&1 || { [[ "$IGBINARYGIT" != [yY] ]] && [[ "$("${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}php" --ri igbinary | awk '/igbinary version/ {print $4}')" != "${IGBINARY_VERSION}" ]]; }; then
             cecho "Check for different igbinary versions ..." $boldgreen
             funct_igbinaryinstall || return $?
         fi
@@ -146,7 +146,7 @@ fi
 # removed) and only the develop branch builds. Check the installed PHP so fresh
 # installs are covered too: PHPMUVER and REDIS_PHPCURRENTVER are unset there.
 local redis_php_vernum
-redis_php_vernum=$(/usr/local/bin/php-config --vernum 2>/dev/null)
+redis_php_vernum=$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --vernum 2>/dev/null)
 [[ "$redis_php_vernum" =~ ^[0-9]+$ ]] || redis_php_vernum="${PHPVER_ID:-0}"
 if [[ "$redis_php_vernum" -ge 80600 ]]; then
     if [[ "$PHPREDIS_STABLE" = [yY] ]]; then
@@ -157,7 +157,8 @@ if [[ "$redis_php_vernum" -ge 80600 ]]; then
 elif [[ "$PHPREDIS_STABLE" = [yY] ]]; then
     REDISPHP_GIT='n'
 fi
-checkredistar || return $?
+# a PHP slot's git build needs no release tarball (its build dir starts empty every time)
+[[ -n "${CMM_PHP_SLOT:-}" && "$REDISPHP_GIT" = [yY] ]] || checkredistar || return $?
 
 echo
 echo "redisinstall: PHPVER_ID=$PHPVER_ID"
@@ -218,8 +219,13 @@ if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURREN
                 export PHP_AUTOHEADER=/usr/bin/autoheader268
             fi
         fi
-        /usr/local/bin/phpize || return $?
+        "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || return $?
         redis_check_zstd=$(grep -o 'enable-redis-zstd' config.m4)
+        # a PHP slot build installs no packages and builds without a compression library it lacks
+        if [[ "$redis_check_zstd" = 'enable-redis-zstd' && -n "${CMM_PHP_SLOT:-}" && ! "$(rpm -qa libzstd-devel)" ]]; then
+            echo "PHP slot $CMM_PHP_SLOT: building redis without zstd support: libzstd-devel is not installed"
+            redis_check_zstd=''
+        fi
         if [[ "$redis_check_zstd" = 'enable-redis-zstd' ]]; then
             if [[ ! "$(rpm -qa libzstd-devel)" ]]; then
                 yum -q -y install libzstd libzstd-devel || return $?
@@ -229,6 +235,10 @@ if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURREN
             redis_zstd_opt=''
         fi
         redis_check_lz4=$(grep -o 'enable-redis-lz4' config.m4)
+        if [[ "$redis_check_lz4" = 'enable-redis-lz4' && -n "${CMM_PHP_SLOT:-}" && ! "$(rpm -qa lz4-devel)" ]]; then
+            echo "PHP slot $CMM_PHP_SLOT: building redis without lz4 support: lz4-devel is not installed"
+            redis_check_lz4=''
+        fi
         if [[ "$redis_check_lz4" = 'enable-redis-lz4' ]]; then
             if [[ ! "$(rpm -qa lz4-devel)" ]]; then
                 yum -q -y install lz4 lz4-devel || return $?
@@ -238,7 +248,7 @@ if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURREN
             redis_lzfour_opt=''
         fi
         redis_check_lzf=$(grep -o 'enable-redis-lzf' config.m4)
-        if [[ "$redis_check_lzf" = 'enable-redis-lzf' ]]; then
+        if [[ "$redis_check_lzf" = 'enable-redis-lzf' && -z "${CMM_PHP_SLOT:-}" ]]; then
             if [[ ! "$(rpm -qa liblzf)" ]]; then
                 yum -q -y install liblzf liblzf-devel || return $?
             fi
@@ -248,20 +258,20 @@ if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURREN
             redis_lzf_opt=''
         fi
         if [[ -f "${PHPEXTDIRD}/igbinary.so" ]] && [ "$IGBINARY_INSTALL" == 'y' ]; then
-            if [[ "$PHPREDIS_IGBINARY" != [yY] ]] && [[ "$(/usr/local/bin/php-config --vernum 2>/dev/null)" -ge 70400 || "$PHPMUVER" = 'NGDEBUG' ]]; then
+            if [[ "$PHPREDIS_IGBINARY" != [yY] ]] && [[ "$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --vernum 2>/dev/null)" -ge 70400 || "$PHPMUVER" = 'NGDEBUG' ]]; then
                 # Keep modern igbinary integration opt-in until tested on the target stack.
                 echo "redis php configure"
-                echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
-                CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
+                echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=${CMM_PHP_CONFIG:-/usr/local/bin/php-config}${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
+                CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}"${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
             else
                 echo "redis php configure"
-                echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config --enable-redis-igbinary${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
-                CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config --enable-redis-igbinary${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
+                echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=${CMM_PHP_CONFIG:-/usr/local/bin/php-config} --enable-redis-igbinary${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
+                CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --enable-redis-igbinary${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
             fi
         else
             echo "redis php configure"
-            echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
-            CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
+            echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=${CMM_PHP_CONFIG:-/usr/local/bin/php-config}${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
+            CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}"${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
         fi
         make${MAKETHREADS} || return $?
         make install || return $?
@@ -313,8 +323,13 @@ if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURREN
         if [[ "$INITIALINSTALL" != [yY] ]]; then
             make clean
         fi
-        /usr/local/bin/phpize || return $?
+        "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || return $?
         redis_check_zstd=$(grep -o 'enable-redis-zstd' config.m4)
+        # a PHP slot build installs no packages and builds without a compression library it lacks
+        if [[ "$redis_check_zstd" = 'enable-redis-zstd' && -n "${CMM_PHP_SLOT:-}" && ! "$(rpm -qa libzstd-devel)" ]]; then
+            echo "PHP slot $CMM_PHP_SLOT: building redis without zstd support: libzstd-devel is not installed"
+            redis_check_zstd=''
+        fi
         if [[ "$redis_check_zstd" = 'enable-redis-zstd' ]]; then
             if [[ ! "$(rpm -qa libzstd-devel)" ]]; then
                 yum -q -y install libzstd libzstd-devel || return $?
@@ -324,6 +339,10 @@ if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURREN
             redis_zstd_opt=''
         fi
         redis_check_lz4=$(grep -o 'enable-redis-lz4' config.m4)
+        if [[ "$redis_check_lz4" = 'enable-redis-lz4' && -n "${CMM_PHP_SLOT:-}" && ! "$(rpm -qa lz4-devel)" ]]; then
+            echo "PHP slot $CMM_PHP_SLOT: building redis without lz4 support: lz4-devel is not installed"
+            redis_check_lz4=''
+        fi
         if [[ "$redis_check_lz4" = 'enable-redis-lz4' ]]; then
             if [[ ! "$(rpm -qa lz4-devel)" ]]; then
                 yum -q -y install lz4 lz4-devel || return $?
@@ -333,7 +352,7 @@ if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURREN
             redis_lzfour_opt=''
         fi
         redis_check_lzf=$(grep -o 'enable-redis-lzf' config.m4)
-        if [[ "$redis_check_lzf" = 'enable-redis-lzf' ]]; then
+        if [[ "$redis_check_lzf" = 'enable-redis-lzf' && -z "${CMM_PHP_SLOT:-}" ]]; then
             if [[ ! "$(rpm -qa liblzf)" ]]; then
                 yum -q -y install liblzf liblzf-devel || return $?
             fi
@@ -345,24 +364,24 @@ if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURREN
         if [[ -f "${PHPEXTDIRD}/igbinary.so" ]] && [ "$IGBINARY_INSTALL" == 'y' ]; then
             if [[ "$PHPMUVER" = '5.5' ]] || [[ "$INITIALINSTALL" = [yY] && "$(echo "$PHP_VERSION" | cut -d . -f1,2)" = '5.5' ]]; then
                 echo "php configure alt"
-                echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config"
-                CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config || return $?
+                echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=${CMM_PHP_CONFIG:-/usr/local/bin/php-config}"
+                CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" || return $?
             else
-                if [[ "$PHPREDIS_IGBINARY" != [yY] ]] && [[ "$(/usr/local/bin/php-config --vernum 2>/dev/null)" -ge 70400 || "$PHPMUVER" = 'NGDEBUG' ]]; then
+                if [[ "$PHPREDIS_IGBINARY" != [yY] ]] && [[ "$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --vernum 2>/dev/null)" -ge 70400 || "$PHPMUVER" = 'NGDEBUG' ]]; then
                     # Keep modern igbinary integration opt-in until tested on the target stack.
                     echo "redis php configure alt"
-                    echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
-                    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
+                    echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=${CMM_PHP_CONFIG:-/usr/local/bin/php-config}${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
+                    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}"${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
                 else
                     echo "redis php configure alt"
-                    echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config --enable-redis-igbinary${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
-                    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config --enable-redis-igbinary${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
+                    echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=${CMM_PHP_CONFIG:-/usr/local/bin/php-config} --enable-redis-igbinary${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
+                    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --enable-redis-igbinary${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
                 fi
             fi
         else
             echo "php configure alt"
-            echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
-            CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
+            echo "CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=${CMM_PHP_CONFIG:-/usr/local/bin/php-config}${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt}"
+            CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}"${redis_zstd_opt}${redis_lzfour_opt}${redis_lzf_opt} || return $?
         fi
         make${MAKETHREADS} || return $?
         make install || return $?
@@ -379,15 +398,15 @@ else
     if [[ "$INITIALINSTALL" != [yY] ]]; then
         make clean
     fi
-    /usr/local/bin/phpize || return $?
+    "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || return $?
     if [[ -f "${PHPEXTDIRD}/igbinary.so" ]] && [ "$IGBINARY_INSTALL" == 'y' ]; then
         if [[ "$PHPMUVER" = '5.5' ]] || [[ "$INITIALINSTALL" = [yY] && "$(echo "$PHP_VERSION" | cut -d . -f1,2)" = '5.5' ]]; then
-            CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config || return $?
+            CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" || return $?
         else
-            CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config --enable-redis-igbinary || return $?
+            CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --enable-redis-igbinary || return $?
         fi
     else
-        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config || return $?
+        CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" || return $?
     fi
     make${MAKETHREADS} || return $?
     make install || return $?
@@ -396,9 +415,13 @@ fi # php 7 or not
 #######################################################
 # check to see if redis.so already loaded in php.ini
 
-REDISSOCHECK=`grep 'redis.so' /usr/local/lib/php.ini`
+REDISSOCHECK=`grep 'redis.so' "${CMM_PHP_INI:-/usr/local/lib/php.ini}"`
 REDISSOCHECKB=$(grep 'redis.so' ${CONFIGSCANDIR}/redis.ini)
 PHPEXTDIRD=$(php_extension_dir)
+if [[ -n "${CMM_PHP_SLOT:-}" && ! -s "${PHPEXTDIRD}/redis.so" ]]; then
+    echo "PHP slot $CMM_PHP_SLOT: redis.so is not in ${PHPEXTDIRD}"
+    return 1
+fi
 
 if [[ -z "$REDISSOCHECK" || -z "$REDISSOCHECKB" ]]; then
     #echo "" >> /usr/local/lib/php.ini
@@ -410,7 +433,7 @@ else
     echo ""
 fi # redis.so check
 
-    php --ri redis >/dev/null || return $?
+    "${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}php" --ri redis >/dev/null || return $?
 
     # if [[ "$PHPMUVER" = '8.0' || "$PHPVER_ID" -ge '80000' || "$PHPMUVER" = 'NGDEBUG' ]] && [ -f "${CONFIGSCANDIR}/redis.ini" ]; then
     #     # disable redis on PHP 8.0+ due to segfaulting
@@ -423,7 +446,7 @@ fi # redis.so check
         phpredis_igbinary_available || { echo "PhpRedis igbinary support is unavailable after installation"; return 1; }
     fi
     if [[ "$REDIS_SUBMENU" = 'submenu' ]]; then
-        /usr/local/sbin/php-fpm -t || return $?
+        "${CMM_PHP_PREFIX:-/usr/local}/sbin/php-fpm" -t ${CMM_PHPFPM_CONF:+-y "$CMM_PHPFPM_CONF"} || return $?
         php_fpm_apply restart || return $?
     fi
     fi # PHP_INSTALL=y
