@@ -1687,13 +1687,12 @@ echo
 nginx -t
 echo
 
-FINDUPPERDIR=$(dirname $SCRIPT_DIR)
 # check if Centmin Mod fail2ban implementation is running
 # if running, restart fail2ban on new nginx vhost creation
 # to register it's logpathw ith fail2ban
 if systemctl is-active fail2ban >/dev/null 2>&1; then
-  if [ -f "${FINDUPPERDIR}/tools/fail2ban-register-vhost.sh" ]; then
-  "${FINDUPPERDIR}/tools/fail2ban-register-vhost.sh" "${vhostname}"
+  if [ -f "${CUR_DIR}/tools/fail2ban-register-vhost.sh" ]; then
+  "${CUR_DIR}/tools/fail2ban-register-vhost.sh" "${vhostname}"
   fi
 fi
 

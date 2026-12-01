@@ -240,7 +240,10 @@ nginxsetup() {
 	local cfv4 cfv6 cidr tmpinc pretest count4=0 count6=0 rc=0
 	local min4=10 min6=5
 	local f2b
-	f2b="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fail2ban.sh"
+	f2b="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fail2ban.sh"
+	# set when nginx could not load a new cloudflare.conf, so an unchanged
+	# run retries the reload; /run is emptied on reboot, when nginx starts fresh
+	local ngxpend='/run/centminmod-cfips.nginx-reload-pending'
 	local cfcustom='/usr/local/nginx/conf/cloudflare_customips.conf'
 	echo
 	cfv4=$(/usr/bin/curl -${ipv_forceopt}fsS ${CURL_TIMEOUTS} https://www.cloudflare.com/ips-v4/) || {
@@ -298,10 +301,32 @@ nginxsetup() {
 		echo "error: could not write $tmpinc, $CFINCLUDEFILE unchanged"
 		return 1
 	fi
+	# the group's status is its last echo's: check that every range made it
+	if [ "$(grep -c '^set_real_ip_from ' "$tmpinc")" -ne "$(printf '%s\n' $cfv4 $cfv6 | LC_ALL=C sort -u | wc -l)" ]; then
+		rm -f "$tmpinc"
+		echo "error: the generated include is incomplete, $CFINCLUDEFILE unchanged"
+		return 1
+	fi
 	if [ -f "$CFINCLUDEFILE" ] && cmp -s "$tmpinc" "$CFINCLUDEFILE"; then
 		rm -f "$tmpinc"
 		echo "$CFINCLUDEFILE is up to date ($count4 IPv4, $count6 IPv6 ranges)"
-		return 0
+		# finish an nginx reload that failed after an earlier update
+		if [ -e "$ngxpend" ]; then
+			if nginx -t >/dev/null 2>&1 && service nginx reload >/dev/null 2>&1; then
+				rm -f "$ngxpend"
+				echo "reloaded nginx, which an earlier update could not do"
+			else
+				echo "error: nginx -t or the nginx reload still fails (run nginx -t): nginx is not using $CFINCLUDEFILE yet"
+				rc=1
+			fi
+		fi
+		# also retries a fail2ban ignore-list rebuild that failed after an
+		# earlier update; a no-op when that list is current
+		if [ -f "$f2b" ] && ! bash "$f2b" ensure cmupdate >/dev/null 2>&1; then
+			echo "warning: tools/fail2ban.sh ensure failed, see /var/log/centminmod-fail2ban.log"
+			rc=1
+		fi
+		return $rc
 	fi
 	# test the config before the swap too: an error that is already there
 	# is not caused by the new ranges and must not block their refresh
@@ -329,22 +354,31 @@ nginxsetup() {
 			return 1
 		fi
 		if ! service nginx reload >/dev/null 2>&1; then
-			echo "error: updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges), but the nginx reload failed: nginx uses the new ranges from its next successful reload or restart"
+			: > "$ngxpend" 2>/dev/null
+			echo "error: updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges), but the nginx reload failed: the next run tries again"
 			rc=1
 		elif [ -f "${CFINCLUDEFILE}.prev" ]; then
+			rm -f "$ngxpend"
 			echo "updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges), previous version kept in ${CFINCLUDEFILE}.prev"
 		else
+			rm -f "$ngxpend"
 			echo "created $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges)"
 		fi
+	elif nginx -t >/dev/null 2>&1 && service nginx reload >/dev/null 2>&1; then
+		# the earlier error was the missing or old file itself
+		rm -f "$ngxpend"
+		echo "updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges), nginx -t passes again and nginx was reloaded"
 	else
+		: > "$ngxpend" 2>/dev/null
 		echo "updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges)"
-		echo "error: nginx -t already failed before this update, so nginx was not reloaded. Fix the error nginx -t shows, then reload nginx to use the new ranges"
+		echo "error: nginx -t already failed before this update, so nginx was not reloaded. Fix the error nginx -t shows; the next run reloads nginx"
 		rc=1
 	fi
 	# fail2ban's ignore list holds these ranges: rebuild it now rather than at
 	# the next cmupdate. It does nothing unless FAIL2BAN_INSTALL='y'
-	if [ -f "$f2b" ]; then
-		bash "$f2b" ensure cmupdate >/dev/null 2>&1
+	if [ -f "$f2b" ] && ! bash "$f2b" ensure cmupdate >/dev/null 2>&1; then
+		echo "warning: tools/fail2ban.sh ensure failed, see /var/log/centminmod-fail2ban.log"
+		rc=1
 	fi
 	return $rc
 }

@@ -173,8 +173,9 @@ fupdate() {
   if [ -f "${CM_INSTALLDIR}/tools/autoupdate.sh" ]; then
     bash "${CM_INSTALLDIR}/tools/autoupdate.sh" ensure cmupdate >/dev/null 2>&1
   fi
-  # re-apply the tools/fail2ban.sh setup while FAIL2BAN_INSTALL='y' (restores
-  # a missing or changed managed file; does nothing while off). Problems are
+  # re-apply the tools/fail2ban.sh setup while FAIL2BAN_INSTALL='y' (a full
+  # ensure: installs missing packages, restores a missing or changed managed
+  # file, enables and starts fail2ban; does nothing while off). Problems are
   # logged to /var/log/centminmod-fail2ban.log
   if [ -f "${CM_INSTALLDIR}/tools/fail2ban.sh" ]; then
     bash "${CM_INSTALLDIR}/tools/fail2ban.sh" ensure cmupdate >/dev/null 2>&1
