@@ -43,7 +43,7 @@ make() {
   [[ "$mode" != installfail || "$1" != install ]] || return 1
   # a live install publishes a new binary; only it fails nginx -t in configtestfail mode
   if [[ "$*" = install ]]; then
-    printf '#!/bin/bash\necho "nginx $*" >> "$work/trace"\n[[ "$mode" != configtestfail ]]\n' > "$work/local/sbin/nginx"
+    printf '#!/bin/bash\necho "nginx $*" >> "$work/trace"\n[[ "$mode" != configtestfail && "$mode" != awslcrollback ]]\n' > "$work/local/sbin/nginx"
   fi
 }
 service() { echo "service $*" >> "$work/trace"; [[ "$mode" != restartfail || "$2" != restart ]]; }
@@ -78,7 +78,7 @@ kill() {
     -QUIT) if [[ "$2" = 42 ]]; then touch "$work/quit42"; rm -f "$work/switched" "$work/local/nginx/logs/nginx.pid.oldbin"; echo 21 > "$work/local/nginx/logs/nginx.pid"; fi;;
   esac
 }
-DIR_TMP="$work/src" SCRIPT_DIR="$work/absent" CENTMINLOGDIR="$work/logs"
+DIR_TMP="$work/src" SCRIPT_DIR="$work/absent" CENTMINLOGDIR="$work/logs" AWS_LC_DIR="$work/opt"
 NGINX_INSTALL=y NGINXBACKUP=y INITIALINSTALL=n CENTOS_SIX=0
 NGINX_HTTP2=y NGINX_DYNAMICTLS=y NGINX_SPDYPATCHED=n NGINX_PAGESPEED=n DYNAMIC_SUPPORT=n NGINXPATCH=y
 OPENSSL_VERSION=3.5.8 NGINX_ZERODT=n
@@ -93,6 +93,9 @@ rm() {
 mkdir() { [[ "$mode" != stagedirfail || "${@: -1}" != "$work/stage" ]] || return 14; command mkdir "$@"; }
 case "$mode" in live|angielive|angiestopping|angiedrainhang|usr2fail|badnewpid|samepid|badoldbin|noworkers|newstopping|newdeath|drainhang|badoldpid) NGINX_ZERODT=y;; esac
 [[ "$mode" != freenginx && "$mode" != freedownloadfail ]] || FREENGINX_INSTALL=y
+# AWS-LC: installopenssl replaces the shared libraries before nginx is built
+case "$mode" in awslc*) OPENSSL_SYSTEM_USE=n
+  installopenssl() { echo installopenssl >> "$work/trace"; echo new > "$AWS_LC_DIR/aws-lc-install/lib64/libssl.so"; };; esac
 funct_nginxupgrade "${target:-1.31.6}"
 '''
 
@@ -114,13 +117,16 @@ with tempfile.TemporaryDirectory(prefix="nginx-recompile-") as tmp:
     for mode in ("backupfail", "modulesfail", "compilerfail", "luajitfail", "zlibfail", "downloadfail",
                  "stagefail", "stagecleanfail", "stagedirfail", "stageempty", "stagerelative", "stageroot", "stageslashes", "stagesuccess",
                  "invalidcache", "freedownloadfail", "extractfail", "configurefail", "makefail", "patchfail", "installfail",
-                 "configtestfail", "pqfail", "restartfail", "usr2fail", "badnewpid", "samepid",
+                 "configtestfail", "pqfail", "awslcsuccess", "awslcrollback", "restartfail", "usr2fail", "badnewpid", "samepid",
                  "badoldbin", "noworkers", "newstopping", "newdeath", "drainhang", "badoldpid",
                  "success", "live", "angie", "angielive", "angiestopping", "angiedrainhang", "freenginx", "invalidversion", "maintenanceonfail", "maintenanceofffail"):
         work = Path(tmp) / mode
         for directory in ("logs", "src/nginx-1.31.6", "src/freenginx-1.31.6", "local/sbin", "local/nginx/logs"):
             (work / directory).mkdir(parents=True, exist_ok=True)
         (work / "local/nginx/logs/nginx.pid").write_text("0\n" if mode == "badoldpid" else "21\n")
+        if mode.startswith("awslc"):
+            (work / "opt/aws-lc-install/lib64").mkdir(parents=True)
+            (work / "opt/aws-lc-install/lib64/libssl.so").write_text("old\n")
         binary = work / "local/sbin/nginx"
         binary.write_text('#!/bin/bash\necho "nginx $*" >> "$work/trace"\n')
         binary.chmod(0o700)
@@ -128,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix="nginx-recompile-") as tmp:
         script = mocks if mode != "invalidversion" else 'target="1.31.6 /tmp/unsafe"\n' + mocks
         result = run(source, script, mode, work)
         trace = (work / "trace").read_text() if (work / "trace").exists() else ""
-        expected_success = mode in ("success", "live", "angie", "angielive", "freenginx", "invalidcache", "stagesuccess", "drainhang", "angiedrainhang")
+        expected_success = mode in ("success", "awslcsuccess", "live", "angie", "angielive", "freenginx", "invalidcache", "stagesuccess", "drainhang", "angiedrainhang")
         assert (result.returncode == 0) == expected_success, (mode, result.returncode, result.stderr, result.stdout)
         assert "nginx -s stop" not in trace, mode
         assert "backup\nmap\n" in trace or mode in ("backupfail", "invalidversion"), (mode, trace)
@@ -143,9 +149,9 @@ with tempfile.TemporaryDirectory(prefix="nginx-recompile-") as tmp:
             assert result.returncode == {"stagefail": 7, "stagecleanfail": 13, "stagedirfail": 14}.get(mode, 1), (mode, result.returncode)
         if mode == "stagesuccess":
             assert trace.index("make install DESTDIR=") < trace.index("maintenance_on") < trace.index("make install\n"), trace
-        if mode in ("maintenanceonfail", "installfail", "configtestfail", "pqfail"):
+        if mode in ("maintenanceonfail", "installfail", "configtestfail", "pqfail", "awslcrollback"):
             assert "service nginx restart" not in trace and "kill -USR2" not in trace, (mode, trace)
-        recovered = ("maintenanceonfail", "installfail", "configtestfail", "pqfail", "restartfail", "usr2fail", "badnewpid",
+        recovered = ("maintenanceonfail", "installfail", "configtestfail", "pqfail", "awslcrollback", "restartfail", "usr2fail", "badnewpid",
                      "samepid", "badoldbin", "noworkers", "newstopping", "angiestopping", "newdeath", "badoldpid")
         if mode in recovered:
             # The previous build is restored and serving before maintenance is left;
@@ -168,6 +174,14 @@ with tempfile.TemporaryDirectory(prefix="nginx-recompile-") as tmp:
         if expected_success:
             assert trace.index("make install") < trace.index("nginx -t"), (mode, trace)
             assert trace.index("make install") < trace.index("pq\n") < trace.index("nginx -t"), (mode, trace)
+        if mode.startswith("awslc"):
+            # the snapshot keeps the AWS-LC libraries the old binary loads; a rollback puts them back
+            snap = work / "local/nginxbackup/upgrade-snapshot"
+            assert "installopenssl" in trace, (mode, trace)
+            assert (snap / "aws-lc-prefix").read_text().strip() == str(work / "opt/aws-lc-install"), mode
+            assert (snap / "aws-lc-install/lib64/libssl.so").read_text() == "old\n", mode
+            lib = (work / "opt/aws-lc-install/lib64/libssl.so").read_text()
+            assert lib == ("new\n" if mode == "awslcsuccess" else "old\n"), (mode, lib)
         if mode == "pqfail":
             assert trace.index("make install") < trace.index("pq\n"), trace
         if mode in ("live", "angielive"):
@@ -181,6 +195,52 @@ with tempfile.TemporaryDirectory(prefix="nginx-recompile-") as tmp:
             assert "https://nginx.org/" not in trace and "https://centminmod.com/" not in trace, trace
         if mode == "invalidcache":
             assert "download https://nginx.org/download/nginx-1.31.6.tar.gz" in trace and "wget " not in trace, trace
+
+    # tools/autoupdate.sh extracts only nginx_upgrade_restore: it restores the AWS-LC
+    # libraries from the recorded path with no AWS_LC_* settings.
+    work = Path(tmp) / "awslcsuccess"
+    source = upgrade.replace("/usr/local/", str(work / "local") + "/")
+    start = source.index("nginx_upgrade_restore() {")
+    restore = source[start:source.index("\n}\n", start) + 3]
+    result = run(restore, "unset AWS_LC_DIR\nnginx_snapshot_ready=y DT=autoupdate\nnginx_upgrade_restore\n", "autoupdate-restore", work)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert (work / "opt/aws-lc-install/lib64/libssl.so").read_text() == "old\n"
+    assert (work / "opt/aws-lc-install.failed-autoupdate/lib64/libssl.so").read_text() == "new\n"
+
+    # The AWS-LC build stops on any failed step, leaves the installed prefix alone
+    # unless the whole staged install worked, and keeps the caller's cwd and TMPDIR.
+    openssl = (root / "inc/openssl_install.inc").read_text()
+    start = openssl.index("aws_lc_build() (")
+    awslc = openssl[start:openssl.index("\n)\n", start) + 3]
+    for mode, status, lib in (("clonefail", 1, "old"), ("cmakefail", 1, "old"), ("testsfail", 1, "old"),
+                              ("installfail", 1, "old"), ("nocrypto", 1, "old"), ("built", 0, "new"), ("fresh", 0, "new")):
+        work = Path(tmp) / ("awslc-build-" + mode)
+        (work / "src").mkdir(parents=True)
+        (work / "tmp0").mkdir()
+        if mode != "fresh":
+            (work / "opt/aws-lc-install/lib64").mkdir(parents=True)
+            (work / "opt/aws-lc-install/lib64/libssl.so").write_text("old\n")
+        result = run(awslc.replace("/home/buildtmp", str(work / "buildtmp")), r'''
+DIR_TMP="$work/src" AWS_LC_DIR="$work/opt" AWS_LC_VERSION=v5.15.0 AWS_LC_SWITCH_BUILD_TESTS=y TMPDIR="$work/tmp0"
+git() { [[ "$mode" != clonefail ]] || return 128; [[ "$1" != clone ]] || mkdir aws-lc; }
+cmake3() { [[ "$mode" != cmakefail ]]; }
+ninja-build() {
+  case "$1" in
+    run_tests) [[ "$mode" != testsfail ]] ;;
+    install) [[ "$mode" != installfail ]] || return 1
+      mkdir -p "$DESTDIR$AWS_LC_DIR/aws-lc-install/include/openssl" "$DESTDIR$AWS_LC_DIR/aws-lc-install/lib64"
+      touch "$DESTDIR$AWS_LC_DIR/aws-lc-install/include/openssl/ssl.h"
+      echo new > "$DESTDIR$AWS_LC_DIR/aws-lc-install/lib64/libssl.so"
+      [[ "$mode" = nocrypto ]] || echo new > "$DESTDIR$AWS_LC_DIR/aws-lc-install/lib64/libcrypto.so" ;;
+  esac
+}
+before=$PWD; CC=outer-cc; aws_lc_build; rc=$?
+[[ "$PWD" = "$before" && "$TMPDIR" = "$work/tmp0" && "$CC" = outer-cc ]] || exit 99
+exit "$rc"
+''', mode, work)
+        assert result.returncode == status, (mode, result.returncode, result.stdout, result.stderr)
+        assert (work / "opt/aws-lc-install/lib64/libssl.so").read_text() == lib + "\n", mode
+        assert not (work / "opt/aws-lc-install.new").exists() and not (work / "opt/aws-lc-install.old").exists(), mode
 
     # Real PCRE caches survive an offline run unchanged, for both versions.
     work = Path(tmp) / "pcre-cache"

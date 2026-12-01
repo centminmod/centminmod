@@ -3,7 +3,7 @@ upstream pull request https://github.com/openresty/lua-nginx-module/pull/2357
 (closed unmerged 2026-02-23), applied by Centmin Mod only when AWS_LC_SWITCH=y.
 Centmin Mod change: ngx_http_lua_ffi_ssl_export_keying_material_early also
 returns an error for AWS-LC, which has no SSL_export_keying_material_early
-(checked against AWS-LC v5.12.0 include/openssl/ssl.h).
+(checked against AWS-LC v5.12.0 and v5.15.0 include/openssl/ssl.h).
 ---
 diff --git a/src/ngx_http_lua_ssl_client_helloby.c b/src/ngx_http_lua_ssl_client_helloby.c
 index 9800f7d41f..80b79eb2fa 100644

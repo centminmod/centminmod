@@ -41,11 +41,9 @@ visitor ──TLS 1.3, X25519MLKEM768──▶ Cloudflare edge ──TLS 1.3, po
 | EL9 before 9.7 | System OpenSSL 3.0 / 3.2 | No: update the OS to 9.7+, or use AWS-LC |
 | EL8 (AlmaLinux / Rocky Linux 8) | System OpenSSL 1.1.1 | With AWS-LC (Step 3) |
 
-Tested by Centmin Mod with nginx 1.31.10 on AlmaLinux 10.3 (system OpenSSL, and AWS-LC 5.15.0 set
-with `AWS_LC_VERSION='v5.15.0'`) and AlmaLinux 9.9 (system OpenSSL). Menu option 4 currently
-builds AWS-LC 5.12.0, which also supports `X25519MLKEM768` by default; moving the default to 5.15
-is planned. AWS-LC was tested on AlmaLinux 8 with an earlier release. Rocky Linux should behave the
-same but was not tested.
+Tested by Centmin Mod with nginx 1.31.10 on AlmaLinux 10.3 and 9.9 (system OpenSSL), and with
+AWS-LC 5.15.0, the version menu option 4 builds, on AlmaLinux 8.10, 9.9 and 10.3. Rocky Linux
+should behave the same but was not tested.
 
 The table assumes the default library. These nginx builds have **no** post-quantum key exchange
 on any OS: quicTLS (`NGINX_QUIC_SUPPORT='y'`) and a source-built OpenSSL 1.1.1
@@ -65,9 +63,9 @@ AWS-LC's default key exchange list includes `X25519MLKEM768` and the common clas
 not X448, P-521 or the `ffdhe` groups that the EL9 recipe below keeps. That only matters for
 unusual clients.
 
-Lua users (`ORESTY_LUANGINX='y'`, off by default): Lua modules build with AWS-LC, but the AWS-LC
-tests for this guide did not include Lua, and `ssl_client_hello_by_lua*` server-name and extension
-calls are not supported with AWS-LC. Test on a staging server first.
+Lua users (`ORESTY_LUANGINX='y'`, off by default): Lua modules build with AWS-LC (tested with
+AWS-LC 5.15.0 on AlmaLinux 9.9), but `ssl_client_hello_by_lua*` server-name and extension calls
+are not supported with AWS-LC. Test on a staging server first.
 
 Sites reached through Cloudflare Tunnel (`cloudflared`) are not covered: the tunnel has its own
 connection to Cloudflare, with its own post-quantum settings.

@@ -200,12 +200,13 @@ echo "nginx install: LIBRESSL_SWITCH=$LIBRESSL_SWITCH"
 echo "nginx install: BORINGSSL_SWITCH=$BORINGSSL_SWITCH"
 echo "nginx install: OPENSSL_SYSTEM_USE=$OPENSSL_SYSTEM_USE"
 
+# a failed OpenSSL/LibreSSL/BoringSSL/AWS-LC build stops the install, as in menu 4
 if [[ "$recompileopenssl" = [yY] || "$LIBRESSL_SWITCH" = [yY] || "$BORINGSSL_SWITCH" = [yY] ]] && [[ "$OPENSSL_SYSTEM_USE" != [yY] ]]; then
-    installopenssl
+    installopenssl || return 1
 elif [[ "$recompileopenssl" = [yY] || "$LIBRESSL_SWITCH" = [yY] || "$BORINGSSL_SWITCH" = [yY] ]] && [[ "$OPENSSL_SYSTEM_USE" = [yY] ]]; then
-    installopenssl
+    installopenssl || return 1
 elif [[ "$OPENSSL_SYSTEM_USE" = [nN] ]]; then
-    installopenssl
+    installopenssl || return 1
 fi
     ngx_endtime=$(TZ=UTC date +%s.%N)
     install_openssl_time=$(echo "scale=2;$ngx_endtime - $ngx_starttime"|bc )

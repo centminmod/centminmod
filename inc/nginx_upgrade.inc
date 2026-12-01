@@ -29,22 +29,47 @@ nginx_maintenance_off(){
 # files before compiling. It is kept after a successful upgrade as the
 # previous build.
 nginx_upgrade_snapshot() {
-    local snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" d
+    local snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" d awslc
     rm -rf -- "$snap" || return 1
     mkdir -p -- "$snap" || return 1
     cp -a /usr/local/sbin/nginx "$snap/nginx" || return 1
     for d in conf modules; do
         [[ ! -d "/usr/local/nginx/$d" ]] || cp -a "/usr/local/nginx/$d" "$snap/$d" || return 1
     done
+    # AWS-LC's shared libraries (unversioned sonames) are replaced when menu 4
+    # rebuilds AWS-LC: keep the current ones with the binary that uses them.
+    # The path is recorded here so nginx_upgrade_restore needs no settings
+    # (tools/autoupdate.sh extracts only that function).
+    awslc="${AWS_LC_DIR:-/opt}/aws-lc-install"
+    if [[ -d "$awslc" ]]; then
+        mkdir "$snap/aws-lc-install" && cp -a "$awslc/." "$snap/aws-lc-install/" || return 1
+        printf '%s\n' "$awslc" > "$snap/aws-lc-prefix" || return 1
+    fi
     nginx_snapshot_ready=y
 }
 
 # Put the snapshot back by renaming whole directories, so nginx never reads a
 # half-restored module set or config. Replaced copies are kept as .failed-DT.
 nginx_upgrade_restore() {
-    local snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" d
+    local snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" d awslc
     local failed=".failed-${DT:-$(date +%d%m%y-%H%M%S)}"
     [[ "$nginx_snapshot_ready" = y && -f "$snap/nginx" ]] || return 1
+    # the AWS-LC libraries saved with the build, before the binary that loads them
+    if [[ -f "$snap/aws-lc-prefix" && -d "$snap/aws-lc-install" ]]; then
+        awslc=$(head -n1 "$snap/aws-lc-prefix")
+        [[ "$awslc" = /*/aws-lc-install ]] || return 1
+        if ! diff -rq --no-dereference "$snap/aws-lc-install" "$awslc" >/dev/null 2>&1; then
+            rm -rf -- "$awslc.restore" || return 1
+            cp -a "$snap/aws-lc-install" "$awslc.restore" || return 1
+            if [[ -e "$awslc" || -L "$awslc" ]]; then
+                mv -- "$awslc" "$awslc$failed" || return 1
+            fi
+            if ! mv -- "$awslc.restore" "$awslc"; then
+                [[ ! -e "$awslc$failed" && ! -L "$awslc$failed" ]] || mv -- "$awslc$failed" "$awslc"
+                return 1
+            fi
+        fi
+    fi
     if ! cmp -s "$snap/nginx" /usr/local/sbin/nginx; then
         cp -a "$snap/nginx" /usr/local/sbin/nginx.restore || return 1
         mv -f /usr/local/sbin/nginx.restore /usr/local/sbin/nginx || return 1

@@ -1367,6 +1367,50 @@ perl_ipc_cmd_install() {
   fi
 }
 
+# Build AWS-LC ${AWS_LC_VERSION} and install it as ${AWS_LC_DIR}/aws-lc-install.
+# Runs in a subshell, so the caller's directory, compiler settings and TMPDIR
+# are unchanged afterwards, and any failed step returns 1. The install goes to
+# a staging directory first and then replaces the prefix by renaming
+# directories: running nginx processes keep their mapped libraries (the
+# sonames are unversioned, so an in-place overwrite would change the files
+# under them), and a failed build leaves the old prefix untouched.
+aws_lc_build() (
+    local prefix="${AWS_LC_DIR:-/opt}/aws-lc-install" stage
+    [[ -n "$DIR_TMP" ]] && cd "$DIR_TMP" || exit 1
+    stage="$DIR_TMP/aws-lc-stage"
+    rm -rf aws-lc aws-lc-build "$stage" "${prefix}.new" || exit 1
+    git clone https://github.com/aws/aws-lc || exit 1
+    git -C aws-lc checkout "$AWS_LC_VERSION" -b "$AWS_LC_VERSION" || exit 1
+    mkdir aws-lc-build && cd aws-lc-build || exit 1
+    unset CC CXX CFLAGS
+    export CMAKE_C_COMPILER="gcc" CMAKE_CXX_COMPILER="g++" CC="gcc" CXX="g++"
+    mkdir -p /home/buildtmp && chmod 1777 /home/buildtmp || exit 1
+    export TMPDIR=/home/buildtmp
+    echo
+    echo "time cmake3 -GNinja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_POSITION_INDEPENDENT_CODE=TRUE -DBUILD_SHARED_LIBS=1 -DCMAKE_INSTALL_PREFIX=${prefix} -DCMAKE_INSTALL_RPATH=${prefix}/lib64 -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=TRUE ../aws-lc"
+    time cmake3 -GNinja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_POSITION_INDEPENDENT_CODE=TRUE -DBUILD_SHARED_LIBS=1 -DCMAKE_INSTALL_PREFIX="${prefix}" -DCMAKE_INSTALL_RPATH="${prefix}/lib64" -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=TRUE ../aws-lc || exit 1
+    if [[ "$AWS_LC_SWITCH_BUILD_TESTS" = [yY] ]]; then
+        echo
+        echo "time ninja-build run_tests"
+        time ninja-build run_tests || exit 1
+    fi
+    echo
+    echo "time DESTDIR=${stage} ninja-build install"
+    time DESTDIR="$stage" ninja-build install || exit 1
+    # nginx compiles against include/ and links -lssl -lcrypto from lib64
+    [[ -f "${stage}${prefix}/include/openssl/ssl.h" && -e "${stage}${prefix}/lib64/libssl.so" && -e "${stage}${prefix}/lib64/libcrypto.so" ]] || exit 1
+    mkdir -p "${prefix%/*}" && cp -a "${stage}${prefix}" "${prefix}.new" || exit 1
+    if [[ -e "$prefix" ]]; then
+        rm -rf "${prefix}.old" && mv "$prefix" "${prefix}.old" || exit 1
+    fi
+    if ! mv "${prefix}.new" "$prefix"; then
+        [[ ! -e "${prefix}.old" ]] || mv "${prefix}.old" "$prefix"
+        exit 1
+    fi
+    rm -rf "${prefix}.old" "$stage"
+    echo "AWS-LC ${AWS_LC_VERSION} installed in ${prefix}"
+)
+
 installopenssl() {
     perl_ipc_cmd_install || exit 1
 
@@ -1904,53 +1948,26 @@ fi
         aws_lc_installstarttime=$(TZ=UTC date +%s.%N)
         OPENSSL_SYSTEM_USE='n'
         crypto_gcc || exit 1
-        dnf install -y cmake3 ninja-build clang perl golang
+        if ! dnf install -y cmake3 ninja-build clang perl golang; then
+            echo "ERROR: could not install the AWS-LC build tools (cmake3 ninja-build clang perl golang)" >&2
+            return 1
+        fi
         if command -v figlet >/dev/null 2>&1; then
             figlet -ckf standard "Compiling AWS-LC"
         fi
 
         echo "Compiling AWS-LC..."
         cmake_alternatives
-        pushd "${DIR_TMP}"
-        rm -rf aws-lc
-        rm -rf aws-lc-build
-        git clone https://github.com/aws/aws-lc
-        cd aws-lc
-        git checkout $AWS_LC_VERSION -b $AWS_LC_VERSION
-        cd ../
-        mkdir aws-lc-build && cd aws-lc-build
-        unset CC
-        unset CXX
-        unset CFLAGS
-        export CMAKE_C_COMPILER="gcc"
-        export CMAKE_CXX_COMPILER="g++"
-        export CC="gcc"
-        export CXX="g++"
-        # export GO_EXECUTABLE="/usr/local/go/bin/go"
-        mkdir -p /home/buildtmp
-        chmod 1777 /home/buildtmp
-        export TMPDIR=/home/buildtmp
-        # ln -s /usr/local/go/bin/go /usr/local/bin/go
-        echo
-        ninja clean
-        echo "time cmake3 -GNinja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_POSITION_INDEPENDENT_CODE=TRUE -DBUILD_SHARED_LIBS=1 -DCMAKE_INSTALL_PREFIX=${AWS_LC_DIR}/aws-lc-install -DCMAKE_INSTALL_RPATH=/opt/aws-lc-install/lib64 -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=TRUE ../aws-lc"
-        time cmake3 -GNinja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_POSITION_INDEPENDENT_CODE=TRUE -DBUILD_SHARED_LIBS=1 -DCMAKE_INSTALL_PREFIX=${AWS_LC_DIR}/aws-lc-install -DCMAKE_INSTALL_RPATH=/opt/aws-lc-install/lib64 -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=TRUE ../aws-lc
-        if [[ "$AWS_LC_SWITCH_BUILD_TESTS" = [yY] ]]; then
-            echo
-            echo "time ninja-build run_tests"
-            time ninja-build run_tests
+        if ! aws_lc_build; then
+            echo "ERROR: AWS-LC ${AWS_LC_VERSION} build or install failed; ${AWS_LC_DIR}/aws-lc-install was not changed" >&2
+            return 1
         fi
-        echo
-        echo "time ninja-build install"
-        time ninja-build install
-        unset TMPDIR
         aws_lc_installendtime=$(TZ=UTC date +%s.%N)
         AWS_LC_INSTALLTIME=$(echo "scale=2;$aws_lc_installendtime - $aws_lc_installstarttime"|bc )
 
         echo "" >> ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
         echo "AWS-LC Install Time: $AWS_LC_INSTALLTIME seconds" >> ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
         ls -lah ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
-        popd
     elif [[ "$BORINGSSL_SWITCH" = [yY] && "$AWS_LC_SWITCH" = [nN] ]]; then
         boringsslinstallstarttime=$(TZ=UTC date +%s.%N)
         OPENSSL_SYSTEM_USE='n'
