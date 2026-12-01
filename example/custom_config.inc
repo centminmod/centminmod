@@ -2746,8 +2746,23 @@
 #   during nginx upgrades: menu 4, centmin-cli.sh nginxupgrade and tools/autoupdate.sh
 #   (nginx_sslbuffer_default_update). A vhost set back to 4k by hand is changed again
 #   at the next start: to keep 4k, set 'n' (which also stops the other updates above)
+# - With 'n', NGINX_PQ_GROUPS adds no line, but still removes its own line when it no
+#   longer fits (library, policy or FIPS change), so that nginx -t keeps passing
 # Git History: First added 2017-04-15 (18abfb26), Last modified 2019-08-08 (631b5a11)
 #NGINX_ALLOWOVERRIDE='y'  
+
+# Nginx Post-Quantum Key Exchange on EL9 (NGINX_PQ_GROUPS)
+# EL9.7+ ships OpenSSL 3.5, but its DEFAULT crypto policy leaves the hybrid ML-KEM groups
+# out. With 'y', menu 4 (and a fresh install) adds one marked line to nginx.conf's http {}:
+#   ssl_ecdh_curve X25519MLKEM768:?SecP256r1MLKEM768:?SecP384r1MLKEM1024/?X25519:...; # centminmod-pq-groups
+# Only when nginx runs with the system OpenSSL 3.5+, the policy is the stock EL9 DEFAULT,
+# FIPS is off, no other ssl_ecdh_curve or group-setting ssl_conf_command exists and
+# NGINX_ALLOWOVERRIDE='y'. The next menu 4 removes it again after 'n', a library switch,
+# an EL10 upgrade or a policy/FIPS change. Comment the line out to keep it off; an edited
+# copy is left alone. Before turning FIPS on, set 'n' and run menu 4 first.
+# EL10.1+ needs nothing (its DEFAULT policy prefers X25519MLKEM768); EL8 needs AWS_LC_SWITCH='y'.
+# Check: tools/nginx_crypto_check.sh pq. Guide: guides/cloudflare-post-quantum-origin.md
+#NGINX_PQ_GROUPS='n'
 
 # Nginx SSL Cache Allow Override
 # Dynamically tune nginx ssl_session_cache based on detected memory
@@ -3521,8 +3536,8 @@
 #   - EL6: OpenSSL 1.0.1e (outdated, not recommended)
 #   - EL7: OpenSSL 1.0.2k (legacy, not recommended)
 #   - EL8: OpenSSL 1.1.1k (acceptable for non-TLS1.3 deployments)
-#   - EL9: OpenSSL 3.0.7 (recommended)
-#   - EL10: OpenSSL 3.2.x (recommended)
+#   - EL9: OpenSSL 3.0.7 (EL9.0-9.6), 3.5.x (EL9.7+) (recommended)
+#   - EL10: OpenSSL 3.2.x (EL10.0), 3.5.x (EL10.1+) (recommended)
 # CONFIGURE FLAGS:
 #   - No custom --with-openssl flag
 #   - Links against /usr/lib64/libssl.so and /usr/lib64/libcrypto.so
@@ -3544,11 +3559,10 @@
 #   - OS vendor provides security updates
 #   - May lag behind upstream OpenSSL releases
 #   - EL7 OpenSSL 1.0.2 lacks TLS 1.3 entirely
-# RECOMMENDATION: Disable ('n') for production. Custom OpenSSL compilation provides:
-#   - Latest TLS 1.3 features
-#   - Performance patches (ECDH optimizations)
-#   - HTTP/3 QUIC support (via quicTLS)
-#   - Kernel TLS offload (OpenSSL 3.x)
+# RECOMMENDATION: Keep the EL9/EL10 default ('y'): the system OpenSSL gets OS security
+#   updates, and on EL9.7+/EL10.1+ it is OpenSSL 3.5 with post-quantum (ML-KEM) key
+#   exchange (EL10.1+ by default, EL9.7+ with NGINX_PQ_GROUPS='y'). Set 'n' only for
+#   a custom OpenSSL build; HTTP/3 QUIC uses quicTLS (NGINX_QUIC_SUPPORT) or AWS-LC.
 # Related: LIBRESSL_SWITCH, BORINGSSL_SWITCH, AWS_LC_SWITCH, NGINX_QUIC_SUPPORT
 # Git History: First added 2024-03-15 (6cdaab91), Last modified 2025-05-18 (395dea9c)
 #OPENSSL_SYSTEM_USE='n'
@@ -3808,8 +3822,7 @@
 # CONFIGURE FLAGS:
 #   - --with-cc-opt: BORINGSSLINC_OPT (include paths)
 #   - --with-ld-opt: BORINGSSL_LIBOPT (library linking)
-#   - --with-openssl=/path/to/boringssl
-#   - Uses BORINGSSLOPT variable in configure line
+#   - No --with-openssl: the include and library paths above are used instead
 # CONFLICTS:
 #   - Mutually exclusive with AWS_LC_SWITCH='y'
 #   - Mutually exclusive with LIBRESSL_SWITCH='y'
@@ -3855,13 +3868,14 @@
 # AWS-LC Cryptographic Library Switch for Nginx
 # Replace OpenSSL with AWS's LibCrypto (AWS-LC) for HTTP/3 QUIC and modern crypto optimizations.
 # AUTOMATIC BEHAVIOR:
-#   - Auto-disables when NGINX_QUIC_SUPPORT='y' (line 493-496) - quicTLS takes priority
-#   - Auto-sets OPENSSL_SYSTEM_USE='n' (line 488-492)
-#   - Auto-disables ORESTY_LUASTREAM and ORESTY_LUANGINX (Lua incompatible)
+#   - Takes priority over quicTLS: sets NGINX_QUIC_SUPPORT='n' (centmin.sh, "give AWS-LC priority over quicTLS")
+#   - Auto-sets OPENSSL_SYSTEM_USE='n'
+#   - Lua modules (ORESTY_LUANGINX='y') build with AWS-LC via patches; ssl_client_hello_by_lua*
+#     server-name and extension calls are not supported with AWS-LC
 #   - Requires EL8/9/10 only (line 486) - not supported on EL6/7
 # NGINX VERSION REQUIREMENTS:
 #   - Nginx 1.27.0+ minimum for AWS-LC support (line 614 DETECT_NGXVER check)
-#   - HTTP/3 QUIC: Nginx 1.25.0+ when AWS_LC_SWITCH='y' (line 614, 1107)
+#   - HTTP/3 QUIC: Nginx 1.27.0+ when AWS_LC_SWITCH='y'
 # SOURCE PATCHING:
 #   - Nginx 1.29.2+ has native AWS-LC support from upstream commit 93ff1ee1
 #     "SSL: AWS-LC compatibility", so no compatibility patch is applied and
@@ -3882,18 +3896,19 @@
 # CONFIGURE FLAGS:
 #   - --with-cc-opt: AWS_LC_INC_OPT (include paths)
 #   - --with-ld-opt: AWS_LC_LIBOPT (library linking)
-#   - --with-openssl=/path/to/aws-lc
+#   - No --with-openssl: the include and library paths above are used instead
 # CONFLICTS:
-#   - Mutually exclusive with NGINX_QUIC_SUPPORT='y' (quicTLS preferred)
-#   - Mutually exclusive with BORINGSSL_SWITCH='y'
-#   - Mutually exclusive with LIBRESSL_SWITCH='y'
-#   - Incompatible with ORESTY_LUASTREAM and ORESTY_LUANGINX
+#   - Overrides NGINX_QUIC_SUPPORT='y' (AWS-LC provides HTTP/3 QUIC instead of quicTLS)
+#   - With BORINGSSL_SWITCH='y' as well, neither library is built: set one of them
+#   - LIBRESSL_SWITCH='y' overrides AWS-LC
+#   - nginx built with AWS-LC rejects every ssl_conf_command directive
 # PERFORMANCE IMPACT:
 #   - Runtime: 5-15% faster crypto operations vs OpenSSL 3.x (AWS optimizations)
 #   - Compilation: Similar to OpenSSL builds
-#   - FIPS 140-3 compliance available
 # CRYPTOGRAPHIC FEATURES:
-#   - Post-quantum TLS experiments (ML-KEM, ML-DSA)
+#   - Post-quantum hybrid key exchange (X25519MLKEM768) on by default; with
+#     ssl_prefer_server_ciphers on (Centmin Mod vhost default) clients that send an
+#     X25519 key share first are moved onto it. guides/cloudflare-post-quantum-origin.md
 #   - Optimized AES-GCM, ChaCha20-Poly1305, P-256 ECDH
 #   - AWS Graviton/x86 SIMD optimizations
 # USE CASES:
@@ -3901,11 +3916,11 @@
 #   - Modern crypto performance requirements
 #   - HTTP/3 QUIC on Nginx 1.27+ (alternative to quicTLS)
 # SECURITY CONSIDERATIONS:
-#   - FIPS 140-3 validated builds available
+#   - This standard build is not a FIPS-validated module: on FIPS servers keep the system OpenSSL
 #   - Maintained by AWS cryptography team
 #   - Fewer CVEs than OpenSSL historically
-# RECOMMENDATION: Enable for AWS deployments on EL8+ with Nginx 1.27+ and HTTP/3 requirements.
-#   Disable if using Lua modules or prefer standard quicTLS for QUIC.
+# RECOMMENDATION: Enable on EL8 for post-quantum key exchange (EL8's OpenSSL 1.1.1 has none),
+#   or on EL8+ with Nginx 1.27+ for HTTP/3. Test Lua modules on staging first.
 # Related: BORINGSSL_SWITCH, LIBRESSL_SWITCH, NGINX_QUIC_SUPPORT, OPENSSL_SYSTEM_USE
 # Reference: https://github.com/aws/aws-lc
 # Git History: First added 2024-06-10 (304dd425), Last modified 2024-06-20 (1cb19e7b)
@@ -4217,8 +4232,8 @@
 #   - PHP 8.0: Requires patches for OpenSSL 3.0+ (EL9/10)
 #   - PHP 8.1-8.4: Auto-patched for OpenSSL 3.x compatibility
 # OPENSSL VERSION DETECTION:
-#   - EL9: OpenSSL 3.0.7+ (system default)
-#   - EL10: OpenSSL 3.2.2+ (system default)
+#   - EL9: OpenSSL 3.0.7+ (system default; 3.5 on EL9.7+)
+#   - EL10: OpenSSL 3.2.2+ (system default; 3.5 on EL10.1+)
 #   - Patches applied automatically based on detected version
 # PATCHES APPLIED (by PHP version):
 #   - PHP 8.1-8.4: OpenSSL 3.x API compatibility (OPENSSL_VERSION_PREREQ checks)

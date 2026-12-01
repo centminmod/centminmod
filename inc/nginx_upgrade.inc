@@ -137,6 +137,8 @@ nginx_upgrade_failed() {
                 cecho "  Could not restore nginx config and modules from $snap" $boldyellow
             fi ;;
         install|swap)
+            # name TLS key exchange settings the new build rejects, if any
+            ! declare -F nginx_pq_groups_warnings >/dev/null || nginx_pq_groups_warnings
             if nginx_upgrade_recover; then
                 serving=y
                 cecho "  The previous nginx build was restored and is running." $boldyellow
@@ -1423,6 +1425,9 @@ fi
         if [ -f objs/autoconf.err ]; then
             cat objs/autoconf.err > "${CENTMINLOGDIR}/nginx_autoconf.err.${DT}.log"
         fi
+      # EL9 post-quantum line (NGINX_PQ_GROUPS); before the user hook, so a
+      # failed removal takes the install-stage rollback
+      nginx_pq_groups_update || return 1
       run_after_nginx_upgrade
       echo -e "\n`date`\nSuccess: Nginx was installed properly\n"
 

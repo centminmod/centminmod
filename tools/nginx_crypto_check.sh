@@ -64,7 +64,7 @@ check_nginx_crypto() {
         elif [[ $nginx_v_output =~ "BoringSSL" ]]; then
             NGINX_CRYPTO_LIBRARY_USED="BoringSSL"
             NGINX_CRYPTO_LIBRARY_VERSION="N/A"
-        elif [[ $nginx_v_output =~ "quic" ]]; then
+        elif [[ $nginx_v_output =~ OpenSSL\ [0-9.]+[a-z]?\+quic ]]; then
             NGINX_CRYPTO_LIBRARY_USED="quicTLS"
             NGINX_CRYPTO_LIBRARY_VERSION=$(echo "$nginx_v_output" | grep -oP 'OpenSSL \K[0-9.]+w?\+quic' | head -n1)
         elif [[ $nginx_v_output =~ "FIPS" ]]; then
@@ -112,9 +112,64 @@ check_nginx_crypto() {
     else
         NGINX_CRYPTO_LIBRARY_VERSION_NUMBER=0
     fi
-    if [[ "$NGINX_CRYPTO_LIBRARY_USED" != 'OpenSSL-FIPS' ]]; then
-        echo "Nginx Crypto Library: $NGINX_CRYPTO_LIBRARY_USED $NGINX_CRYPTO_LIBRARY_VERSION"
+    echo "Nginx Crypto Library: $NGINX_CRYPTO_LIBRARY_USED $NGINX_CRYPTO_LIBRARY_VERSION"
+}
+
+# nginx_crypto_check.sh pq: local, read-only report for post-quantum (ML-KEM)
+# key exchange; see guides/cloudflare-post-quantum-origin.md. It loads the
+# NGINX_PQ_GROUPS helpers from inc/nginx_configure.inc, so it reads the config
+# the same way menu 4 does.
+pq_report() {
+    local conf=/usr/local/nginx/conf/nginx.conf inc v ssl fips el scan state anchors recs rc reason note=''
+    inc="$(dirname "$(readlink -f "$0")")/../inc/nginx_configure.inc"
+    if [[ ! -f "$inc" ]] || ! source <(sed -n '/^# NGINX_PQ_GROUPS helpers: begin/,/^# NGINX_PQ_GROUPS helpers: end/p' "$inc") \
+        || ! declare -F nginx_pq_groups_records >/dev/null; then
+        echo "cannot load the NGINX_PQ_GROUPS helpers from $inc"
+        return 1
     fi
+    v=$(/usr/local/sbin/nginx -V 2>&1)
+    ssl=$(printf '%s\n' "$v" | sed -n 's/^built with //p' | head -n1)
+    echo "nginx TLS library: ${ssl:-unknown}"
+    if printf '%s\n' "$v" | grep -q -- '--with-openssl='; then
+        echo "  built from source (--with-openssl=)"
+    fi
+    if command -v update-crypto-policies >/dev/null 2>&1; then
+        echo "system crypto policy: $(update-crypto-policies --show 2>/dev/null || echo unknown)"
+    fi
+    if fips=$(cat /proc/sys/crypto/fips_enabled 2>/dev/null); then
+        [[ "$fips" = 1 ]] && echo "FIPS mode: on" || echo "FIPS mode: off"
+    fi
+    printf 'NGINX_PQ_GROUPS line (# centminmod-pq-groups) in %s: ' "$conf"
+    if [[ -f "$conf" ]] && scan=$(nginx_pq_groups_awk scan "$conf") && read -r state anchors <<< "$scan"; then
+        case "$state" in
+            none) echo "none" ;;
+            managed) echo "present, unedited" ;;
+            duplicate) echo "present more than once (menu 4 removes them)" ;;
+            optout) echo "commented out (left off)" ;;
+            *) echo "edited or moved (menu 4 leaves it alone)" ;;
+        esac
+    else
+        echo "cannot read $conf"
+    fi
+    el=$(. /etc/os-release 2>/dev/null; echo "${VERSION_ID%%.*}")
+    if [[ "$el" = 9 ]]; then
+        reason=$(NGINX_PQ_GROUPS=y CENTOS_NINE=9 nginx_pq_groups_unmet)
+        echo "EL9 NGINX_PQ_GROUPS='y' conditions: ${reason:-all met}"
+    fi
+    echo "ssl_ecdh_curve and ssl_conf_command settings:"
+    recs=$(nginx_pq_groups_records)
+    rc=$?
+    if [[ "$rc" = 1 ]]; then
+        note=' (nginx -T failed: scan of /usr/local/nginx/conf, may include files nginx does not load)'
+        echo "  nginx -T failed, so this is a scan of the files under /usr/local/nginx/conf:"
+    elif [[ "$rc" = 2 ]]; then
+        echo "  could not scan the nginx config"
+    fi
+    printf '%s\n' "$recs" | awk -F '\t' '
+        $3 == "ecdh" { print "  " $1 ":" $2 ": ssl_ecdh_curve " $4; n++ }
+        $3 == "conf" { print "  " $1 ":" $2 ": ssl_conf_command " $4; n++ }
+        END { if (!n) print "  none: nginx uses '\''ssl_ecdh_curve auto'\'' (the system policy or library default)" }'
+    nginx_pq_groups_warn "$recs" "$note"
 }
 
 check_version() {
@@ -175,6 +230,11 @@ check_version() {
             ;;
     esac
 }
+
+if [[ "$1" = pq ]]; then
+    pq_report
+    exit
+fi
 
 # Get Nginx version info
 nginx_version_info=$(nginx -V 2>&1)

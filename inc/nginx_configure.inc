@@ -245,6 +245,372 @@ nginx_wp_fastcgi_keepconn_update() {
   return 0
 }
 
+# NGINX_PQ_GROUPS helpers: begin (tools/nginx_crypto_check.sh pq and
+# tools/test-nginx-pq-groups.py extract this block between the markers)
+# NGINX_PQ_GROUPS='y' (default 'n'): post-quantum key exchange for nginx on
+# EL9.7+. EL9's DEFAULT crypto policy leaves the hybrid ML-KEM groups out, so
+# nginx's default 'ssl_ecdh_curve auto' offers none, even with OpenSSL 3.5.
+# This keeps one marked ssl_ecdh_curve line in nginx.conf's http {} block: the
+# hybrids first (X25519MLKEM768 required, so a library without it fails
+# nginx -t instead of silently dropping it), then EL9 DEFAULT's classical
+# groups in the same order. The line is added only when nginx runs with the
+# system OpenSSL 3.5+, the policy is the unmodified EL9 DEFAULT with FIPS off
+# and no other group setting exists, and it is removed again, even with
+# NGINX_ALLOWOVERRIDE='n', when any of that changes. A commented-out copy
+# means "leave it off"; an edited or moved copy is the user's and is only
+# reported. EL10.1+ needs nothing: its DEFAULT policy prefers X25519MLKEM768.
+# Menu 4 calls it before run_after_nginx_upgrade, so a failure takes the
+# install-stage rollback, and the fresh install before run_after_nginx_install.
+# nginx.conf is only ever replaced by renaming a checked copy over it. Returns
+# 1 only when nginx.conf cannot be read or a needed removal failed. Do not call
+# it from nginx_upgrade_restore: tools/autoupdate.sh extracts only that function.
+nginx_pq_groups_line() {
+  echo 'ssl_ecdh_curve X25519MLKEM768:?SecP256r1MLKEM768:?SecP384r1MLKEM1024/?X25519:?secp256r1:?X448:?secp521r1:?secp384r1:?ffdhe2048:?ffdhe3072:?ffdhe4096:?ffdhe6144:?ffdhe8192; # centminmod-pq-groups'
+}
+
+# nginx_pq_groups_awk scan|add|remove FILE. scan prints the ownership state
+# (none, managed, duplicate, optout or user) and the number of anchor lines:
+# 'include /usr/local/nginx/conf/ssl_include.conf;' alone on a line directly
+# in http {}. add and remove print FILE with the managed line inserted after
+# the anchor, or with every managed line dropped. Only lines that start at a
+# directive boundary, outside quoted strings, count as directives; block
+# tracking as in tools/fail2ban.sh ngx_http_inc; a trailing CR is ignored and
+# kept on the inserted line.
+nginx_pq_groups_awk() {
+  awk -v mode="$1" -v fixed="$(nginx_pq_groups_line)" '
+    BEGIN { anc = "^include[ \t]+/usr/local/nginx/conf/ssl_include[.]conf[ \t]*;[ \t]*(#.*)?$" }
+    {
+      line = $0
+      l = line; cr = sub(/\r$/, "", l) ? "\r" : ""
+      t = l; sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t)
+      inq = (q != "")
+      top = (!inq && stmt ~ /^[ \t]*$/)
+      http1 = (top && depth == 1 && blk[1] == "http")
+      skip = 0
+      if (index(l, "centminmod-pq-groups")) {
+        if (http1 && t == fixed) { managed++; skip = (mode == "remove") }
+        else if (!inq && t ~ /^#/) commented++
+        else other++
+      }
+      n = length(l)
+      for (i = 1; i <= n; i++) {
+        c = substr(l, i, 1)
+        if (q != "") {
+          if (c == "\\") i++
+          else if (c == q) q = ""
+          continue
+        }
+        if (c == "\"" || c == "\047") { q = c; stmt = stmt "x"; continue }
+        if (c == "#") break
+        if (c == "{") {
+          w = stmt; sub(/^[ \t]+/, "", w); sub(/[ \t].*/, "", w)
+          depth++
+          blk[depth] = w
+          stmt = ""
+        } else if (c == "}") {
+          if (depth > 0) depth--
+          stmt = ""
+        } else if (c == ";") {
+          stmt = ""
+        } else {
+          stmt = stmt c
+        }
+      }
+      stmt = stmt " "
+      if (mode != "scan" && !skip) print line
+      if (http1 && t ~ anc) {
+        anchors++
+        if (mode == "add" && !added) { ind = l; sub(/[^ \t].*/, "", ind); print ind fixed cr; added = 1 }
+      }
+    }
+    END {
+      if (mode != "scan") exit
+      if (other || (managed && commented)) s = "user"
+      else if (managed > 1) s = "duplicate"
+      else if (managed) s = "managed"
+      else if (commented) s = "optout"
+      else s = "none"
+      print s, anchors + 0
+    }' "$2"
+}
+
+# Read an nginx -T style dump on stdin and print one tab-separated record per
+# marker line (mark) and per complete ssl_ecdh_curve (ecdh) or ssl_conf_command
+# (conf) directive, including one split over several lines: file, line,
+# kind, value, marked (1 when the directive starts on a marker line).
+nginx_pq_groups_dump_scan() {
+  awk '
+    function emit() {
+      if (match(s, /^(ssl_ecdh_curve|ssl_conf_command)[ \t]+/)) {
+        v = substr(s, RLENGTH + 1); sub(/[ \t]+$/, "", v)
+        print sf "\t" sl "\t" (s ~ /^ssl_ecdh_curve/ ? "ecdh" : "conf") "\t" v "\t" sm
+      }
+      s = ""
+    }
+    /^# configuration file .*:$/ { f = $0; sub(/^# configuration file /, "", f); sub(/:$/, "", f); ln = 0; q = ""; s = ""; next }
+    {
+      ln++
+      l = $0; sub(/\r$/, "", l)
+      m = index(l, "centminmod-pq-groups") ? 1 : 0
+      if (m) { t = l; sub(/^[ \t]+/, "", t); print f "\t" ln "\tmark\t" ((q == "" && t ~ /^#/) ? "commented" : "active") "\t1" }
+      n = length(l)
+      for (i = 1; i <= n; i++) {
+        c = substr(l, i, 1)
+        if (q != "") {
+          s = s c
+          if (c == "\\") { i++; s = s substr(l, i, 1) }
+          else if (c == q) q = ""
+          continue
+        }
+        if (c == "#") break
+        if (c == ";") { emit(); continue }
+        if (c == "{" || c == "}") { s = ""; continue }
+        if (s == "" && (c == " " || c == "\t")) continue
+        if (s == "") { sf = f; sl = ln; sm = m }
+        if (c == "\"" || c == "\047") q = c
+        s = s c
+      }
+      if (s != "") s = s " "
+    }'
+}
+
+# Print the records for the config nginx loads (nginx -T): 0. When nginx -T
+# fails, scan the files under /usr/local/nginx/conf instead: 1. When the scan
+# itself fails: 2.
+nginx_pq_groups_records() {
+  local dump f
+  if dump=$(/usr/local/sbin/nginx -T 2>/dev/null); then
+    printf '%s\n' "$dump" | nginx_pq_groups_dump_scan || return 2
+    return 0
+  fi
+  find /usr/local/nginx/conf -path /usr/local/nginx/conf/acmevhostbackup -prune -o -type f -name '*.conf' -print0 2>/dev/null |
+    while IFS= read -r -d '' f; do printf '# configuration file %s:\n' "$f"; cat -- "$f"; done | nginx_pq_groups_dump_scan || return 2
+  return 1
+}
+
+# nginx_pq_groups_conflict RECORDS: print the first other key exchange group
+# setting (any ssl_ecdh_curve but the managed one in nginx.conf, or an
+# ssl_conf_command setting groups); nothing when there is none.
+nginx_pq_groups_conflict() {
+  printf '%s\n' "$1" | awk -F '\t' -v c=/usr/local/nginx/conf/nginx.conf '
+    $3 == "ecdh" && !($5 == 1 && $1 == c) { print "ssl_ecdh_curve set at " $1 ":" $2; exit }
+    $3 == "conf" {
+      n = tolower($4); gsub(/["\047]/, "", n); split(n, a, /[ \t]+/)
+      if (a[1] == "groups" || a[1] == "curves" || (a[1] == "ecdhparameters" && a[2] != "automatic")) {
+        print "ssl_conf_command sets key exchange groups at " $1 ":" $2; exit
+      }
+    }'
+}
+
+# nginx_pq_groups_warn RECORDS [NOTE]: report TLS group settings the
+# installed nginx rejects (diagnostic only, never edits).
+nginx_pq_groups_warn() {
+  local v aws=0 major=0 minor=0
+  v=$(/usr/local/sbin/nginx -V 2>&1 | sed -n 's/^built with //p' | head -n1)
+  [[ "$v" != *AWS-LC* ]] || aws=1
+  if [[ "$aws" = 0 && "$v" =~ ^OpenSSL\ ([0-9]+)\.([0-9]+) ]]; then
+    major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]}
+    if [[ "$v" =~ running\ with\ OpenSSL\ ([0-9]+)\.([0-9]+) ]]; then
+      major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]}
+    fi
+    if (( major > 3 )); then minor=99; elif (( major < 3 )); then minor=0; fi
+  fi
+  printf '%s\n' "$1" | awk -F '\t' -v aws="$aws" -v minor="$minor" -v note="${2-}" '
+    function w(msg) { if (!hdr++) print "TLS key exchange settings this nginx rejects" note ":"; print "  " $1 ":" $2 ": " msg }
+    $3 == "ecdh" && tolower($4) ~ /kyber/ { w("ssl_ecdh_curve names X25519Kyber768Draft00, which current OpenSSL and AWS-LC reject: remove that line") }
+    $3 == "ecdh" && $5 == 0 && $4 ~ /\// && minor < 5 { w("ssl_ecdh_curve uses / groups, which need OpenSSL 3.5+") }
+    $3 == "ecdh" && $5 == 0 && $4 ~ /\?/ && minor < 3 { w("ssl_ecdh_curve uses ? names, which need OpenSSL 3.3+") }
+    $3 == "ecdh" && $5 == 1 && (aws || minor < 5) { w("the NGINX_PQ_GROUPS line needs the system OpenSSL 3.5+: menu 4 removes it while it is the unedited line") }
+    $3 == "conf" && aws { w("nginx built with AWS-LC does not support ssl_conf_command: remove that line") }'
+}
+
+# Called when menu 4 fails, and by tools/nginx_crypto_check.sh pq: name the
+# key exchange settings the installed nginx rejects, if any.
+nginx_pq_groups_warnings() {
+  local recs note=''
+  recs=$(nginx_pq_groups_records) || note=' (nginx -T failed: scan of /usr/local/nginx/conf, may include files nginx does not load)'
+  nginx_pq_groups_warn "$recs" "$note"
+}
+
+# Print the first unmet condition for the managed line; nothing when all hold.
+nginx_pq_groups_unmet() {
+  local v ssl ver p fips g lsd
+  [[ "$NGINX_PQ_GROUPS" = [yY] ]] || { echo "NGINX_PQ_GROUPS is not 'y'"; return; }
+  [[ "$CENTOS_NINE" = 9 ]] || { echo "not EL9 (EL10.1+ needs no change, EL8 needs AWS_LC_SWITCH='y')"; return; }
+  v=$(/usr/local/sbin/nginx -V 2>&1) || { echo "nginx -V failed"; return; }
+  ssl=$(printf '%s\n' "$v" | sed -n 's/^built with //p' | head -n1)
+  case "$ssl" in
+    *AWS-LC*|*BoringSSL*|*LibreSSL*|*quic*) echo "nginx is not on the system OpenSSL ($ssl)"; return ;;
+    OpenSSL\ 3.*) ;;
+    *) echo "nginx is not built with the system OpenSSL 3 (${ssl:-unknown library})"; return ;;
+  esac
+  ver=${ssl#*running with OpenSSL }
+  [[ "$ver" != "$ssl" ]] || ver=${ssl#OpenSSL }
+  ver=${ver%% *}
+  [[ "$ver" =~ ^3\.([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 5 )) || { echo "nginx runs with OpenSSL $ver, not 3.5+"; return; }
+  if printf '%s\n' "$v" | grep -q -- '--with-openssl='; then
+    echo "nginx is built with a source OpenSSL (--with-openssl=)"; return
+  fi
+  env -u LD_LIBRARY_PATH ldd /usr/local/sbin/nginx 2>/dev/null | awk '$1 == "libssl.so.3" { print $3 }' | grep -Eqx '/(usr/)?lib64/libssl\.so\.3' || { echo "nginx does not load the system libssl.so.3"; return; }
+  p=$(update-crypto-policies --show 2>/dev/null) && [[ "$p" = DEFAULT ]] || { echo "the system crypto policy is ${p:-unknown}, not DEFAULT"; return; }
+  fips=$(cat /proc/sys/crypto/fips_enabled 2>/dev/null) && [[ "$fips" = 0 ]] || { echo "FIPS mode is on or unknown"; return; }
+  update-crypto-policies --check >/dev/null 2>&1 || { echo "the crypto policy files differ from the generated DEFAULT policy (update-crypto-policies --check)"; return; }
+  lsd=$(ls -A /etc/crypto-policies/local.d 2>/dev/null) || { echo "cannot list /etc/crypto-policies/local.d"; return; }
+  ! printf '%s\n' "$lsd" | grep -q '^opensslcnf' || { echo "/etc/crypto-policies/local.d has OpenSSL policy overrides"; return; }
+  g=$(grep -E '^[[:space:]]*Groups[[:space:]]*=' /etc/crypto-policies/back-ends/opensslcnf.config 2>/dev/null)
+  [[ -n "$g" && "$g" != *$'\n'* ]] || { echo "the crypto policy has no single Groups line"; return; }
+  g=$(printf '%s\n' "$g" | sed -E 's/^[[:space:]]*Groups[[:space:]]*=[[:space:]]*//; s/[[:space:]]+$//')
+  case "$g" in
+    '*X25519:secp256r1:X448:secp521r1:secp384r1:ffdhe2048:ffdhe3072:ffdhe4096:ffdhe6144:ffdhe8192') ;;
+    *) echo "the crypto policy group list is not the known EL9 DEFAULT ($g)"; return ;;
+  esac
+}
+
+# The new line in a throwaway config with a TLS server, which the stock
+# HTTP-only config lacks: there nginx -t would never apply ssl_ecdh_curve.
+nginx_pq_groups_validate() {
+  local d out rc
+  d=$(mktemp -d) || return 1
+  printf 'pid %s/t.pid;\nerror_log %s/error.log;\nevents {}\nhttp {\n  access_log off;\n  %s\n  server { listen 127.0.0.1:8443 ssl; ssl_reject_handshake on; }\n}\n' \
+    "$d" "$d" "$(nginx_pq_groups_line)" > "$d/t.conf"
+  out=$(/usr/local/sbin/nginx -t -q -p "$d/" -e "$d/error.log" -c "$d/t.conf" 2>&1)
+  rc=$?
+  [[ "$rc" = 0 ]] || printf '%s\n' "$out" | tail -n 3
+  rm -f "$d/t.conf" "$d/t.pid" "$d/error.log"
+  rmdir "$d" 2>/dev/null
+  return "$rc"
+}
+
+# nginx_pq_groups_edit add|remove: back up nginx.conf, write the change to a
+# temp file in the same directory, check it (for an addition with nginx -t),
+# then rename it over nginx.conf. 0 when done, 1 when nginx.conf was left
+# unchanged.
+nginx_pq_groups_edit() {
+  local conf=/usr/local/nginx/conf/nginx.conf bakdir bak='' tmp scan state n out
+  bakdir="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/pq-groups"
+  if ! { mkdir -p "$bakdir" && bak=$(mktemp "$bakdir/nginx.conf.XXXXXX") && cp -p "$conf" "$bak" && cmp -s "$conf" "$bak"; }; then
+    echo "WARNING: could not back up $conf to $bakdir, left unchanged"
+    [[ -z "$bak" ]] || rm -f "$bak"
+    return 1
+  fi
+  echo "nginx.conf backup: $bak"
+  if ! tmp=$(mktemp "/usr/local/nginx/conf/.nginx.conf.pq.XXXXXX"); then
+    echo "WARNING: could not create a temp file, $conf left unchanged"
+    return 1
+  fi
+  if ! { nginx_pq_groups_awk "$1" "$bak" > "$tmp" && scan=$(nginx_pq_groups_awk scan "$tmp") && read -r state n <<< "$scan" \
+      && { [[ "$1" = add && "$state" = managed ]] || [[ "$1" = remove && "$state" = none ]]; } \
+      && chown --reference="$conf" "$tmp" && chmod --reference="$conf" "$tmp"; }; then
+    rm -f "$tmp"
+    echo "WARNING: could not prepare the change, $conf left unchanged"
+    return 1
+  fi
+  if [[ "$1" = add ]] && ! out=$(/usr/local/sbin/nginx -t -q -c "$tmp" 2>&1); then
+    rm -f "$tmp"
+    echo "WARNING: nginx -t failed with the post-quantum line, $conf left unchanged:"
+    printf '%s\n' "$out" | tail -n 3
+    return 1
+  fi
+  if ! cmp -s "$conf" "$bak"; then
+    rm -f "$tmp"
+    echo "WARNING: $conf changed during the update, left alone"
+    return 1
+  fi
+  if ! mv -f "$tmp" "$conf"; then
+    rm -f "$tmp"
+    echo "WARNING: could not rename the new nginx.conf into place, $conf left unchanged"
+    return 1
+  fi
+}
+
+nginx_pq_groups_update() {
+  local conf=/usr/local/nginx/conf/nginx.conf scan state anchors reason recs conflict
+  # default path: setting off and no marker (or no nginx.conf), nothing to run
+  if [[ "$NGINX_PQ_GROUPS" != [yY] ]]; then
+    [[ -e "$conf" ]] || return 0
+    grep -q 'centminmod-pq-groups' "$conf" 2>/dev/null
+    [[ "$?" != 1 ]] || return 0
+  fi
+  if [[ ! -e "$conf" ]]; then
+    echo "NGINX_PQ_GROUPS: $conf not found, nothing changed"
+    return 0
+  fi
+  if [[ -L "$conf" ]]; then
+    echo "NGINX_PQ_GROUPS: $conf is a symlink, left alone: edit the file it points to by hand"
+    return 0
+  fi
+  if ! [[ -f "$conf" ]] || ! scan=$(nginx_pq_groups_awk scan "$conf") || ! read -r state anchors <<< "$scan"; then
+    echo "ERROR: NGINX_PQ_GROUPS: cannot read $conf"
+    return 1
+  fi
+  reason=$(nginx_pq_groups_unmet)
+  case "$state" in
+    managed)
+      if [[ -z "$reason" ]]; then
+        # keep; name any other group setting that overrides it somewhere
+        if recs=$(nginx_pq_groups_records); then
+          conflict=$(nginx_pq_groups_conflict "$recs")
+          [[ -z "$conflict" ]] || echo "NGINX_PQ_GROUPS: note: $conflict, which overrides the post-quantum line there"
+        fi
+        return 0
+      fi
+      echo "NGINX_PQ_GROUPS: removing the post-quantum ssl_ecdh_curve line from $conf: $reason"
+      nginx_pq_groups_edit remove && return 0
+      echo "ERROR: could not remove the '# centminmod-pq-groups' line from $conf"
+      return 1 ;;
+    duplicate)
+      echo "NGINX_PQ_GROUPS: removing duplicate post-quantum ssl_ecdh_curve lines from $conf"
+      nginx_pq_groups_edit remove && return 0
+      echo "ERROR: could not remove the '# centminmod-pq-groups' lines from $conf"
+      return 1 ;;
+    optout)
+      [[ "$NGINX_PQ_GROUPS" != [yY] ]] || echo "NGINX_PQ_GROUPS: the post-quantum line is commented out in $conf, left off"
+      return 0 ;;
+    user)
+      echo "NGINX_PQ_GROUPS: $conf has an edited, moved or commented-and-active '# centminmod-pq-groups' line, left alone: fix it by hand"
+      return 0 ;;
+  esac
+  # none: add the line only when every condition holds
+  [[ "$NGINX_PQ_GROUPS" = [yY] ]] || return 0
+  if [[ -n "$reason" ]]; then
+    echo "NGINX_PQ_GROUPS: post-quantum line not added: $reason"
+    return 0
+  fi
+  recs=$(nginx_pq_groups_records)
+  case $? in
+    1) nginx_pq_groups_warn "$recs" ' (nginx -T failed: scan of /usr/local/nginx/conf, may include files nginx does not load)'
+       echo "NGINX_PQ_GROUPS: post-quantum line not added: the current config fails nginx -t"
+       return 0 ;;
+    2) echo "NGINX_PQ_GROUPS: post-quantum line not added: could not scan the nginx config"
+       return 0 ;;
+  esac
+  nginx_pq_groups_warn "$recs"
+  if printf '%s\n' "$recs" | awk -F '\t' -v c="$conf" '$3 == "mark" && $1 != c { found = 1 } END { exit !found }'; then
+    echo "NGINX_PQ_GROUPS: a '# centminmod-pq-groups' line outside $conf, left alone: fix it by hand"
+    return 0
+  fi
+  conflict=$(nginx_pq_groups_conflict "$recs")
+  if [[ -n "$conflict" ]]; then
+    echo "NGINX_PQ_GROUPS: post-quantum line not added: $conflict"
+    return 0
+  fi
+  if [[ "$anchors" != 1 ]]; then
+    echo "NGINX_PQ_GROUPS: post-quantum line not added: $conf needs exactly one 'include /usr/local/nginx/conf/ssl_include.conf;' line of its own in http {}"
+    return 0
+  fi
+  if [[ "$NGINX_ALLOWOVERRIDE" != [yY] ]]; then
+    echo "NGINX_PQ_GROUPS: post-quantum line not added: NGINX_ALLOWOVERRIDE is not 'y'"
+    return 0
+  fi
+  if ! nginx_pq_groups_validate; then
+    echo "NGINX_PQ_GROUPS: post-quantum line not added: this nginx rejects it"
+    return 0
+  fi
+  nginx_pq_groups_edit add && echo "NGINX_PQ_GROUPS: added the post-quantum ssl_ecdh_curve line to $conf"
+  return 0
+}
+# NGINX_PQ_GROUPS helpers: end
+
 mercurial_check() {
   if [[ -f /usr/bin/hg && "$(hg version | head -n1 | grep -o '2.6')" = '2.6' ]]; then
     if [[ "$CENTOS_SEVEN" -eq '7' ]]; then

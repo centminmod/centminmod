@@ -611,6 +611,9 @@ geoipphp
     ngx_starttime=$(TZ=UTC date +%s.%N)
     countcpus
     detect_tlsonethree
+    # EL9 post-quantum line (NGINX_PQ_GROUPS); 1 only when nginx.conf is left
+    # in an unknown state
+    nginx_pq_groups_update || return 1
     run_after_nginx_install
     ngx_endtime=$(TZ=UTC date +%s.%N)
     run_after_nginx_install_time=$(echo "scale=2;$ngx_endtime - $ngx_starttime"|bc )

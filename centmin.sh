@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='539'
+SCRIPT_INCREMENTVER='540'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -700,6 +700,7 @@ AUTOHARDTUNE_NGINXBACKLOG='y' # on non-openvz systems, if enabled will override 
 USE_NGINXMAINEXTLOGFORMAT='n' # use default combined nginx log format instead of main_ext custom format for nginx amplify
 NGINX_ALLOWOVERRIDE='y'      # allow centmin mod to update nginx.conf setting defaults when the defaults are revised
 NGINX_SSLCACHE_ALLOWOVERRIDE='n' # dynamically tune nginx ssl_session_cache in /usr/local/nginx/conf/ssl_include.conf based on system detected memory
+NGINX_PQ_GROUPS='n'          # EL9.7+ only: add post-quantum (ML-KEM) key exchange to nginx.conf for menu 4 / install; see guides/cloudflare-post-quantum-origin.md
 NGINX_GZIP_MULTI_STATUS='n'  # enable HTTP Multi Status 207 gzip compression patch for Nextcloud etc https://trac.nginx.org/nginx/ticket/394
 NSD_INSTALL='n'              # Install NSD (DNS Server)
 NSD_VERSION='3.2.18'         # NSD Version
@@ -1097,7 +1098,7 @@ LIBRESSL_SWITCH='n'        # if set to 'y' it overrides OpenSSL as the default s
 LIBRESSL_VERSION='4.3.3'   # Use this version of LibreSSL http://www.libressl.org/
 
 # BoringSSL
-# not working yet just prep work
+# build path exists but is not verified; not needed for post-quantum key exchange
 BORINGSSL_SWITCH='n'       # if set to 'y' it overrides OpenSSL as the default static compiled option for Nginx server
 BORINGSSL_SHARED='y'       # build boringssl as shared library so nginx can dynamically compile boringssl
 BORINGSSL_DIR="/opt"
@@ -1914,7 +1915,7 @@ if [[ "$CENTOS_NINE" -eq '9' ]]; then
   MARIADB_INSTALLTENSIX='n'
   MARIADB_INSTALLTENELEVEN='y'
   MARIADB_INSTALLELEVENFOUR='n'
-  # use system OpenSSL 3.0.7 by default
+  # use system OpenSSL by default (3.0.7 on EL9.0-9.6, 3.5 on EL9.7+)
   OPENSSL_SYSTEM_USE='y'
 fi
 
@@ -1927,7 +1928,7 @@ if [[ "$CENTOS_TEN" -eq '10' ]]; then
   MARIADB_INSTALLTENSIX='n'
   MARIADB_INSTALLTENELEVEN='y'
   MARIADB_INSTALLELEVENFOUR='n'
-  # use system OpenSSL 3.5 by default
+  # use system OpenSSL by default (3.2 on EL10.0, 3.5 on EL10.1+)
   OPENSSL_SYSTEM_USE='y'
   IMAGEMAGICK_SEVEN='y'
   NGINX_PCRE_TWO='y'

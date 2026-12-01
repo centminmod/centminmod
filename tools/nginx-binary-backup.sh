@@ -194,6 +194,34 @@ bin_list() {
   fi
 }
 
+# An active NGINX_PQ_GROUPS line (ssl_ecdh_curve ... # centminmod-pq-groups),
+# in nginx.conf or moved into another config file, was written for an nginx
+# on the system OpenSSL 3.5+; an older or other-library binary can reject it.
+# Refuse a restore until every active copy is gone, or when the config cannot
+# be checked. acmetool's vhost backups are not loaded and are skipped.
+pq_groups_restore_check() {
+  local dir="$NGINXTOP_DIR/conf" hits rc
+  if [[ ! -r "$dir/nginx.conf" ]]; then
+    echo "ERROR: cannot read $dir/nginx.conf, restore refused"
+    return 1
+  fi
+  hits=$(grep -rnI --exclude-dir=acmevhostbackup 'centminmod-pq-groups' "$dir" 2>/dev/null)
+  rc=$?
+  if [[ "$rc" -gt 1 ]]; then
+    echo "ERROR: cannot scan $dir for NGINX_PQ_GROUPS lines, restore refused"
+    return 1
+  fi
+  hits=$(printf '%s\n' "$hits" | grep -v -e '^$' -e '^[^:]*:[0-9]*:[[:space:]]*#')
+  if [[ -n "$hits" ]]; then
+    echo "ERROR: active '# centminmod-pq-groups' ssl_ecdh_curve line(s), which an older or"
+    echo "non-OpenSSL nginx binary can reject:"
+    printf '%s\n' "$hits" | cut -c1-200 | sed 's/^/  /'
+    echo "Remove each whole line (or set NGINX_PQ_GROUPS='n' and run centmin.sh menu option 4"
+    echo "for the one in nginx.conf), then restore."
+    return 1
+  fi
+}
+
 bin_restore() {
     if [ "$1" ]; then
       backup_path="$1"
@@ -251,6 +279,10 @@ bin_restore() {
     fi # unattended
       if [[ "$is_correct" = [yY] ]]; then
         if [ -d "${backup_path}" ]; then
+          if ! pq_groups_restore_check; then
+            echo "--------------------------------------------------------"
+            return 1
+          fi
           # backup before restore
           bin_backup quiet
           echo
@@ -329,7 +361,7 @@ case $1 in
     bin_list
     ;;
   restore )
-    bin_restore $2
+    bin_restore "$2"
     ;;
   pattern )
     ;;

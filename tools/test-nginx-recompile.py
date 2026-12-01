@@ -15,6 +15,8 @@ backup = (root / "inc/nginx_backup.inc").read_text()
 mocks = r'''
 for fn in cecho funct_mktempfile perl_ipc_cmd_install gethtpasswdsh pagespeeduptasks install_gperftools installopenssl pcre_two_dir_check pcredir_check luajitinstall funct_nginxmodules check_requestscheme sar_call systemctl run_after_nginx_upgrade nginx_deprecate_httptwo_param clear_ps geoinccheck geoipphp mimefix pcre_check_nginx detect_tlsonethree gcc; do eval "$fn() { :; }"; done
 checkmap() { echo map >> "$work/trace"; }
+# the EL9 post-quantum helper: a failure (a needed removal) takes the install-stage rollback
+nginx_pq_groups_update() { echo pq >> "$work/trace"; [[ "$mode" != pqfail ]]; }
 checkgeoip() { :; }
 nginxbackup() { echo backup >> "$work/trace"; [[ "$mode" != backupfail ]]; }
 checknginxmodules() { [[ "$mode" != modulesfail ]]; }
@@ -112,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix="nginx-recompile-") as tmp:
     for mode in ("backupfail", "modulesfail", "compilerfail", "luajitfail", "zlibfail", "downloadfail",
                  "stagefail", "stagecleanfail", "stagedirfail", "stageempty", "stagerelative", "stageroot", "stageslashes", "stagesuccess",
                  "invalidcache", "freedownloadfail", "extractfail", "configurefail", "makefail", "patchfail", "installfail",
-                 "configtestfail", "restartfail", "usr2fail", "badnewpid", "samepid",
+                 "configtestfail", "pqfail", "restartfail", "usr2fail", "badnewpid", "samepid",
                  "badoldbin", "noworkers", "newstopping", "newdeath", "drainhang", "badoldpid",
                  "success", "live", "angie", "angielive", "angiestopping", "angiedrainhang", "freenginx", "invalidversion", "maintenanceonfail", "maintenanceofffail"):
         work = Path(tmp) / mode
@@ -141,9 +143,9 @@ with tempfile.TemporaryDirectory(prefix="nginx-recompile-") as tmp:
             assert result.returncode == {"stagefail": 7, "stagecleanfail": 13, "stagedirfail": 14}.get(mode, 1), (mode, result.returncode)
         if mode == "stagesuccess":
             assert trace.index("make install DESTDIR=") < trace.index("maintenance_on") < trace.index("make install\n"), trace
-        if mode in ("maintenanceonfail", "installfail", "configtestfail"):
+        if mode in ("maintenanceonfail", "installfail", "configtestfail", "pqfail"):
             assert "service nginx restart" not in trace and "kill -USR2" not in trace, (mode, trace)
-        recovered = ("maintenanceonfail", "installfail", "configtestfail", "restartfail", "usr2fail", "badnewpid",
+        recovered = ("maintenanceonfail", "installfail", "configtestfail", "pqfail", "restartfail", "usr2fail", "badnewpid",
                      "samepid", "badoldbin", "noworkers", "newstopping", "angiestopping", "newdeath", "badoldpid")
         if mode in recovered:
             # The previous build is restored and serving before maintenance is left;
@@ -165,6 +167,9 @@ with tempfile.TemporaryDirectory(prefix="nginx-recompile-") as tmp:
             assert trace.index("kill -WINCH 21") < trace.index("kill -QUIT 21") < trace.rindex("maintenance_off"), trace
         if expected_success:
             assert trace.index("make install") < trace.index("nginx -t"), (mode, trace)
+            assert trace.index("make install") < trace.index("pq\n") < trace.index("nginx -t"), (mode, trace)
+        if mode == "pqfail":
+            assert trace.index("make install") < trace.index("pq\n"), trace
         if mode in ("live", "angielive"):
             assert trace.index("nginx -t") < trace.index("kill -USR2 21") < trace.index("kill -WINCH 21") < trace.index("kill -QUIT 21"), trace
         if mode == "freenginx":
