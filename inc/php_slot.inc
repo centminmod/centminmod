@@ -26,8 +26,9 @@ PHP_SLOT_BRANCHES='72 73 74 80 81 82 83 84 85 86'
 # signals php_slot_build handles, and that its rollback and commit step ignore
 PHP_SLOT_SIGS='INT TERM HUP TSTP QUIT'
 # PECL extensions phpslot can build into a slot, in build order: igbinary comes before
-# redis, which can use it
-PHP_SLOT_EXTS='igbinary redis memcache memcached imagick mailparse timezonedb'
+# redis, which can use it. Each is <name>.so, loaded by <name>.ini in the slot's scan dir
+# (ioncube.ini loads the ionCube loader, copied to ioncube.so, with zend_extension)
+PHP_SLOT_EXTS='igbinary redis memcache memcached imagick mailparse timezonedb mongodb swoole zopfli brotli lz4 lzf zstd mcrypt ioncube'
 
 php_slot_msg() {
   cecho "phpslot: $*" $boldgreen
@@ -519,8 +520,8 @@ php_slot_remove() {
   # the registry goes before the includes, so a sync running meanwhile cannot make them again
   rm -f "$slot_reg"
   [[ "$ours" != y ]] || rm -rf "$slot_prefix" "$slot_prefix.phpslot-prev" "$slot_scandir.phpslot-prev" "$PHP_SLOT_REG_DIR/.$xy.tx" "$PHP_SLOT_REG_DIR/.$xy.tx.new"
-  # the slot's PECL extension build trees (php_slot_extensions)
-  rm -rf "$slot_scandir" "$slot_logdir" "${DIR_TMP:-/svr-setup}/phpslot$xy-ext"
+  # the slot's PECL extension build trees (php_slot_extensions) and phpslot ext's stand-in ccache
+  rm -rf "$slot_scandir" "$slot_logdir" "${DIR_TMP:-/svr-setup}/phpslot$xy-ext" "${DIR_TMP:-/svr-setup}/phpslot$xy-nocache"
   (( ${#clones[@]} == 0 )) || rm -f "${clones[@]}"
   php_slot_ports_apply
   php_libs_lock_warn
@@ -701,13 +702,24 @@ php_slot_render_logrotate() {
   chmod 0644 "$tmp" && mv -f "$tmp" "$slot_logrotate"
 }
 
-# the phpslot PECL extensions the slot's scan dir enables
+# the phpslot PECL extensions the slot's scan dir enables; "parked" adds those whose ini a build
+# set aside as <name>.ini.missing-so (its .so was gone), which the next build restores
 php_slot_ext_enabled() {
   local e list=''
   for e in $PHP_SLOT_EXTS; do
-    [[ -f "$slot_scandir/$e.ini" ]] && list+="${list:+ }$e"
+    [[ -f "$slot_scandir/$e.ini" || ( "${1:-}" = parked && -f "$slot_scandir/$e.ini.missing-so" ) ]] && list+="${list:+ }$e"
   done
   printf '%s\n' "$list"
+}
+
+# DIR NAME: the ini file of a phpslot extension in a scan dir, <name>.ini or a parked
+# <name>.ini.missing-so; status 1 when there is neither
+php_slot_ext_inifile() {
+  local f
+  for f in "$1/$2.ini" "$1/$2.ini.missing-so"; do
+    [[ ! -e "$f" ]] || { printf '%s\n' "$f"; return 0; }
+  done
+  return 1
 }
 
 # the registry's EXTENSIONS list, one space between names; status 1 for a slot registered
@@ -727,14 +739,14 @@ php_slot_ext_recorded() {
   printf '%s\n' "$list"
 }
 
-# phpslot ext add|remove NAME: the recorded list (or what the scan dir enables, on a slot
-# registered before) with NAME added or taken out, in build order
+# phpslot ext add|remove NAME: the recorded list (or what the scan dir enables or has parked,
+# on a slot registered before) with NAME added or taken out, in build order
 php_slot_ext_change() {
   local op=$1 name=$2 cur e list='' rc
   cur=$(php_slot_ext_recorded); rc=$?
   case "$rc" in
     0) ;;
-    1) cur=$(php_slot_ext_enabled) ;;
+    1) cur=$(php_slot_ext_enabled parked) ;;
     *) php_slot_fail "could not read the EXTENSIONS list in $slot_reg"; return 1 ;;
   esac
   if [[ "$op" = add ]]; then
@@ -995,7 +1007,7 @@ php_slot_build() {
       exts=$(php_slot_ext_recorded); rc=$?
       case "$rc" in
         0) ;;
-        1) exts=$(php_slot_ext_enabled); exts="@toggles${exts:+ $exts}" ;;
+        1) exts=$(php_slot_ext_enabled parked); exts="@toggles${exts:+ $exts}" ;;
         *) php_slot_fail "could not read the EXTENSIONS list in $slot_reg"; return 1 ;;
       esac ;;
     ext)
@@ -1071,7 +1083,7 @@ php_slot_build() {
 # phpslot ext XY add NAME: rebuild the slot's extensions with NAME added.
 # phpslot ext XY remove NAME: take NAME out of the slot, without a rebuild
 php_slot_ext() {
-  local arg=${1:-} op=${2:-} name=${3:-} nargs=$# xy ver e rec rc
+  local arg=${1:-} op=${2:-} name=${3:-} nargs=$# xy ver e rec rc why vid
   if [[ "$arg" =~ ^[0-9]{2}$ ]]; then
     xy=$arg
   elif [[ "$arg" =~ ^([78])\.([0-9])(\.[0-9]+)?$ ]]; then
@@ -1094,12 +1106,15 @@ php_slot_ext() {
     php_slot_recovery_hint
     return 1
   fi
+  # which extensions build on this PHP: a number, or nothing is decided here
+  vid=$("$slot_prefix/bin/php" -n -r 'echo PHP_VERSION_ID;' 2>/dev/null)
+  [[ "$vid" =~ ^[0-9]+$ ]] || { php_slot_fail "$slot_prefix/bin/php did not report its PHP_VERSION_ID: run this again"; return 1; }
   if [[ "$nargs" -eq 1 ]]; then
     # an ext change or upgrade running now takes the inis out while it rebuilds them
     php_slot_lock || return 1
     rec=$(php_slot_ext_recorded); case $? in
       0) ;;
-      1) rec=$(php_slot_ext_enabled)
+      1) rec=$(php_slot_ext_enabled parked)
          echo "slot $xy was registered before phpslot built PECL extensions: the next phpslot upgrade builds the ones menu 5 turns on plus those listed here, unless a phpslot ext change records this list first" ;;
       *) php_slot_fail "could not read the EXTENSIONS list in $slot_reg"; return 1 ;;
     esac
@@ -1107,34 +1122,54 @@ php_slot_ext() {
     rc=0
     for e in $rec; do
       # the slot's own ini set, whatever the caller's shell points PHP at
-      env -u PHPRC -u PHP_INI_SCAN_DIR "$slot_prefix/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$e" >/dev/null 2>&1
+      env -u PHPRC -u PHP_INI_SCAN_DIR "$slot_prefix/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$(php_slot_ext_module "$e")" >/dev/null 2>&1
       case $? in
         0) printf '  %-11s loaded\n' "$e" ;;
-        3) printf '  %-11s NOT LOADED\n' "$e" ;;
+        3) if [[ ! -e "$slot_scandir/$e.ini" && -e "$slot_scandir/$e.ini.missing-so" ]]; then
+             printf '  %-11s NOT LOADED (parked as %s.ini.missing-so: the next phpslot upgrade rebuilds it)\n' "$e" "$e"
+           else
+             printf '  %-11s NOT LOADED\n' "$e"
+           fi ;;
         *) printf '  %-11s UNKNOWN (the slot php failed to run)\n' "$e"; rc=1 ;;
       esac
     done
-    echo "phpslot can build: $PHP_SLOT_EXTS"
+    rec=''
+    for e in $PHP_SLOT_EXTS; do php_slot_ext_unsupported "$e" "$vid" "${ver%.*}" >/dev/null || rec+="${rec:+ }$e"; done
+    echo "phpslot can build for PHP ${ver%.*}: $rec"
     return "$rc"
   fi
   [[ "$op" = add || "$op" = remove ]] || { php_slot_usage; return 1; }
   # one name, matched whole: 'redis memcache' must not pass as two adjacent names
   for e in $PHP_SLOT_EXTS; do [[ "$name" = "$e" ]] && break; done
   [[ "$name" = "$e" ]] || { php_slot_fail "'$name' is not a PECL extension phpslot can build: $PHP_SLOT_EXTS"; return 1; }
+  # refused here, before any copy, with or without its ini: no release of it builds on this PHP
+  # (memcache, mcrypt and swoole on PHP 8.6, swoole before 8.1, ionCube on 8.0 and 8.5+)
+  if [[ "$op" = add ]] && why=$(php_slot_ext_unsupported "$name" "$vid" "${ver%.*}"); then
+    php_slot_fail "$why"
+    return 1
+  fi
+  # a slot registered before phpslot built extensions records its scan dir's list on this
+  # change: an ini there of an extension with no release for this PHP (built by hand) would be
+  # recorded and fail every later build, so it is taken out first. Removing one such extension
+  # is always allowed (any other one recorded with the rest is then taken out the same way)
+  php_slot_ext_recorded >/dev/null 2>&1
+  if [[ $? -eq 1 ]] && ! { [[ "$op" = remove ]] && php_slot_ext_unsupported "$name" "$vid" "${ver%.*}" >/dev/null; }; then
+    for e in $(php_slot_ext_enabled parked); do
+      [[ "$e" != "$name" ]] || continue
+      why=$(php_slot_ext_unsupported "$e" "$vid" "${ver%.*}") || continue
+      php_slot_fail "$why, but $(php_slot_ext_inifile "$slot_scandir" "$e") is there: take it out first with: centmin-cli.sh phpslot ext $xy remove $e"
+      return 1
+    done
+  fi
   if [[ "$op" = add && ! -e "$slot_scandir/$name.ini" ]]; then
     # a module of that name the slot already loads (built by hand, from another ini) is not
     # phpslot's to replace: a second copy would load twice
-    env -u PHPRC -u PHP_INI_SCAN_DIR "$slot_prefix/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$name" >/dev/null 2>&1
+    env -u PHPRC -u PHP_INI_SCAN_DIR "$slot_prefix/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$(php_slot_ext_module "$name")" >/dev/null 2>&1
     case $? in
       0) php_slot_fail "slot $xy already loads $name from another ini file: remove that line and its .so first, or keep it as it is"; return 1 ;;
       3) ;;
       *) php_slot_fail "could not check whether slot $xy already loads $name ($slot_prefix/bin/php failed to run)"; return 1 ;;
     esac
-    # refused here, before any copy: memcache has no release for PHP 8.6 yet
-    if [[ "$name" = memcache ]] && (( $("$slot_prefix/bin/php" -n -r 'echo PHP_VERSION_ID;' 2>/dev/null || echo 0) >= ${PHPMEMCACHE_MAXVERNUM:-80600} )); then
-      php_slot_fail "memcache is not built for PHP ${ver%.*} (no upstream support yet); memcached is"
-      return 1
-    fi
   fi
   php_slot_build ext "$ver" "$op" "$name"
 }
@@ -1347,10 +1382,70 @@ php_slot_ext_toggled() {
       imagick) on=$PHPIMAGICK ;;
       mailparse) on=$PHPMAILPARSE ;;
       timezonedb) on=$PHPTIMEZONEDB ;;
+      mongodb) on=$PHPMONGODB ;;
+      swoole) on=$PHPSWOOLE ;;
+      zopfli) on=$PHPZOPFLI ;;
+      brotli) on=$PHP_BROTLI ;;
+      lz4) on=$PHP_LZFOUR ;;
+      lzf) on=$PHP_LZF ;;
+      zstd) on=$PHP_ZSTD ;;
+      mcrypt) on=$PHP_MCRYPTPECL ;;
+      ioncube) on=$PHPIONCUBE ;;
     esac
     [[ "$on" = [yY] ]] && list+="${list:+ }$e"
   done
   printf '%s\n' "$list"
+}
+
+# the module name PHP reports for a phpslot extension (extension_loaded, php -m)
+php_slot_ext_module() {
+  case "$1" in
+    ioncube) printf '%s\n' 'ionCube Loader' ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+# NAME VERNUM X.Y: an extension with no release that builds on this PHP (the menu 5
+# installers skip it the same way) prints why; status 1 when it builds
+php_slot_ext_unsupported() {
+  local e=$1 vernum=$2 mver=$3
+  # a slot php that did not run gives no number: nothing is refused here, the build checks again
+  [[ "$vernum" =~ ^[0-9]+$ ]] || return 1
+  case "$e" in
+    memcache)
+      (( vernum >= ${PHPMEMCACHE_MAXVERNUM:-80600} )) && { echo "memcache is not built for PHP $mver (no upstream support yet); memcached is"; return 0; } ;;
+    swoole)
+      (( vernum >= ${PHPSWOOLE_MAXVERNUM:-80600} )) && { echo "swoole is not built for PHP $mver (no upstream support yet)"; return 0; }
+      # 5.0.0-6.1.11 and 6.2.0-6.2.4 let a request delete files; the fixed releases need PHP 8.1+
+      (( vernum < 80100 )) && { echo "swoole is not built for PHP $mver: the releases with the upload file deletion fix (6.1.12+, 6.2.5+) need PHP 8.1 or newer"; return 0; } ;;
+    mcrypt)
+      (( vernum >= ${PHPMCRYPT_MAXVERNUM:-80600} )) && { echo "mcrypt is not built for PHP $mver (no upstream support yet)"; return 0; } ;;
+    ioncube)
+      (( vernum >= 80600 )) && { echo "ionCube has no loader for PHP $mver yet"; return 0; }
+      # ionCube ships an 8.5 loader, but addons/ioncube.sh does not install it for 8.5 yet
+      (( vernum >= 80500 )) && { echo "ionCube is not installed for PHP $mver yet: addons/ioncube.sh skips PHP $mver for the primary PHP too"; return 0; }
+      (( vernum >= 80000 && vernum < 80100 )) && { echo "ionCube has no loader for PHP 8.0"; return 0; } ;;
+  esac
+  return 1
+}
+
+# mcrypt and the ionCube loader: the menu 5 addon scripts, which run as programs of their own
+# and take the slot's php-config, prefix, scan dir and build dir from these
+php_slot_addon() {
+  local script=$1; shift
+  [[ -x "$script" ]] || { echo "PHP slot $CMM_PHP_SLOT: $script is missing"; return 1; }
+  CMM_PHP_CONFIG=$CMM_PHP_CONFIG CMM_PHP_PREFIX=$CMM_PHP_PREFIX CONFIGSCANDIR=$CONFIGSCANDIR DIR_TMP=$DIR_TMP \
+    "$script" "$@"
+}
+
+php_slot_mcrypt() {
+  local mver=$1 v=80
+  [[ "$mver" != 7.[234] ]] || v=${mver/./}
+  [[ -x "$CM_INSTALLDIR/addons/php$v-mcrypt.sh" ]] || { echo "PHP slot $CMM_PHP_SLOT: $CM_INSTALLDIR/addons/php$v-mcrypt.sh is missing"; return 1; }
+  # libmcrypt is installed when missing, as menu 5 does; with libmcrypt installed, a slot adds
+  # only its -devel headers at that version (php_mcrypt_libs)
+  php_mcrypt_libs || return 1
+  php_slot_addon "$CM_INSTALLDIR/addons/php$v-mcrypt.sh" menu
 }
 
 # a phpslot extension a best-effort build left out (skipped, failed or not loadable): take
@@ -1392,7 +1487,7 @@ php_slot_ext_dir() {
 # slot registered before phpslot built extensions already enables, is best effort: one that
 # is skipped or fails is left out with a hint, and the PHP build goes on
 php_slot_extensions() {
-  local req=${CMM_PHP_SLOT_EXTS-@toggles} want='' e ext_dir ver mver vernum out rc built='' skipped='' failed='' strict=y what toks=() seeds=''
+  local req=${CMM_PHP_SLOT_EXTS-@toggles} want='' e ext_dir ver mver vernum out rc built='' skipped='' failed='' strict=y what why toks=() seeds=''
   read -ra toks <<< "$req"
   if [[ "${toks[0]:-}" = @toggles ]]; then
     strict=n
@@ -1418,7 +1513,7 @@ php_slot_extensions() {
     for e in $req; do
       if [[ "$seeds" != *" $e "* && ! -e "$CONFIGSCANDIR/$e.ini" && ! -e "$CONFIGSCANDIR/$e.ini.missing-so" ]]; then
         rc=0
-        [[ -e "$ext_dir/$e.so" ]] || { "$CMM_PHP_PREFIX/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$e" >/dev/null 2>&1; rc=$?; }
+        [[ -e "$ext_dir/$e.so" ]] || { "$CMM_PHP_PREFIX/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$(php_slot_ext_module "$e")" >/dev/null 2>&1; rc=$?; }
         if [[ "$rc" -eq 0 ]]; then
           cecho "phpslot: PHP slot $CMM_PHP_SLOT: $e is there but was not built by phpslot (there is no $e.ini): left as it is. To have phpslot build $e instead, delete its .so and the ini line that loads it, then run: centmin-cli.sh phpslot ext $CMM_PHP_SLOT add $e" $boldyellow
           continue
@@ -1435,12 +1530,20 @@ php_slot_extensions() {
   mver=${ver%.*}
   vernum=$("$CMM_PHP_CONFIG" --vernum 2>/dev/null)
   [[ "$(php_slot_branch "$ver")" = "$CMM_PHP_SLOT" && "$vernum" =~ ^[0-9]+$ ]] || { php_slot_fail "$CMM_PHP_CONFIG reports '$ver', not a PHP release of slot $CMM_PHP_SLOT"; return 1; }
-  # memcache has no release for this PHP yet (the menu 5 installer skips it the same way)
-  if [[ " $want " = *" memcache "* ]] && (( vernum >= ${PHPMEMCACHE_MAXVERNUM:-80600} )); then
-    [[ "$strict" = n ]] || { php_slot_fail "PHP slot $CMM_PHP_SLOT: memcache is not built for PHP $mver (no upstream support yet); memcached is"; return 1; }
-    echo "PHP slot $CMM_PHP_SLOT: memcache is not built for PHP $mver (no upstream support yet); memcached is"
-    want=" $want "; want=${want/ memcache / }; want=${want# }; want=${want% }
-  fi
+  # an extension with no release for this PHP yet (the menu 5 installers skip it the same way):
+  # a best-effort build says so and goes on. One in the slot's own list, or one that already has
+  # its <name>.ini (built by hand on a slot registered before phpslot built extensions), is never
+  # deleted for it: the build stops, the slot is put back, and phpslot ext remove takes it out
+  for e in $want; do
+    why=$(php_slot_ext_unsupported "$e" "$vernum" "$mver") || continue
+    what=$(php_slot_ext_inifile "$CONFIGSCANDIR" "$e") || what=''
+    if [[ "$strict" = y || -n "$what" ]]; then
+      php_slot_fail "PHP slot $CMM_PHP_SLOT: $why${what:+, but $what is there}: take it out with: centmin-cli.sh phpslot ext $CMM_PHP_SLOT remove $e, then run this again"
+      return 1
+    fi
+    echo "PHP slot $CMM_PHP_SLOT: $why"
+    want=" $want "; want=${want/ $e / }; want=${want# }; want=${want% }
+  done
   # the wanted extensions are rebuilt against this PHP; a phpslot extension (one with its
   # <name>.ini) a best-effort build no longer wants goes with its .so. A .so that another ini
   # loads, with no <name>.ini, is not phpslot's and stays (the parent keeps copies to restore on
@@ -1465,6 +1568,7 @@ php_slot_extensions() {
   local REDISPHP_GIT=$REDISPHP_GIT PHPREDIS_IGBINARY=$PHPREDIS_IGBINARY PHP_PIE_INSTALL=n
   local DIR_TMP="${DIR_TMP:-/svr-setup}/phpslot$CMM_PHP_SLOT-ext"
   local IGBINARY_INSTALL=n PHPREDIS=n PHP_MEMCACHE=n PHP_MEMCACHED=n PHPIMAGICK=n PHPMAILPARSE=n PHPTIMEZONEDB=n
+  local PHPMONGODB=n PHPSWOOLE=n PHPZOPFLI=n PHP_BROTLI=n PHP_LZFOUR=n PHP_LZF=n PHP_ZSTD=n PHP_MCRYPTPECL=n PHPIONCUBE=n
   rm -rf "$DIR_TMP" || return 1
   if [[ -z "$want" ]]; then
     echo "PHP slot $CMM_PHP_SLOT: no PECL extensions to build"
@@ -1483,6 +1587,15 @@ php_slot_extensions() {
       imagick) PHPIMAGICK=y ;;
       mailparse) PHPMAILPARSE=y ;;
       timezonedb) PHPTIMEZONEDB=y ;;
+      mongodb) PHPMONGODB=y ;;
+      swoole) PHPSWOOLE=y ;;
+      zopfli) PHPZOPFLI=y ;;
+      brotli) PHP_BROTLI=y ;;
+      lz4) PHP_LZFOUR=y ;;
+      lzf) PHP_LZF=y ;;
+      zstd) PHP_ZSTD=y ;;
+      mcrypt) PHP_MCRYPTPECL=y ;;
+      ioncube) PHPIONCUBE=y ;;
     esac
   done
   for e in $want; do
@@ -1497,6 +1610,15 @@ php_slot_extensions() {
       imagick) ( imagickinstall ) ;;
       mailparse) ( mailparseinstall ) ;;
       timezonedb) ( phptimezonedb_install ) ;;
+      mongodb) ( mongodbinstall ) ;;
+      swoole) ( swooleinstall ) ;;
+      zopfli) ( zopfliinstall ) ;;
+      brotli) ( php_ext_brotli ) ;;
+      lz4) ( php_ext_lzfour ) ;;
+      lzf) ( php_ext_lzf ) ;;
+      zstd) ( php_ext_zstd ) ;;
+      mcrypt) ( php_slot_mcrypt "$mver" ) ;;
+      ioncube) ( php_slot_addon "$CM_INSTALLDIR/addons/ioncube.sh" ) ;;
     esac && continue
     what=$e
     [[ "$e" != memcache || " $want " != *" memcached "* ]] || what=memcache/memcached
@@ -1524,7 +1646,7 @@ php_slot_extensions() {
   for e in $want; do
     out=''
     if [[ " $failed " != *" $e "* && -f "$CONFIGSCANDIR/$e.ini" ]]; then
-      out=$("$CMM_PHP_PREFIX/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$e" 2>&1); rc=$?
+      out=$("$CMM_PHP_PREFIX/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$(php_slot_ext_module "$e")" 2>&1); rc=$?
       if [[ "$rc" -eq 0 ]]; then
         built+="${built:+ }$e"
         continue
@@ -1564,17 +1686,18 @@ php_slot_extensions() {
 # kept extension (CMM_PHP_SLOT_EXTS) that did not load before is only reported, so two broken
 # extensions never block each other's removal
 php_slot_ext_remove_files() {
-  local name=$1 e ext_dir rc before after m
+  local name=$1 e ext_dir rc before after m module
   for e in $PHP_SLOT_EXTS; do [[ "$name" = "$e" ]] && break; done
   [[ "$name" = "$e" ]] || { php_slot_fail "'$name' is not a PECL extension phpslot builds"; return 1; }
+  module=$(php_slot_ext_module "$name")
   ext_dir=$(php_slot_ext_dir) || return 1
   before=$("$CMM_PHP_PREFIX/bin/php" -m 2>/dev/null) || { php_slot_fail "PHP slot $CMM_PHP_SLOT: could not list its loaded modules ($CMM_PHP_PREFIX/bin/php -m failed)"; return 1; }
   for e in ${CMM_PHP_SLOT_EXTS-}; do
-    grep -qixF -- "$e" <<< "$before" ||
+    grep -qixF -- "$(php_slot_ext_module "$e")" <<< "$before" ||
       cecho "phpslot: PHP slot $CMM_PHP_SLOT: $e does not load now, before $name is removed: rebuild the slot with phpslot upgrade once its cause is fixed" $boldyellow
   done
   rm -f "$CONFIGSCANDIR/$name.ini" "$CONFIGSCANDIR/$name.ini.missing-so" || { php_slot_fail "PHP slot $CMM_PHP_SLOT: could not remove $name.ini"; return 1; }
-  "$CMM_PHP_PREFIX/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$name" >/dev/null 2>&1; rc=$?
+  "$CMM_PHP_PREFIX/bin/php" -r 'exit(extension_loaded($argv[1]) ? 0 : 3);' -- "$module" >/dev/null 2>&1; rc=$?
   if [[ "$rc" -eq 0 ]]; then
     php_slot_fail "PHP slot $CMM_PHP_SLOT: $name still loads from another file in $CONFIGSCANDIR or $CMM_PHP_INI: remove that line first"
     return 1
@@ -1585,9 +1708,13 @@ php_slot_ext_remove_files() {
   rm -f "$ext_dir/$name.so" || { php_slot_fail "PHP slot $CMM_PHP_SLOT: could not remove $ext_dir/$name.so"; return 1; }
   after=$("$CMM_PHP_PREFIX/bin/php" -m 2>/dev/null) || { php_slot_fail "PHP slot $CMM_PHP_SLOT: $CMM_PHP_PREFIX/bin/php -m fails without $name"; return 1; }
   # php -m lists module names, one per line, under [PHP Modules] and [Zend Modules] headings;
-  # a startup warning line is not a module
+  # a startup warning line is not a module. The ionCube loader is listed under both headings:
+  # "ionCube Loader", and as a Zend extension "the ionCube PHP Loader", maybe followed by
+  # " + ionCube24" or a " (...)" note
+  local mre='^[A-Za-z0-9_][A-Za-z0-9_ .+()-]*$'
   while IFS= read -r m; do
-    [[ "$m" =~ ^[A-Za-z0-9_][A-Za-z0-9_\ .-]*$ && "${m,,}" != "${name,,}" ]] || continue
+    [[ "$m" =~ $mre && "${m,,}" != "${module,,}" ]] || continue
+    [[ "$name" != ioncube || ! ( "${m,,}" = "the ioncube php loader" || "${m,,}" = "the ioncube php loader +"* || "${m,,}" = "the ioncube php loader ("* ) ]] || continue
     grep -qixF -- "$m" <<< "$after" ||
       { php_slot_fail "PHP slot $CMM_PHP_SLOT: $m no longer loads without $name: remove $m first"; return 1; }
   done <<< "$before"
@@ -1603,10 +1730,14 @@ php_slot_ext_only() {
     y)
       check_devtoolset_php
       enable_devtoolset "$CLANG_PHP" || return $?
-      # phpslot ext skips ccacheinstall: compile without the ccache wrapper when it is missing
+      # phpslot ext skips ccacheinstall, and each installer's enable_devtoolset sets CC="ccache
+      # gcc" again: with no ccache installed, a pass-through ccache goes first on PATH (under the
+      # build dir: /tmp may be noexec). Made new each run, so a link left there is never followed
       if ! command -v ccache >/dev/null 2>&1; then
-        CC=${CC#ccache } CXX=${CXX#ccache }
-        export CC CXX
+        local nocache="${DIR_TMP:-/svr-setup}/phpslot$CMM_PHP_SLOT-nocache"
+        rm -rf "$nocache" && mkdir "$nocache" && printf '#!/bin/sh\nexec "$@"\n' > "$nocache/ccache" && chmod 755 "$nocache/ccache" ||
+          { php_slot_fail "could not set up a build without ccache in $nocache"; return 1; }
+        export PATH="$nocache:$PATH"
       fi
       php_upgrade_stage=install
       # no orphan-ini sweep here: it can rename an administrator's zz-*.ini whole

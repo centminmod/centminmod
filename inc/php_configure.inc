@@ -2299,7 +2299,9 @@ if [[ "$CENTOS_SEVEN" = '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9'
     PDOPGSQL_OPT=""
   fi
 
-  if [ ! -f /usr/bin/libmcrypt-config ]; then
+  # (a PHP slot is PHP 7.2+, where mcrypt is not a configure option: its mcrypt PECL build adds
+  # libmcrypt-devel at the installed libmcrypt's version through php_mcrypt_libs instead)
+  if [[ -z "${CMM_PHP_SLOT:-}" ]] && [ ! -f /usr/bin/libmcrypt-config ]; then
 
     # double check mcrypt has been installed
     CHECKMCRYPT='libmcrypt libmcrypt-devel'

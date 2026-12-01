@@ -41,6 +41,15 @@ INSTALLERS = (
     "inc/imagick_install.inc",
     "inc/mailparse.inc",
     "inc/timezonedb.inc",
+    "inc/mongodb.inc",
+    "inc/swoole.inc",
+    "inc/zopfli.inc",
+    "inc/compress_php.inc",
+    "addons/php72-mcrypt.sh",
+    "addons/php73-mcrypt.sh",
+    "addons/php74-mcrypt.sh",
+    "addons/php80-mcrypt.sh",
+    "addons/ioncube.sh",
 )
 # every ${CMM_*:-default} in existing code must fall back to today's literal
 DEFAULTS = {
@@ -277,7 +286,10 @@ def check_slot_wiring():
     # phpslot ext (EXTONLY set) skips the CSF, ccache and package setup of the phpupgrade case
     # (ccache only for ext add, which compiles with the "ccache gcc" enable_devtoolset selects)
     assert cli.count('"${CMM_PHP_SLOT_EXTONLY:-n}" = n ) ]]; then\n        ccacheinstall\n') == 1
-    assert "CC=${CC#ccache } CXX=${CXX#ccache }" in read(SLOT_INC)
+    # with no ccache, the installers' enable_devtoolset ("ccache gcc") runs a pass-through ccache
+    assert "printf '#!/bin/sh\\nexec \"$@\"\\n' > \"$nocache/ccache\"" in read(SLOT_INC) and 'export PATH="$nocache:$PATH"' in read(SLOT_INC)
+    # a slot never deletes a swoole_async.ini (menu 5 removes the primary's old one)
+    assert 'if [ -z "${CMM_PHP_SLOT:-}" ] && [ -f "${CONFIGSCANDIR}/swoole_async.ini" ]; then' in read("inc/swoole.inc")
     assert cli.count('"${CMM_PHP_SLOT_EXTONLY:-n}" = n ) ]]; then\n        yuminstall\n') == 1
     assert '[[ -n "${CMM_PHP_SLOT:-}" && "${CMM_PHP_SLOT_EXTONLY:-n}" != n ]] || csftweaks' in cli
     # a slot never builds from the memcached 2.2.0 tarball (PHP 8: git, PHP 7: the 3.x release)
@@ -290,6 +302,35 @@ def check_slot_wiring():
     # phpslot ext add runs no orphan-ini sweep (it can rename an administrator's zz-*.ini)
     ext_only_fn = read(SLOT_INC).split("php_slot_ext_only() {", 1)[1].split("\n}\n", 1)[0]
     assert "php_ext_orphan_ini_disable" not in ext_only_fn
+    # a slot build installs no command line tool and rebuilds no system library for an extension
+    # that bundles its own copy (zstd, lz4, lzf, zopfli)
+    cp_src = read("inc/compress_php.inc")
+    assert '[[ -n "${CMM_PHP_SLOT:-}" ]] || zstdinstall' in cp_src
+    assert 'if [[ -z "${CMM_PHP_SLOT:-}" ]]; then\n    pushd "$DIR_TMP"\n    rm -rf lz4 \n' in cp_src
+    assert 'if [[ ! -f /usr/bin/lzf && -z "${CMM_PHP_SLOT:-}" ]]; then\n      yum -y -q install liblzf' in cp_src
+    assert 'if [[ ! -f /usr/bin/zopfli && -z "${CMM_PHP_SLOT:-}" ]]; then' in read("inc/zopfli.inc")
+    # no installer a slot runs names the primary's phpize, php-config, php or scan dir outright
+    # (php_ext_zopfli in compress_php.inc has no caller: zopfliinstall builds zopfli)
+    for rel in ("inc/mongodb.inc", "inc/swoole.inc", "inc/zopfli.inc", "inc/compress_php.inc"):
+        src = read(rel)
+        if "php_ext_zopfli() {" in src:
+            head, rest = src.split("php_ext_zopfli() {", 1)
+            src = head + rest.split("\n}\n", 1)[1]
+        for l in src.split("\n"):
+            if l.lstrip().startswith("#"):
+                continue
+            assert not re.search(r"(?<![-{])/usr/local/bin/(phpize|php-config|php)\b", l), (rel, l)
+            assert not re.search(r"(^|[\s;(])(phpize|php) ", l.split("#")[0].strip() + " ") or "CMM_PHP_PREFIX" in l, (rel, l)
+    for rel in ("addons/php72-mcrypt.sh", "addons/php73-mcrypt.sh", "addons/php74-mcrypt.sh", "addons/php80-mcrypt.sh", "addons/ioncube.sh"):
+        src = read(rel)
+        assert "/etc/centminmod/php.d" not in src.replace("if [[ -z \"${CMM_PHP_SLOT:-}\" ]]; then\n  CONFIGSCANDIR='/etc/centminmod/php.d'", "").replace(
+            "IONCUBE_PHPCONFIG=php-config IONCUBE_SCANDIR='/etc/centminmod/php.d'", ""), rel
+        assert '[[ -n "${CMM_PHP_SLOT:-}" || "$CMM_PHPFPM_RESTART_DEFERRED" = y ]] || systemctl restart php-fpm' in src, rel
+    # a slot's PHP configure step installs no libmcrypt (unpinned there); the mcrypt build pins it
+    assert 'if [[ -z "${CMM_PHP_SLOT:-}" ]] && [ ! -f /usr/bin/libmcrypt-config ]; then' in read("inc/php_configure.inc")
+    # menu 5 and a slot share the libmcrypt install (installed when missing)
+    up = read("inc/php_upgrade.inc")
+    assert up.count("php_mcrypt_libs() {") == 1 and "if [[ \"$PHP_MCRYPTPECL\" = [yY] ]] && ! php_mcrypt_libs; then" in up
     ok("php_slot.inc is sourced by centmin.sh and centmin-cli.sh; only phpupgrade keeps CMM_PHP_SLOT; ext runs skip package setup")
 
 
@@ -449,7 +490,7 @@ def build_env(tmp, child_rc, activate_rc, active=False, child_extra="", activate
     (pfx / "sbin" / "php-fpm").write_text("old build\n")
     (pfx / "sbin" / "php-fpm").chmod(0o755)
     # the live slot's php reports the recorded version, or does not run at all
-    (pfx / "bin" / "php").write_text("#!/bin/sh\necho 7.4.32\n" if live else "#!/bin/sh\nexit 1\n")
+    (pfx / "bin" / "php").write_text("#!/bin/sh\ncase \"$*\" in *PHP_VERSION_ID*) echo 70432 ;; *) echo 7.4.32 ;; esac\n" if live else "#!/bin/sh\nexit 1\n")
     (pfx / "bin" / "php").chmod(0o755)
     (scan / "zendopcache.ini").write_text("old ini\n")
     (Path(tmp, "74.conf")).write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\n")
@@ -551,6 +592,7 @@ def check_remove():
         # dir next to the unit file, the PECL build dir and the marker
         (t / "php74-fpm.service.d").mkdir()
         (t / "phpslot74-ext").mkdir()
+        (t / "phpslot74-nocache").mkdir()
         (t / ".74.tx").write_text("SLOT=74\n")
         # an unfinished upgrade's copies hold the last good settings: they go into the archive
         (t / "php74.d.phpslot-prev").mkdir()
@@ -563,7 +605,7 @@ def check_remove():
         listing = subprocess.run(["tar", "tzf", str(sorted(arch)[-1])], stdout=subprocess.PIPE, encoding="utf-8").stdout
         assert "php74.d.phpslot-prev/zz-good.ini" in listing and ".74.tx" in listing, listing
         for gone in (pfx, t / "php74.d", t / "74.conf", t / "php74-fpm.service", ngx / "php74.conf", ngx / "php74-wpsc.conf",
-                     t / "php74-fpm.service.d", t / "phpslot74-ext", t / ".74.tx", t / "php74.d.phpslot-prev"):
+                     t / "php74-fpm.service.d", t / "phpslot74-ext", t / "phpslot74-nocache", t / ".74.tx", t / "php74.d.phpslot-prev"):
             assert not gone.exists(), gone
     finally:
         shutil.rmtree(tmp)
@@ -690,6 +732,15 @@ def check_ext_list():
         (scan / "zendopcache.ini").write_text("zend_extension=opcache.so\n")
         r = slot_shell(pre + "php_slot_ext_recorded || echo unrecorded; php_slot_ext_enabled; php_slot_ext_change add igbinary\n")
         assert r.stdout.split("\n")[:3] == ["unrecorded", "redis", "igbinary redis"], r.stdout
+        # an ini a build set aside (<name>.ini.missing-so) is a seed of the next upgrade, never recorded as enabled
+        (scan / "swoole.ini.missing-so").write_text("extension=swoole.so\n")
+        r = slot_shell(pre + "php_slot_ext_enabled; php_slot_ext_enabled parked\n")
+        assert r.stdout.split("\n")[:2] == ["redis", "redis swoole"], r.stdout
+        # ...but an ext change records it with the rest, and can take it out
+        r = slot_shell(pre + f"php_slot_ext_change add igbinary; php_slot_ext_change remove swoole; php_slot_ext_inifile {scan} swoole; "
+                       f"php_slot_ext_inifile {scan} redis; php_slot_ext_inifile {scan} imagick || echo none\n")
+        assert r.stdout.split("\n")[:5] == ["igbinary redis swoole", "redis", f"{scan}/swoole.ini.missing-so", f"{scan}/redis.ini", "none"], r.stdout
+        (scan / "swoole.ini.missing-so").unlink()
         # the registry records what the scan dir enables and keeps ADDED
         reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\nADDED=2026-01-01T00:00:00Z\n")
         (scan / "mailparse.ini").write_text("extension=mailparse.so\n")
@@ -719,20 +770,26 @@ def check_extensions():
             d.mkdir(parents=True)
         cfg = pfx / "bin" / "php-config"
         cfg.write_text('#!/bin/sh\ncase "$1" in --version) echo "${VER:-7.4.33}" ;; --vernum) echo "${VERNUM:-70433}" ;; esac\n')
+        # the addon scripts php_slot_mcrypt checks for (php_slot_addon itself is stubbed below)
+        Path(tmp, "cmm", "addons").mkdir(parents=True)
+        for v in ("72", "73", "74", "80"):
+            Path(tmp, "cmm", "addons", f"php{v}-mcrypt.sh").write_text("#!/bin/sh\n")
+            Path(tmp, "cmm", "addons", f"php{v}-mcrypt.sh").chmod(0o755)
         cfg.chmod(0o755)
         # php -r CODE -- NAME: extension_loaded() is false for the names in BADLOAD, php fails
         # (255) for those in FATAL, and NEEDSO=a:b makes a load only while b.so is there
         php = pfx / "bin" / "php"
-        # php -m lists Core plus the names in MODS that load (PHP_M_FATAL=y: php -m fails)
+        # php -m lists Core plus the names in MODS that load (PHP_M_FATAL=y: php -m fails); in MODS
+        # and NEEDSO an underscore stands for a space in a module name (ionCube_Loader)
         php.write_text(("#!/bin/sh\n"
                         "loads() {\n"
                         "  case \" $FATAL \" in *\" $1 \"*) return 255 ;; esac\n"
                         "  case \" $BADLOAD \" in *\" $1 \"*) return 3 ;; esac\n"
-                        "  for d in $NEEDSO; do [ \"${d%%:*}\" = \"$1\" ] && [ ! -e \"EXTDIR/${d#*:}.so\" ] && return 3; done\n"
+                        "  for d in $NEEDSO; do [ \"$(echo \"${d%%:*}\" | tr _ ' ')\" = \"$1\" ] && [ ! -e \"EXTDIR/${d#*:}.so\" ] && return 3; done\n"
                         "  return 0\n}\n"
                         "if [ \"$1\" = -m ]; then\n  [ \"$PHP_M_FATAL\" != y ] || exit 255\n"
                         "  echo '[PHP Modules]'; echo 'PHP Warning:  PHP Startup: Unable to load x'; echo Core\n"
-                        "  for m in $MODS; do loads \"$m\" && echo \"$m\"; done\n  echo; echo '[Zend Modules]'; exit 0\nfi\n"
+                        "  for m in $MODS; do m=$(echo \"$m\" | tr _ ' '); loads \"$m\" && echo \"$m\"; done\n  echo; echo '[Zend Modules]'; exit 0\nfi\n"
                         "[ \"$1 $3\" = '-r --' ] || exit 64\n"
                         "loads \"$4\"; rc=$?\n[ \"$rc\" != 3 ] || echo \"cannot load $4\"\nexit $rc\n").replace("EXTDIR", str(extdir)))
         php.chmod(0o755)
@@ -746,7 +803,11 @@ def check_extensions():
                  "[[ $PHP_MEMCACHED = y ]] && l+=(memcached); inst memcached-installer \"${l[@]}\"; }\n"
                  "imagickinstall() { inst imagick imagick; }; mailparseinstall() { inst mailparse mailparse; }\n"
                  "phptimezonedb_install() { inst timezonedb timezonedb; }\n"
-                 f"CMM_PHP_SLOT=74 CMM_PHP_CONFIG={cfg} CMM_PHP_PREFIX={pfx} CONFIGSCANDIR={scan} slot_scandir={scan} DIR_TMP={tmp}/svr\n"
+                 "mongodbinstall() { inst mongodb mongodb; }; swooleinstall() { inst swoole swoole; }; zopfliinstall() { inst zopfli zopfli; }\n"
+                 "php_ext_brotli() { inst brotli brotli; }; php_ext_lzfour() { inst lz4 lz4; }; php_ext_lzf() { inst lzf lzf; }; php_ext_zstd() { inst zstd zstd; }\n"
+                 "php_mcrypt_libs() { [[ \" $FAIL \" != *\" libmcrypt \"* ]]; }\n"
+                 "php_slot_addon() { case \"$1\" in *-mcrypt.sh) inst \"${1##*/} $2\" mcrypt ;; */ioncube.sh) inst ioncube.sh ioncube ;; esac; }\n"
+                 f"CM_INSTALLDIR={tmp}/cmm CMM_PHP_SLOT=74 CMM_PHP_CONFIG={cfg} CMM_PHP_PREFIX={pfx} CONFIGSCANDIR={scan} slot_scandir={scan} DIR_TMP={tmp}/svr\n"
                  "PHPMUVER=8.5 PHPMVER=8.5 REDISPHP_GIT=n PHPREDIS_IGBINARY=y\n"
                  "IGBINARY_INSTALL=y PHPREDIS=y PHP_MEMCACHE=n PHP_MEMCACHED=y PHPIMAGICK=n PHPMAILPARSE=y PHPTIMEZONEDB=n\n")
 
@@ -809,7 +870,9 @@ def check_extensions():
         # PHP 8.6 uses the redis git source, as a menu 5 build does
         r, calls = run("CMM_PHP_SLOT=86; php_slot_extensions", CMM_PHP_SLOT_EXTS="redis", VER="8.6.0", VERNUM="80600")
         assert calls == ["redis mu=8.6 mv=8.6 vid=80600 pie=n tmp=phpslot86-ext ig=n git=y mc=n/n igi=n"], calls
-        # PHP 8.6: memcache has no release; best effort says so and builds memcached alone, a list refuses it
+        # PHP 8.6: memcache has no release; best effort (a new slot: no memcache.ini yet) says so and
+        # builds memcached alone, a list refuses it
+        (scan / "memcache.ini").unlink()
         r, calls = run("CMM_PHP_SLOT=86; unset CMM_PHP_SLOT_EXTS; PHP_MEMCACHE=y; php_slot_extensions", VER="8.6.0", VERNUM="80600")
         assert "rc=0" in r.stdout and "memcache is not built for PHP 8.6" in r.stdout and "built without memcache" not in r.stdout, r.stdout
         assert [c for c in calls if c.startswith("memcached-installer")] == ["memcached-installer mu=8.6 mv=8.6 vid=80600 pie=n tmp=phpslot86-ext ig=y git=y mc=n/y igi=y"], calls
@@ -966,9 +1029,232 @@ def check_extensions():
         staged()
         r, calls = run("php_slot_ext_remove_files redis", CMM_PHP_SLOT_EXTS="", BADLOAD="redis", PHP_M_FATAL="y")
         assert "rc=1" in r.stdout and "could not list its loaded modules" in r.stdout + r.stderr and (extdir / "redis.so").exists(), r.stdout
+        for f in scan.glob("*.ini"):
+            if f.name != "zendopcache.ini":
+                f.unlink()
+        for f in extdir.glob("*.so"):
+            f.unlink()
+        # the other menu 5 extensions follow their toggles too, in build order; mcrypt runs the
+        # addon of the slot's branch with "menu"; ionCube is checked as "ionCube Loader" (so a
+        # BADLOAD of "ioncube" does not stop it); swoole has no fixed release for PHP 7.4
+        only_new = "IGBINARY_INSTALL=n PHPREDIS=n PHP_MEMCACHED=n PHPMAILPARSE=n; "
+        new_on = "PHPMONGODB=y PHPSWOOLE=y PHPZOPFLI=y PHP_BROTLI=y PHP_LZFOUR=y PHP_LZF=y PHP_ZSTD=y PHP_MCRYPTPECL=y PHPIONCUBE=y; "
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; " + only_new + new_on + "php_slot_extensions", BADLOAD="ioncube")
+        assert "rc=0" in r.stdout, (r.stdout, r.stderr)
+        assert [c.split()[0] for c in calls] == ["mongodb", "zopfli", "brotli", "lz4", "lzf", "zstd", "php74-mcrypt.sh", "ioncube.sh"], calls
+        assert calls[6].split()[1] == "menu" and calls[0].startswith("mongodb mu=7.4 mv=7.4 vid=70433 pie=n tmp=phpslot74-ext"), calls
+        assert "swoole is not built for PHP 7.4: the releases with the upload file deletion fix" in r.stdout, r.stdout
+        assert "PECL extensions built: mongodb zopfli brotli lz4 lzf zstd mcrypt ioncube" in r.stdout, r.stdout
+        assert inis() == ["brotli.ini", "ioncube.ini", "lz4.ini", "lzf.ini", "mcrypt.ini", "mongodb.ini", "zendopcache.ini", "zopfli.ini", "zstd.ini"], inis()
+        # the installers' toggles are locals: the caller's stay as they were
+        r, calls = run("PHPMONGODB=a PHP_MCRYPTPECL=b PHPIONCUBE=c; php_slot_extensions; s=$?; "
+                       "echo \"toggles $PHPMONGODB/$PHP_MCRYPTPECL/$PHPIONCUBE\"; (exit $s)", CMM_PHP_SLOT_EXTS="mongodb")
+        assert "toggles a/b/c\n" in r.stdout and "rc=0" in r.stdout and calls[0].startswith("mongodb "), (calls, r.stdout)
+        # an ionCube loader that does not load is not built (the check uses its module name)
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="ioncube", BADLOAD="ionCube Loader")
+        assert "rc=1" in r.stdout and "ioncube was built but does not load" in r.stdout + r.stderr, r.stdout
+        # no libmcrypt (and none installable): best effort leaves mcrypt out, the slot's own list fails
+        r, calls = run("unset CMM_PHP_SLOT_EXTS; " + only_new + "PHP_MCRYPTPECL=y; php_slot_extensions", FAIL="libmcrypt")
+        assert "rc=0" in r.stdout and calls == [] and "built without mcrypt" in r.stdout, (calls, r.stdout)
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="mcrypt", FAIL="libmcrypt")
+        assert "rc=1" in r.stdout and "the mcrypt extension build failed" in r.stdout + r.stderr, r.stdout
+        # PHP 8.0: the php80 mcrypt addon; ionCube has no 8.0 loader and swoole no fixed release
+        r, calls = run("CMM_PHP_SLOT=80; unset CMM_PHP_SLOT_EXTS; " + only_new + new_on + "php_slot_extensions", VER="8.0.30", VERNUM="80030")
+        assert "rc=0" in r.stdout and "php80-mcrypt.sh" in [c.split()[0] for c in calls], (calls, r.stdout)
+        assert "ionCube has no loader for PHP 8.0" in r.stdout and "swoole is not built for PHP 8.0" in r.stdout, r.stdout
+        assert "ioncube.sh" not in [c.split()[0] for c in calls] and "swoole" not in [c.split()[0] for c in calls], calls
+        # PHP 8.3: swoole builds
+        r, calls = run("CMM_PHP_SLOT=83; php_slot_extensions", CMM_PHP_SLOT_EXTS="swoole", VER="8.3.10", VERNUM="80310")
+        assert "rc=0" in r.stdout and [c.split()[0] for c in calls] == ["swoole"], (calls, r.stdout)
+        # PHP 8.6: no swoole, mcrypt or ionCube yet; best effort (a new slot: no inis yet) says so,
+        # the slot's own list refuses
+        for f in scan.glob("*.ini"):
+            if f.name != "zendopcache.ini":
+                f.unlink()
+        r, calls = run("CMM_PHP_SLOT=86; unset CMM_PHP_SLOT_EXTS; " + only_new + new_on + "php_slot_extensions", VER="8.6.0", VERNUM="80600")
+        assert "rc=0" in r.stdout and [c.split()[0] for c in calls] == ["mongodb", "zopfli", "brotli", "lz4", "lzf", "zstd"], (calls, r.stdout)
+        for msg in ("swoole is not built for PHP 8.6 (no upstream support yet)", "mcrypt is not built for PHP 8.6 (no upstream support yet)",
+                    "ionCube has no loader for PHP 8.6 yet"):
+            assert msg in r.stdout, (msg, r.stdout)
+        for name in ("mcrypt", "swoole", "ioncube"):
+            r, calls = run("CMM_PHP_SLOT=86; php_slot_extensions", CMM_PHP_SLOT_EXTS="mongodb " + name, VER="8.6.0", VERNUM="80600")
+            assert "rc=1" in r.stdout and calls == [], (name, calls, r.stdout)
+        for f in scan.glob("*.ini"):
+            if f.name != "zendopcache.ini":
+                f.unlink()
+        # removing the ionCube loader: it goes from both php -m lists (PHP and Zend modules); every
+        # other module must still load
+        (scan / "ioncube.ini").write_text("zend_extension=ioncube.so\n")
+        (extdir / "ioncube.so").write_text("x")
+        r, calls = run("php_slot_ext_remove_files ioncube", CMM_PHP_SLOT_EXTS="igbinary", MODS="igbinary the_ionCube_PHP_Loader",
+                       BADLOAD="ionCube Loader", NEEDSO="the_ionCube_PHP_Loader:ioncube")
+        assert "rc=0" in r.stdout and "removed ioncube" in r.stdout and not (extdir / "ioncube.so").exists(), (r.stdout, r.stderr)
+        assert "ioncube.ini" not in inis(), inis()
+        # ...but another module that goes with it still stops the removal
+        (scan / "ioncube.ini").write_text("zend_extension=ioncube.so\n")
+        (extdir / "ioncube.so").write_text("x")
+        r, calls = run("php_slot_ext_remove_files ioncube", CMM_PHP_SLOT_EXTS="", MODS="igbinary", BADLOAD="ionCube Loader", NEEDSO="igbinary:ioncube")
+        assert "rc=1" in r.stdout and "igbinary no longer loads without ioncube" in r.stdout + r.stderr, r.stdout
+        # ...including one whose name merely contains "ionCube": only the loader's own names are exempt
+        (scan / "ioncube.ini").write_text("zend_extension=ioncube.so\n")
+        (extdir / "ioncube.so").write_text("x")
+        r, calls = run("php_slot_ext_remove_files ioncube", CMM_PHP_SLOT_EXTS="", MODS="Acme_ionCube_integration the_ionCube_PHP_Loader",
+                       BADLOAD="ionCube Loader", NEEDSO="Acme_ionCube_integration:ioncube the_ionCube_PHP_Loader:ioncube")
+        assert "rc=1" in r.stdout and "Acme ionCube integration no longer loads without ioncube" in r.stdout + r.stderr, r.stdout
+        for other in ("the_ionCube_PHP_Loader_diagnostics", "ioncube"):
+            (scan / "ioncube.ini").write_text("zend_extension=ioncube.so\n")
+            (extdir / "ioncube.so").write_text("x")
+            r, calls = run("php_slot_ext_remove_files ioncube", CMM_PHP_SLOT_EXTS="", MODS=other, BADLOAD="ionCube Loader", NEEDSO=other + ":ioncube")
+            assert "rc=1" in r.stdout and "no longer loads without ioncube" in r.stdout + r.stderr, (other, r.stdout)
+        # ...a name with "+" or "(...)" is still a module; only the loader's own Zend line is exempt
+        for other, gone in (("Acme+ionCube", False), ("the_ionCube_PHP_Loader_+_ionCube24", True), ("the_ionCube_PHP_Loader_(enabled)", True)):
+            (scan / "ioncube.ini").write_text("zend_extension=ioncube.so\n")
+            (extdir / "ioncube.so").write_text("x")
+            r, calls = run("php_slot_ext_remove_files ioncube", CMM_PHP_SLOT_EXTS="", MODS=other, BADLOAD="ionCube Loader", NEEDSO=other + ":ioncube")
+            assert ("removed ioncube" in r.stdout) == gone and ("rc=0" in r.stdout) == gone, (other, r.stdout, r.stderr)
+        if (scan / "ioncube.ini").exists():
+            (scan / "ioncube.ini").unlink()
+        for f in extdir.glob("*.so"):
+            f.unlink()
+        # a slot registered before phpslot built extensions, upgraded from the settings: an ini it
+        # already has for an extension with no release for its PHP (swoole on 7.4) is never deleted;
+        # the build stops so the administrator decides
+        Path(tmp, "74.conf").write_text("SLOT=74\n")
+        (scan / "swoole.ini").write_text("extension=swoole.so\n")
+        (extdir / "swoole.so").write_text("hand-built")
+        r, calls = run(f"slot_reg={tmp}/74.conf; " + only_new + "php_slot_extensions", CMM_PHP_SLOT_EXTS="@toggles swoole")
+        assert "rc=1" in r.stdout and f"but {scan}/swoole.ini is there: take it out with: centmin-cli.sh phpslot ext 74 remove swoole" in r.stdout + r.stderr, (r.stdout, r.stderr)
+        assert (scan / "swoole.ini").exists() and (extdir / "swoole.so").read_text() == "hand-built" and calls == [], calls
+        # ...a parked one is named as it is; a recorded one with no ini gets the same command
+        (scan / "swoole.ini").rename(scan / "swoole.ini.missing-so")
+        r, calls = run(f"slot_reg={tmp}/74.conf; " + only_new + "php_slot_extensions", CMM_PHP_SLOT_EXTS="@toggles swoole")
+        assert "rc=1" in r.stdout and f"{scan}/swoole.ini.missing-so is there: take it out with" in r.stdout + r.stderr and calls == [], (r.stdout, r.stderr)
+        (scan / "swoole.ini.missing-so").unlink()
+        r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="swoole")
+        assert "rc=1" in r.stdout and "PHP 8.1 or newer: take it out with: centmin-cli.sh phpslot ext 74 remove swoole, then run this again" in r.stdout + r.stderr, (r.stdout, r.stderr)
+        (extdir / "swoole.so").unlink()
     finally:
         shutil.rmtree(tmp)
     ok("slot PECL extension step: toggles or list, build order, slot PHP version locals, skip, failure, load check, removal")
+
+
+def check_addons():
+    """mcrypt and ionCube run as addon scripts: a slot build passes them its paths."""
+    tmp = tempfile.mkdtemp()
+    try:
+        pfx, scan, svr, pbin = Path(tmp, "php74"), Path(tmp, "php74.d"), Path(tmp, "svr"), Path(tmp, "pathbin")
+        for d in (pfx / "bin", scan, svr, pbin):
+            d.mkdir(parents=True)
+        for d in (pfx / "bin", pbin):
+            cfg = d / "php-config"
+            cfg.write_text("#!/bin/sh\necho %s\n" % ("7.4.33" if d == pfx / "bin" else "8.5.13"))
+            cfg.chmod(0o755)
+        # php_slot_addon: the script gets the slot's php-config, prefix, scan dir and build dir
+        fake = Path(tmp, "addon.sh")
+        fake.write_text("#!/bin/sh\necho \"cfg=$CMM_PHP_CONFIG pfx=$CMM_PHP_PREFIX scan=$CONFIGSCANDIR tmp=${DIR_TMP##*/} slot=$CMM_PHP_SLOT args=$*\"\n")
+        fake.chmod(0o755)
+        code = (f"export CMM_PHP_SLOT=74; CMM_PHP_CONFIG={pfx}/bin/php-config CMM_PHP_PREFIX={pfx} CONFIGSCANDIR={scan} DIR_TMP={svr}/phpslot74-ext\n"
+                f"php_slot_addon {fake} menu; echo rc=$?; php_slot_addon {tmp}/missing.sh; echo rc=$?\n")
+        r = slot_shell(code)
+        assert f"cfg={pfx}/bin/php-config pfx={pfx} scan={scan} tmp=phpslot74-ext slot=74 args=menu\nrc=0" in r.stdout, (r.stdout, r.stderr)
+        assert r.stdout.rstrip().endswith("rc=1") and "missing.sh is missing" in r.stdout, r.stdout
+        # each addon's own header: the primary keeps its fixed paths; a slot run keeps the paths it
+        # was given, and stops when one is missing
+        for rel, show in (("addons/php74-mcrypt.sh", 'echo "scan=$CONFIGSCANDIR tmp=$DIR_TMP ver=$PHPCURRENTVER"'),
+                          ("addons/ioncube.sh", 'echo "scan=$IONCUBE_SCANDIR tmp=$IONCUBE_TOPDIR ver=$PHPCURRENTVER"')):
+            lines = read(rel).split("\n")
+            start = [i for i, l in enumerate(lines) if l.startswith("# a PHP-FPM slot build (centmin-cli.sh phpslot)")]
+            end = [i for i, l in enumerate(lines) if l.startswith("PHPCURRENTVER=")]
+            assert len(start) == 1 and len(end) == 1 and start[0] < end[0], rel
+            head = "\n".join(lines[start[0]:end[0] + 1]) + "\n" + show + "\n"
+            path = f"{pbin}:{os.environ['PATH']}"
+            r = subprocess.run([BASH], input=head, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env={**ENV, "PATH": path})
+            assert r.returncode == 0 and r.stdout.strip() in ("scan=/etc/centminmod/php.d tmp=/svr-setup ver=8.5",), (rel, r.stdout, r.stderr)
+            # a run for the primary PHP ignores a slot's php-config the calling shell exported
+            r = subprocess.run([BASH], input=head, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env={**ENV, "PATH": path, "CMM_PHP_CONFIG": f"{pfx}/bin/php-config", "CMM_PHP_PREFIX": str(pfx)})
+            assert r.returncode == 0 and r.stdout.strip() == "scan=/etc/centminmod/php.d tmp=/svr-setup ver=8.5", (rel, r.stdout, r.stderr)
+            Path(svr, "phpslot74-ext").mkdir(exist_ok=True)
+            slot_env = {**ENV, "PATH": path, "CMM_PHP_SLOT": "74", "CMM_PHP_CONFIG": f"{pfx}/bin/php-config", "CMM_PHP_PREFIX": str(pfx),
+                        "CONFIGSCANDIR": str(scan), "DIR_TMP": f"{svr}/phpslot74-ext"}
+            r = subprocess.run([BASH], input=head, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=slot_env)
+            assert r.returncode == 0 and r.stdout.strip() == f"scan={scan} tmp={svr}/phpslot74-ext ver=7.4", (rel, r.stdout, r.stderr)
+            # a missing path, or a scan dir or prefix that is not slot 74's own (the primary's php.d)
+            Path(tmp, "php.d").mkdir(exist_ok=True)
+            Path(tmp, "local").mkdir(exist_ok=True)
+            for key, val in (("CONFIGSCANDIR", Path(tmp, "nope")), ("DIR_TMP", Path(tmp, "nope")), ("CMM_PHP_CONFIG", Path(tmp, "nope")),
+                             ("CONFIGSCANDIR", Path(tmp, "php.d")), ("CMM_PHP_PREFIX", Path(tmp, "local")), ("CMM_PHP_PREFIX", ""),
+                             ("DIR_TMP", svr), ("CMM_PHP_CONFIG", pbin / "php-config")):
+                env = dict(slot_env)
+                env[key] = str(val)
+                r = subprocess.run([BASH], input=head, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+                assert r.returncode == 1 and "is missing or not the slot's own" in r.stdout and "scan=" not in r.stdout, (rel, key, val, r.stdout)
+        # the mcrypt addons end with the installer's own status in a slot run (tee's is always 0),
+        # and with 0 for the primary as before
+        for v in ("72", "73", "74", "80"):
+            lines = read(f"addons/php{v}-mcrypt.sh").split("\n")
+            start = [i for i, l in enumerate(lines) if l.startswith("starttime=")]
+            assert len(start) == 1, v
+            tail = "mcrypt_peclinstall() { echo building; return 42; }\n" + "\n".join(lines[start[0]:]) + "\n"
+            for slot, logdir, want in (("74", tmp, 42), ("", tmp, 0), ("74", f"{tmp}/nolog", 42)):
+                r = subprocess.run([BASH], input=tail, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env={**ENV, "CENTMINLOGDIR": logdir, "DT": "t", "CMM_PHP_SLOT": slot})
+                assert r.returncode == want and "building" in r.stdout, (v, slot, r.returncode, r.stdout, r.stderr)
+            # a primary run whose log cannot be written still exits non-zero, as it did before
+            r = subprocess.run([BASH], input=tail, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env={**ENV, "CENTMINLOGDIR": f"{tmp}/nolog", "DT": "t"})
+            assert r.returncode != 0, (v, r.returncode)
+        # the four mcrypt addons carry the same slot changes
+        base = read("addons/php80-mcrypt.sh")
+        for v in ("72", "73", "74"):
+            other = read(f"addons/php{v}-mcrypt.sh")
+            for marker in ("if [[ -n \"${CMM_PHP_SLOT:-}\" && ! -s \"${PHPEXTDIRD}/mcrypt.so\" ]]; then",
+                           "    rm -f \"${PHPEXTDIRD}/mcrypt.so\"\n",
+                           "./configure --with-mcrypt --with-php-config=\"${CMM_PHP_CONFIG:-/usr/local/bin/php-config}\"",
+                           "  pushd \"$DIR_TMP\" || [[ -z \"${CMM_PHP_SLOT:-}\" ]] || return 1\n",
+                           "  make install || [[ -z \"${CMM_PHP_SLOT:-}\" ]] || return 1\n",
+                           "\"$DIR_TMP\" != */phpslot\"$CMM_PHP_SLOT\"-ext ]]; then",
+                           "|| \"$PHPEXTDIRD\" = *..* ]]; then"):
+                assert base.count(marker) == 1 and other.count(marker) == 1, (v, marker)
+        # ionCube: a ZTS slot gets the _ts loader; the primary copies the loader it always did
+        ion = read("addons/ioncube.sh")
+        assert ion.count("ioncube/ioncube_loader_lin_${ICPHPVER}${IONCUBE_TS}.so") == 7 and "ioncube_loader_lin_${ICPHPVER}.so" not in ion
+        assert "IONCUBE_TS=''\n" in ion and "|| IONCUBE_TS=_ts\n" in ion
+        assert ion.count('if ! tar tzf "$ioncube_tgz" >/dev/null 2>&1; then') == 1 and ion.index("$ioncube_tgz") < ion.index("# check current PHP version")
+        # php_ext_slot_so is inert for the primary and needs the .so in a slot; php_ext_devel_pkg
+        # pins a slot's -devel package to the installed library's version-release
+        cp = (f"source {ROOT / 'inc/compress_php.inc'}\nphp_extension_dir() {{ echo {tmp}/ext; }}\n"
+              # rpm -q --qf FMT --whatprovides CAP: "no package provides CAP" (status 1) when nothing does;
+              # HAVE=err is an rpm failure, QF=two several releases, none no output, fail output then a failure
+              "rpm() { [ \"$HAVE\" = y ] || { [ \"$HAVE\" = err ] && return 2; echo \"no package provides ${!#}\"; return 1; }; "
+              "case \"$QF\" in two) printf '1.0.9-10.el9\\n1.0.9-11.el9\\n' ;; none) ;; fail) echo 1.0.9-10.el9; return 2 ;; *) echo 1.0.9-10.el9 ;; esac; }\n"
+              "t() { php_ext_slot_so zstd; echo \"so=$?\"; php_ext_devel_pkg brotli-devel 'libbrotlienc.so.1()(64bit)'; }\n"
+              "t; CMM_PHP_SLOT=74 t; HAVE=y t; mkdir -p " + tmp + "/ext && echo x > " + tmp + "/ext/zstd.so; CMM_PHP_SLOT=74 HAVE=y t\n")
+        r = shell(cp)
+        assert r.stdout.split("\n")[:8] == ["so=0", "brotli-devel", f"PHP slot 74: zstd.so is not in {tmp}/ext", "so=1", "brotli-devel",
+                                            "so=0", "brotli-devel", "so=0"] and r.stdout.split("\n")[8] == "brotli-devel-1.0.9-10.el9", r.stdout
+        for have, qf in (("y", "two"), ("y", "none"), ("y", "fail"), ("err", "")):
+            r = shell(cp.split("\nt; ")[0] + f"\nCMM_PHP_SLOT=74 HAVE={have} QF={qf} php_ext_devel_pkg brotli-devel x; echo rc=$?\n")
+            assert r.stdout.strip() == "rc=1" and "cannot tell which brotli-devel matches" in r.stderr, (have, qf, r.stdout, r.stderr)
+        # php_mcrypt_libs: a slot adds only libmcrypt-devel at the installed libmcrypt's version
+        fn = block("inc/php_upgrade.inc", "php_mcrypt_libs() {", "}").replace("/usr/bin/libmcrypt-config", f"{tmp}/libmcrypt-config")
+        code = (f"source {ROOT / 'inc/compress_php.inc'}\ncecho() {{ :; }}\nCENTOS_NINE=9 YUMDNFBIN=dnfstub\n"
+                "dnfstub() { echo \"dnf $*\"; }\n"
+                "rpm() { [ \"$HAVE\" = y ] || { [ \"$HAVE\" = err ] && return 2; echo \"no package provides ${!#}\"; return 1; }; echo 2.5.8-30.el9; }\n" + fn +
+                "php_mcrypt_libs; CMM_PHP_SLOT=74 php_mcrypt_libs; CMM_PHP_SLOT=74 HAVE=y php_mcrypt_libs; HAVE=y php_mcrypt_libs\n"
+                "CMM_PHP_SLOT=74 HAVE=err php_mcrypt_libs; echo err-rc=$?\n")
+        r = shell(code)
+        assert [l for l in r.stdout.split("\n") if l.startswith("dnf ")] == [
+            "dnf -y install libmcrypt libmcrypt-devel --enablerepo=epel,epel-testing,remi --skip-broken",
+            "dnf -y install libmcrypt libmcrypt-devel --enablerepo=epel,epel-testing,remi --skip-broken",
+            "dnf -y install libmcrypt-devel-2.5.8-30.el9 --enablerepo=epel,epel-testing,remi --skip-broken",
+            "dnf -y install libmcrypt libmcrypt-devel --enablerepo=epel,epel-testing,remi --skip-broken"], r.stdout
+        # an rpm failure is not "not installed": nothing is installed for the slot
+        assert "err-rc=1" in r.stdout and "cannot tell which libmcrypt-devel matches" in r.stderr, (r.stdout, r.stderr)
+    finally:
+        shutil.rmtree(tmp)
+    ok("mcrypt and ionCube addons: a slot passes its paths; the primary keeps its own; a missing path stops a slot run")
 
 
 def check_ext_build():
@@ -1094,6 +1380,69 @@ def check_ext_build():
                        "php_slot_ext 74 remove 'igbinary redis'; echo rc=$?; php_slot_ext 74 '' redis; echo rc=$?\n")
         assert r.stdout.count("rc=1") == 4 and "'bogus' is not a PECL extension phpslot can build" in r.stderr, (r.stdout, r.stderr)
         assert "'igbinary redis' is not a PECL extension" in r.stderr and "Usage:" in r.stdout, (r.stdout, r.stderr)
+        # ext add: refused before any copy when no release builds on the slot's PHP (swoole needs
+        # 8.1+), and when the slot already loads it; ionCube is looked up as "ionCube Loader"
+        Path(tmp, "php74", "bin", "php").write_text("#!/bin/sh\ncase \"$*\" in *PHP_VERSION_ID*) echo 70432 ;; "
+                                                    "*'-- ionCube Loader') exit 0 ;; *extension_loaded*) exit 3 ;; *) echo 7.4.32 ;; esac\n")
+        r = slot_shell(code + "php_slot_ext 74 add swoole; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "swoole is not built for PHP 7.4" in r.stderr and not Path(tmp, "php74.phpslot-prev").exists(), (r.stdout, r.stderr)
+        # ...also when its ini is already there; with no PHP_VERSION_ID number nothing is refused by the check itself
+        Path(tmp, "php74.d", "swoole.ini").write_text("extension=swoole.so\n")
+        r = slot_shell(code + "php_slot_ext 74 add swoole; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "swoole is not built for PHP 7.4" in r.stderr and not Path(tmp, ".74.tx").exists(), (r.stdout, r.stderr)
+        Path(tmp, "php74.d", "swoole.ini").unlink()
+        r = slot_shell(code + "php_slot_ext_unsupported swoole '' 7.4; echo rc=$?\n")
+        assert r.stdout.strip() == "rc=1", r.stdout
+        r = slot_shell(code + "php_slot_ext 74 add ioncube; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "slot 74 already loads ioncube from another ini" in r.stderr, (r.stdout, r.stderr)
+        reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=mongodb ioncube\n")
+        r = slot_shell(code + "php_slot_ext 74\n")
+        assert "  mongodb     NOT LOADED" in r.stdout and "  ioncube     loaded" in r.stdout, r.stdout
+        # the buildable list is the one for this slot's PHP: no swoole on 7.4
+        assert "phpslot can build for PHP 7.4: igbinary redis memcache memcached imagick mailparse timezonedb mongodb zopfli brotli lz4 lzf zstd mcrypt ioncube\n" in r.stdout, r.stdout
+        # a slot registered before phpslot built extensions, with a hand-made ini (or a parked one) of an
+        # extension phpslot does not build for its PHP: an ext change stops before any copy and names
+        # the file and the command that takes it out; removing that one is allowed
+        reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\n")
+        Path(tmp, "php74.d", "redis.ini").write_text("extension=redis.so\n")
+        for ini in ("swoole.ini", "swoole.ini.missing-so"):
+            Path(tmp, "php74.d", ini).write_text("extension=swoole.so\n")
+            for cmd in ("add mongodb", "remove redis"):
+                r = slot_shell(code + f"php_slot_ext 74 {cmd}; echo rc=$?\n")
+                assert "rc=1" in r.stdout and f"php74.d/{ini} is there: take it out first with: centmin-cli.sh phpslot ext 74 remove swoole" in r.stderr, (cmd, r.stdout, r.stderr)
+                assert not Path(tmp, "php74.phpslot-prev").exists() and not Path(tmp, ".74.tx").exists(), cmd
+            Path(tmp, "php74.d", ini).unlink()
+        # the list view shows a parked ini and says it is parked; removing it records the rest
+        Path(tmp, "php74.d", "swoole.ini.missing-so").write_text("extension=swoole.so\n")
+        r = slot_shell(code + "php_slot_ext 74\n")
+        assert "PECL extensions: redis swoole\n" in r.stdout and "  swoole      NOT LOADED (parked as swoole.ini.missing-so" in r.stdout, r.stdout
+        r = slot_shell(build_env(tmp, 0, 0, child_extra=record) + "php_slot_ext 74 remove swoole; echo rc=$?\n")
+        assert "rc=0" in r.stdout and envf.read_text().strip() == "redis|remove swoole", (r.stdout, r.stderr)
+        assert "removing swoole from slot 74 (PHP 7.4.32); it keeps: redis" in r.stdout, r.stdout
+        # with two such extensions (memcache made one here), removing either is still allowed, so
+        # one never blocks the other's removal
+        Path(tmp, "php74.d", "memcache.ini").write_text("extension=memcache.so\n")
+        r = slot_shell(build_env(tmp, 0, 0, child_extra=record) + "PHPMEMCACHE_MAXVERNUM=70000; php_slot_ext 74 remove swoole; echo rc=$?\n")
+        assert "rc=0" in r.stdout and envf.read_text().strip() == "redis memcache|remove swoole", (r.stdout, r.stderr)
+        Path(tmp, "php74.d", "memcache.ini").unlink()
+        # a parked ini of an extension that builds is part of what an ext add records
+        Path(tmp, "php74.d", "swoole.ini.missing-so").unlink()
+        Path(tmp, "php74.d", "mailparse.ini.missing-so").write_text("extension=mailparse.so\n")
+        code = build_env(tmp, 0, 0, child_extra=record)
+        reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\n")
+        Path(tmp, "php74", "bin", "php").write_text("#!/bin/sh\ncase \"$*\" in *PHP_VERSION_ID*) echo 70432 ;; "
+                                                    "*extension_loaded*) exit 3 ;; *) echo 7.4.32 ;; esac\n")
+        r = slot_shell(code + "php_slot_ext 74 add mongodb; echo rc=$?\n")
+        assert "rc=0" in r.stdout and envf.read_text().strip() == "redis mailparse mongodb|y", (r.stdout, r.stderr)
+        for ini in ("redis.ini", "mailparse.ini.missing-so"):
+            Path(tmp, "php74.d", ini).unlink()
+        # a slot php that reports its version but not PHP_VERSION_ID: nothing is decided or changed
+        Path(tmp, "php74", "bin", "php").write_text("#!/bin/sh\ncase \"$*\" in *PHP_VERSION_ID*) exit 255 ;; *) echo 7.4.32 ;; esac\n")
+        for cmd in ("", " remove redis", " add mongodb"):
+            r = slot_shell(code + f"php_slot_ext 74{cmd}; echo rc=$?\n")
+            assert "rc=1" in r.stdout and "did not report its PHP_VERSION_ID" in r.stderr and "phpslot can build" not in r.stdout, (cmd, r.stdout, r.stderr)
+            assert not Path(tmp, "php74.phpslot-prev").exists() and not Path(tmp, ".74.tx").exists(), cmd
+        reg.write_text("SLOT=74\nVERSION=7.4.32\nPORT=9074\nEXTENSIONS=mongodb ioncube\n")
         # a slot binary of another branch: refused before admission could pick another slot
         Path(tmp, "php74", "bin", "php").write_text("#!/bin/sh\necho 8.3.10\n")
         r = slot_shell(code + "php_slot_ext 74 remove redis; echo rc=$?\n")
@@ -1638,6 +1987,7 @@ def main():
     check_rollback()
     check_ext_list()
     check_extensions()
+    check_addons()
     check_ext_build()
     check_remove()
     check_force_toggles()

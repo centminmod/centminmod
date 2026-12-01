@@ -83,16 +83,16 @@ if [[ "$PHPMONGODB" = [yY] ]]; then
         cecho "* Installing MongoDB PHP extension" $boldgreen
         echo "*************************************************"
         echo "Downloading MongoDB PHP extension..."
-        cd "$DIR_TMP"
+        cd "$DIR_TMP" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     
-    checkmongodbtar
+    checkmongodbtar || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     
         cecho "Compiling PHP mongo ${MONGODBPHP_VER} PHP extension..." $boldgreen
     
     if [[ "$PHP_PIE_INSTALL" = [yY] ]]; then
         # same PHP 8.5 IS_INTERNED shim as the PECL build below
         local mongodb_pie_cppflags="$CPPFLAGS"
-        if [[ "$(/usr/local/bin/php-config --vernum)" -ge 80500 ]]; then
+        if [[ "$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --vernum)" -ge 80500 ]]; then
             mongodb_pie_cppflags="${mongodb_pie_cppflags} -DIS_INTERNED=ZSTR_IS_INTERNED"
         fi
     fi
@@ -108,17 +108,17 @@ if [[ "$PHPMONGODB" = [yY] ]]; then
     if [[ "$INITIALINSTALL" != [yY] ]]; then
         make clean
     fi
-    /usr/local/bin/phpize || return $?
+    "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || return $?
     # PHP 8.5 removed the IS_INTERNED() alias that mongodb 1.21.x still calls;
     # map it to ZSTR_IS_INTERNED() at compile time instead of editing the source
     local mongodb_cppflags=''
-    if [[ "$(/usr/local/bin/php-config --vernum)" -ge 80500 ]]; then
+    if [[ "$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --vernum)" -ge 80500 ]]; then
         mongodb_cppflags=' -DIS_INTERNED=ZSTR_IS_INTERNED'
     fi
     if [[ "$MONGODB_SASL" = [yY] ]]; then
-        CPPFLAGS="${CPPFLAGS}${mongodb_cppflags}" ./configure --with-php-config=/usr/local/bin/php-config --with-mongo-sasl=/usr/local || return $?
+        CPPFLAGS="${CPPFLAGS}${mongodb_cppflags}" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --with-mongo-sasl=/usr/local || return $?
     else
-        CPPFLAGS="${CPPFLAGS}${mongodb_cppflags}" ./configure --with-php-config=/usr/local/bin/php-config || return $?
+        CPPFLAGS="${CPPFLAGS}${mongodb_cppflags}" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" || return $?
     fi
     make${MAKETHREADS} || return $?
     make install || return $?
@@ -128,10 +128,11 @@ if [[ "$PHPMONGODB" = [yY] ]]; then
     #######################################################
     # check to see if mongodb.so already loaded in php.ini
 
-    MONGODBSOCHECK=`grep 'mongodb.so' /usr/local/lib/php.ini`
+    MONGODBSOCHECK=`grep 'mongodb.so' "${CMM_PHP_INI:-/usr/local/lib/php.ini}"`
     MONGODBSOCHECKB=$(grep 'mongodb.so' ${CONFIGSCANDIR}/mongodb.ini)
 
-    if [[ -z "$MONGODBSOCHECK" || -z "$MONGODBSOCHECKB" ]]; then
+    # a PHP slot build removed the ini first, and phpslot reads the extension as built only from it
+    if [[ -z "$MONGODBSOCHECK" || -z "$MONGODBSOCHECKB" || -n "${CMM_PHP_SLOT:-}" ]]; then
         #echo "" >> /usr/local/lib/php.ini
         echo "extension=mongodb.so" > "${CONFIGSCANDIR}/mongodb.ini"
     else

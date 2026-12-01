@@ -16,9 +16,19 @@ ARCH_CHECK="$(uname -m)"
 #############################################################
 DT=$(date +"%d%m%y-%H%M%S")
 CENTMINLOGDIR='/root/centminlogs'
-CONFIGSCANDIR='/etc/centminmod/php.d'
-DIR_TMP='/svr-setup'
-PHPCURRENTVER=$(php-config --version | cut -d . -f1,2)
+# a PHP-FPM slot build (centmin-cli.sh phpslot) passes its own php-config, scan dir and build dir
+if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
+  CONFIGSCANDIR='/etc/centminmod/php.d'
+  DIR_TMP='/svr-setup'
+  # a run for the primary PHP never takes a slot's tools from the calling shell
+  unset CMM_PHP_CONFIG CMM_PHP_PREFIX
+elif [[ ! -x "$CMM_PHP_CONFIG" || "$CMM_PHP_CONFIG" != "$CMM_PHP_PREFIX/bin/php-config" || ! -d "$CONFIGSCANDIR" || ! -d "$DIR_TMP" ||
+        "$CONFIGSCANDIR" != */php"$CMM_PHP_SLOT".d || "$CMM_PHP_PREFIX" != */php"$CMM_PHP_SLOT" ||
+        "$DIR_TMP" != */phpslot"$CMM_PHP_SLOT"-ext ]]; then
+  echo "PHP slot $CMM_PHP_SLOT: its php-config, scan dir or build dir is missing or not the slot's own"
+  exit 1
+fi
+PHPCURRENTVER=$("${CMM_PHP_CONFIG:-php-config}" --version | cut -d . -f1,2)
 FORCE_IPVFOUR='y' # curl/wget commands through script force IPv4
 #############################################################
 
@@ -287,7 +297,15 @@ mcrypt_peclinstall() {
     exit
   fi
   
-  PHPEXTDIRD=$(/usr/local/bin/php-config --extension-dir)
+  PHPEXTDIRD=$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --extension-dir)
+  # a slot build checks for the mcrypt.so this run installs, not one left by an earlier build
+  if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
+    if [[ -z "$CMM_PHP_PREFIX" || "$PHPEXTDIRD" != "$CMM_PHP_PREFIX"/* || "$PHPEXTDIRD" = *..* ]]; then
+      echo "PHP slot $CMM_PHP_SLOT: extension dir '${PHPEXTDIRD}' is not in the slot prefix '${CMM_PHP_PREFIX}'"
+      return 1
+    fi
+    rm -f "${PHPEXTDIRD}/mcrypt.so"
+  fi
   if [ -f /usr/local/src/centminmod/centmin.sh ]; then
     PHP_MCRYPTPECLVER=$(awk -F "'" '/PHP_MCRYPTPECLVER=/ {print $2}' /usr/local/src/centminmod/centmin.sh)
   else
@@ -297,18 +315,24 @@ mcrypt_peclinstall() {
   echo
   echo "mcrypt PECL extension installing ..."
   echo
-  pushd "$DIR_TMP"
+  pushd "$DIR_TMP" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
   rm -rf mcrypt-*
-  wget -4 "https://pecl.php.net/get/mcrypt-${PHP_MCRYPTPECLVER}.tgz" --tries=3
-  tar xvzf "mcrypt-${PHP_MCRYPTPECLVER}.tgz"
-  cd "mcrypt-${PHP_MCRYPTPECLVER}"
+  wget -4 "https://pecl.php.net/get/mcrypt-${PHP_MCRYPTPECLVER}.tgz" --tries=3 || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+  tar xvzf "mcrypt-${PHP_MCRYPTPECLVER}.tgz" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+  cd "mcrypt-${PHP_MCRYPTPECLVER}" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
   make clean
-  phpize
-  ./configure --with-mcrypt --with-php-config=/usr/local/bin/php-config
-  make${MAKETHREADS}
-  make install
+  "${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+  ./configure --with-mcrypt --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+  make${MAKETHREADS} || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+  make install || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
   popd
   
+  # a slot build writes mcrypt.ini only for an installed mcrypt.so (phpslot then checks it loads)
+  if [[ -n "${CMM_PHP_SLOT:-}" && ! -s "${PHPEXTDIRD}/mcrypt.so" ]]; then
+    echo "PHP slot $CMM_PHP_SLOT: mcrypt.so was not installed in ${PHPEXTDIRD}"
+    return 1
+  fi
+
   if [[ -f "${CONFIGSCANDIR}/mcrypt.ini" ]]; then
     rm -rf "${CONFIGSCANDIR}/mcrypt.ini"
   fi
@@ -324,12 +348,13 @@ EOF
   ls -lah ${PHPEXTDIRD}
   
   # centmin.sh menu 5 restarts php-fpm once after all extension rebuilds
-  [[ "$CMM_PHPFPM_RESTART_DEFERRED" = y ]] || systemctl restart php-fpm >/dev/null 2>&1
+  # (a PHP slot build restarts the slot's php-fpm itself)
+  [[ -n "${CMM_PHP_SLOT:-}" || "$CMM_PHPFPM_RESTART_DEFERRED" = y ]] || systemctl restart php-fpm >/dev/null 2>&1
   
   if [ -f "${PHPEXTDIRD}/mcrypt.so" ]; then
     echo ""
     echo "Check if PHP module: mcrypt loaded"
-    php --ri mcrypt
+    "${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}php" --ri mcrypt
     
     echo
     echo "mcrypt PECL extension install completed"
@@ -349,9 +374,15 @@ starttime=$(TZ=UTC date +%s.%N)
     mcrypt_peclinstall
   fi
 } 2>&1 | tee ${CENTMINLOGDIR}/mcrypt-php74-pecl-install_${DT}.log
+mcrypt_rc=${PIPESTATUS[0]}
 
 endtime=$(TZ=UTC date +%s.%N)
 
 INSTALLTIME=$(echo "scale=2;$endtime - $starttime"|bc )
 echo "" >> ${CENTMINLOGDIR}/mcrypt-php74-pecl-install_${DT}.log
 echo "Total PHP 7.4 mcrypt PECL Install Time: $INSTALLTIME seconds" >> ${CENTMINLOGDIR}/mcrypt-php74-pecl-install_${DT}.log
+mcrypt_log_rc=$?
+# a PHP slot build reads the installer's own status (tee's is always 0); the primary keeps
+# the status it always had, that of the log write above
+[[ -z "${CMM_PHP_SLOT:-}" ]] || exit "$mcrypt_rc"
+exit "$mcrypt_log_rc"

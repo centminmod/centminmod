@@ -15,7 +15,7 @@ Practical guides for common Centmin Mod configurations and workflows.
 | [Anubis Bot Challenge for Nginx](nginx-anubis.md) | Nginx & Bots | 2026-11-09 | 2026-11-18 |
 | [MCP / SSE / LLM Reverse Proxy](nginx-mcp-proxy.md) | Nginx & AI | 2026-11-09 | 2026-11-09 |
 | [XenForo Guest Page Cache](xenforo-guest-page-cache.md) | Nginx & XenForo | 2026-11-19 | 2026-11-19 |
-| [Multiple PHP-FPM Versions (PHP-FPM Slots)](php-fpm-multi-version.md) | PHP | 2026-11-29 | 2026-11-29 |
+| [Multiple PHP-FPM Versions (PHP-FPM Slots)](php-fpm-multi-version.md) | PHP | 2026-11-29 | 2026-12-01 |
 | [fail2ban for Nginx with nftables Bans](fail2ban-nginx.md) | Security & Nginx | 2026-11-30 | 2026-12-01 |
 
 ---
@@ -187,7 +187,7 @@ Run extra PHP versions beside the main PHP, built by the same source compile as 
 **Topics include:**
 - Supported PHP 7.2 to 8.6 versions per OS (EL8, EL9, EL10)
 - `centmin-cli.sh phpslot` add, upgrade, list, switch, sync, ext and remove
-- PECL extensions in a slot (igbinary, redis, memcache, memcached, imagick, mailparse, timezonedb)
+- PECL and addon extensions in a slot (igbinary, redis, memcache, memcached, imagick, mailparse, timezonedb, mcrypt, mongodb, swoole, zopfli, brotli, lz4, lzf, zstd, ionCube)
 - Switching a vhost or WordPress site to a slot and back
 - Menu 22 slot choice and `WP_PHPSLOT`
 - Per-slot php.ini settings, OpenSSL and curl for PHP 7.4/8.0, reserved ports and library locks

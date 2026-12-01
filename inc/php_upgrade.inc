@@ -477,6 +477,47 @@ php_fpm_apply() {
   cmservice "${CMM_PHPFPM_UNIT:-php-fpm}" "$1"
 }
 
+# libmcrypt for the mcrypt PECL build (menu 5 and PHP slot builds): installed when missing,
+# from REMI on EL10 and EPEL/REMI on EL8/EL9. Status 1 when it is still missing
+php_mcrypt_libs() {
+  local pkgs='libmcrypt libmcrypt-devel'
+  if [ ! -f /usr/bin/libmcrypt-config ]; then
+    # a PHP slot build adds only the headers of an installed libmcrypt, at its version
+    # (php_ext_devel_pkg), so the library the primary PHP links is not upgraded; both packages
+    # when rpm reports no libmcrypt installed
+    if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
+      pkgs=$(php_ext_devel_pkg libmcrypt-devel libmcrypt) || return 1
+      [[ "$pkgs" != libmcrypt-devel ]] || pkgs='libmcrypt libmcrypt-devel'
+    fi
+    echo ""
+    cecho "Warning: libmcrypt-config not found. Installing libmcrypt dependencies..." $boldyellow
+    echo ""
+    if [[ "$CENTOS_TEN" -eq '10' ]]; then
+      # EL10 requires REMI repository for libmcrypt packages
+      ${YUMDNFBIN} -y install $pkgs --enablerepo=remi,remi-safe --skip-broken
+    elif [[ "$CENTOS_NINE" -eq '9' ]]; then
+      # EL9 requires REMI repository for libmcrypt packages
+      ${YUMDNFBIN} -y install $pkgs --enablerepo=epel,epel-testing,remi --skip-broken
+    elif [[ "$CENTOS_EIGHT" -eq '8' ]]; then
+      # EL8 requires REMI repository for libmcrypt packages
+      ${YUMDNFBIN} -y install $pkgs --enablerepo=epel,epel-testing,remi --skip-broken
+    else
+      # EL7 and earlier
+      yum -y install $pkgs --enablerepo=epel --skip-broken
+    fi
+
+    # Verify installation was successful
+    if [ ! -f /usr/bin/libmcrypt-config ]; then
+      cecho "Error: libmcrypt-config still not found after installation attempt." $boldyellow
+      return 1
+    else
+      echo ""
+      cecho "libmcrypt dependencies installed successfully." $boldgreen
+      echo ""
+    fi
+  fi
+}
+
 # Report what is live after a failed menu 5 run and leave maintenance mode
 # when PHP-FPM is still serving. Files are never restored: after the library
 # update, restarting the previous PHP binary could fail.
@@ -1714,36 +1755,9 @@ fi
 
 # Check if libmcrypt is available for mcrypt PECL extension compilation
 # Especially important for EL10 systems where libmcrypt must be installed from REMI
-if [[ "$PHP_MCRYPTPECL" = [yY] ]]; then
-  if [ ! -f /usr/bin/libmcrypt-config ]; then
-    echo ""
-    cecho "Warning: libmcrypt-config not found. Installing libmcrypt dependencies..." $boldyellow
-    echo ""
-    if [[ "$CENTOS_TEN" -eq '10' ]]; then
-      # EL10 requires REMI repository for libmcrypt packages
-      ${YUMDNFBIN} -y install libmcrypt libmcrypt-devel --enablerepo=remi,remi-safe --skip-broken
-    elif [[ "$CENTOS_NINE" -eq '9' ]]; then
-      # EL9 requires REMI repository for libmcrypt packages
-      ${YUMDNFBIN} -y install libmcrypt libmcrypt-devel --enablerepo=epel,epel-testing,remi --skip-broken
-    elif [[ "$CENTOS_EIGHT" -eq '8' ]]; then
-      # EL8 requires REMI repository for libmcrypt packages
-      ${YUMDNFBIN} -y install libmcrypt libmcrypt-devel --enablerepo=epel,epel-testing,remi --skip-broken
-    else
-      # EL7 and earlier
-      yum -y install libmcrypt libmcrypt-devel --enablerepo=epel --skip-broken
-    fi
-
-    # Verify installation was successful
-    if [ ! -f /usr/bin/libmcrypt-config ]; then
-      cecho "Error: libmcrypt-config still not found after installation attempt." $boldyellow
-      cecho "Disabling mcrypt PECL extension compilation for this upgrade." $boldyellow
-      PHP_MCRYPTPECL='n'
-    else
-      echo ""
-      cecho "libmcrypt dependencies installed successfully." $boldgreen
-      echo ""
-    fi
-  fi
+if [[ "$PHP_MCRYPTPECL" = [yY] ]] && ! php_mcrypt_libs; then
+  cecho "Disabling mcrypt PECL extension compilation for this upgrade." $boldyellow
+  PHP_MCRYPTPECL='n'
 fi
 
 if [[ "$PHP_MCRYPTPECL" = [yY] ]] && [[ "$PHPMUVER" = '8.0' || "$PHPVER_ID" -ge '80000' ]]; then
@@ -1937,7 +1951,8 @@ php-config --version | cut -d . -f1,2 | grep -Ew '7.0|7.1|7.2|7.3|7.4|8.0|8.1|8.
 PHPSEVEN_CHECKVER=$?
 echo "$PHPSEVEN_CHECKVER"
 
-if [[ "$PHPSEVEN_CHECKVER" = '0' ]]; then
+# a PHP slot build checks its own extension inis (php_slot_extensions)
+if [[ -z "${CMM_PHP_SLOT:-}" && "$PHPSEVEN_CHECKVER" = '0' ]]; then
     cecho "***************************************************" $boldgreen
     cecho "PHP 7.0/7.1/7.2/7.3/7.4/8.0/8.1/8.2/8.3/8.4/8.5 detected.. remove unsupported PHP extensions manually" $boldyellow
     cecho "by removing their ini files listed below (if list is empty = nothing to do):" $boldyellow

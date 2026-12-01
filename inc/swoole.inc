@@ -227,8 +227,8 @@ fi
 # No swoole release builds on PHP 8.6 yet (6.2.x, 6.3.0RC2 and git master stop
 # with #error at PHP_VERSION_ID 80600), so skip it at/above PHPSWOOLE_MAXVERNUM
 # and drop a swoole.ini whose swoole.so is gone, before the build can fail
-local swoole_vernum swoole_extdir
-swoole_vernum=$(/usr/local/bin/php-config --vernum 2>/dev/null)
+local swoole_vernum swoole_extdir swoole_brotli_pkg
+swoole_vernum=$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --vernum 2>/dev/null)
 [[ "$swoole_vernum" =~ ^[0-9]+$ ]] || swoole_vernum="${PHPVER_ID:-0}"
 if [[ "$swoole_vernum" -ge "${PHPSWOOLE_MAXVERNUM:-80600}" ]]; then
     if [[ "$PHPSWOOLE" = [yY] ]]; then
@@ -284,9 +284,9 @@ if [[ "$PHPSWOOLE" = [yY] ]]; then
         cecho "* Installing swoole PHP extension" $boldgreen
         echo "*************************************************"
         echo "Downloading swoole PHP extension..."
-        cd "$DIR_TMP"
+        cd "$DIR_TMP" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     
-    checkswooletar
+    checkswooletar || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     
         cecho "Compiling PHP swoole ${PHPSWOOLE_VER} PHP extension..." $boldgreen
     
@@ -297,26 +297,29 @@ if [[ "$PHPSWOOLE" = [yY] ]]; then
     cd "${DIR_TMP}/swoole-${PHPSWOOLE_VER}" || return $?
     if [[ "$INITIALINSTALL" != [yY] ]]; then
         make clean
-        /usr/local/bin/phpize clean
+        "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" clean
     fi
     if [[ "$CENTOS_TEN" -eq '10' || "$CENTOS_NINE" -eq '9' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_SEVEN" -eq '7' ]] && [ ! -f  /usr/lib64/libbrotlienc.so ]; then
-        $YUMDNFBIN -y -q install brotli-devel
+        swoole_brotli_pkg=$(php_ext_devel_pkg brotli-devel 'libbrotlienc.so.1()(64bit)') && $YUMDNFBIN -y -q install "$swoole_brotli_pkg"
     fi
-    /usr/local/bin/phpize
-    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config --enable-mysqlnd --enable-swoole-json --enable-swoole-curl --enable-sockets --enable-openssl
+    # a PHP slot build uses the slot's phpize and php-config and stops at the first failed step
+    "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
+    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --enable-mysqlnd --enable-swoole-json --enable-swoole-curl --enable-sockets --enable-openssl || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
 
     make${MAKETHREADS} || return $?
     make install || return $?
     fi
+    php_ext_slot_so swoole || return 1
     
     #######################################################
     # check to see if swoole.so already loaded in php.ini
     
-    SWOOLESOCHECK=`grep 'swoole.so' /usr/local/lib/php.ini`
+    SWOOLESOCHECK=`grep 'swoole.so' "${CMM_PHP_INI:-/usr/local/lib/php.ini}"`
     SWOOLESOCHECKB=$(grep 'swoole.so' ${CONFIGSCANDIR}/swoole.ini)
     PHPEXTDIRD=$(php_extension_dir)
     
-    if [[ -z "$SWOOLESOCHECK" || -z "$SWOOLESOCHECKB" ]]; then
+    # a PHP slot build removed the ini first, and phpslot reads the extension as built only from it
+    if [[ -z "$SWOOLESOCHECK" || -z "$SWOOLESOCHECKB" || -n "${CMM_PHP_SLOT:-}" ]]; then
         #echo "" >> /usr/local/lib/php.ini
         echo "extension=swoole.so" > "${CONFIGSCANDIR}/swoole.ini"
     else
@@ -327,9 +330,11 @@ if [[ "$PHPSWOOLE" = [yY] ]]; then
     fi # swoole.so check
 
     local swoole_loaded
-    swoole_loaded=$(/usr/local/bin/php -r 'echo phpversion("swoole");' 2>/dev/null)
+    swoole_loaded=$("${CMM_PHP_PREFIX:-/usr/local}/bin/php" -r 'echo phpversion("swoole");' 2>/dev/null)
     if [[ "$swoole_loaded" != "$PHPSWOOLE_VER" ]]; then
         cecho "WARNING: PHP loads swoole ${swoole_loaded:-none}, expected ${PHPSWOOLE_VER}" $boldyellow
+        # a PHP slot build counts it as failed (another ini loads a different swoole first)
+        [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
     elif [[ "$INITIALINSTALL" != [yY] ]]; then
         cecho "Restart Swoole server processes to load swoole ${PHPSWOOLE_VER}" $boldyellow
     fi
@@ -364,7 +369,8 @@ if [[ "$PHPSWOOLE" = [yY] ]]; then
     # else
     #     rm -f "${CONFIGSCANDIR}/swoole_async.ini"
     # fi
-    if [ -f "${CONFIGSCANDIR}/swoole_async.ini" ]; then
+    # (a PHP slot never had swoole_async: an ini of that name there is the administrator's)
+    if [ -z "${CMM_PHP_SLOT:-}" ] && [ -f "${CONFIGSCANDIR}/swoole_async.ini" ]; then
         rm -f "${CONFIGSCANDIR}/swoole_async.ini"
     fi
     # popd

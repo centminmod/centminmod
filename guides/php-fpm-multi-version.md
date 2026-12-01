@@ -24,14 +24,15 @@ nginx vhost ── include php74.conf  ──▶ 127.0.0.1:9074  php74-fpm.servi
 **What a slot gets:**
 - every PHP extension that is compiled in by the menu 5 build (mysqli, pdo_mysql, curl, gd, intl,
   mbstring, sodium, zip, xsl and the rest), plus Zend OPcache;
-- the PECL extensions Centmin Mod turns on for menu 5 builds: igbinary, redis, memcache,
-  memcached, imagick, mailparse and timezonedb, built for the slot's PHP version (see
-  [PECL Extensions](#pecl-extensions));
+- the PECL and addon extensions that the menu 5 settings turn on, built for the slot's PHP
+  version: igbinary, redis, memcache, memcached, imagick, mailparse, timezonedb and mcrypt by
+  default, and mongodb, swoole, zopfli, brotli, lz4, lzf, zstd and the ionCube loader when their
+  settings are on or you add them (see [PECL Extensions](#pecl-extensions));
 - Centmin Mod's backported PHP security patches for end-of-life PHP versions, applied the same
   way as in menu 5.
 
-**What a slot does not get yet:** other PECL and addon extensions, such as mongodb, swoole,
-zstd, brotli, lz4, lzf, zopfli, mcrypt or ionCube. A slot does not run on a Unix socket either. See
+**What a slot does not get yet:** a Unix socket (a slot listens on TCP), and the other extensions
+menu 5 can build, such as the GeoIP and MaxMind DB (GeoIP2) extensions. See
 [Limitations](#limitations).
 
 ## Requirements and Supported Versions
@@ -110,7 +111,7 @@ PHP slot 74: installed in /usr/local/php74; phpslot starts php74-fpm next
 Total PHP Upgrade Time: 173.865991471 seconds
 phpslot: PHP 7.4.33 slot 74 is running as php74-fpm on 127.0.0.1:9074
 phpslot: php.ini: /usr/local/php74/lib/php.ini, extra settings: /etc/centminmod/php74.d/zz-*.ini, logs: /var/log/php74-fpm
-phpslot: PECL extensions: igbinary redis memcache memcached imagick mailparse timezonedb
+phpslot: PECL extensions: igbinary redis memcache memcached imagick mailparse timezonedb mcrypt
 ```
 
 What happens:
@@ -198,7 +199,9 @@ are then archived in `/root/centminlogs/phpslot/php74-removed-<date>.tar.gz`. If
 cannot be written or read back, nothing is removed. Otherwise phpslot stops and disables the
 service; if it does not stop, it is enabled again and nothing else is removed. Then it deletes
 the registry entry, the slot prefix, its scan dir, logs and nginx includes, any copies or marker
-an unfinished upgrade left, and the slot's PECL build dir `/svr-setup/phpslot74-ext`. A
+an unfinished upgrade left, the slot's PECL build dir `/svr-setup/phpslot74-ext`, and
+`/svr-setup/phpslot74-nocache` (the stand-in `ccache` that `phpslot ext` uses when ccache is not
+installed). A
 `php74-fpm.service` that phpslot did not write is left alone, and removal is refused while such a
 service is running.
 
@@ -340,13 +343,31 @@ the same defaults a menu 5 build of the primary PHP uses (a slot reads only thes
 | imagick | `PHPIMAGICK` | `y` |
 | mailparse | `PHPMAILPARSE` | `y` |
 | timezonedb | `PHPTIMEZONEDB` | `y` |
+| mcrypt | `PHP_MCRYPTPECL` | `y` |
+| mongodb | `PHPMONGODB` | `n` |
+| swoole | `PHPSWOOLE` | `n` |
+| zopfli | `PHPZOPFLI` | `n` |
+| brotli | `PHP_BROTLI` | `n` |
+| lz4 | `PHP_LZFOUR` | `n` |
+| lzf | `PHP_LZF` | `n` |
+| zstd | `PHP_ZSTD` | `n` |
+| ioncube (the ionCube loader) | `PHPIONCUBE` | `n` |
 
 They are built by the same installers as menu 5, with the versions menu 5 uses for that PHP
-version. Each one is built against the slot's own `phpize` and `php-config`, and goes into the
-slot's extension directory with its ini file in `/etc/centminmod/php74.d`. The primary PHP's
-extensions and its PHP-FPM are not touched. redis is built with igbinary support as in menu 5:
-only when the slot has igbinary too, and on PHP 7.4 and newer only with `PHPREDIS_IGBINARY='y'`.
-Slots always use the PECL source builds, even with `PHP_PIE_INSTALL='y'`.
+version; mcrypt and the ionCube loader by the menu 5 addon scripts (`addons/php72-mcrypt.sh`
+to `addons/php74-mcrypt.sh` for PHP 7.x, `addons/php80-mcrypt.sh` for PHP 8.x, and
+`addons/ioncube.sh`). Each one is built against the
+slot's own `phpize` and `php-config` (the ionCube loader is copied, not built), and goes into the
+slot's extension directory with its ini file in `/etc/centminmod/php74.d`. The primary PHP's extensions and its PHP-FPM are not touched.
+redis is built with igbinary support as in menu 5: only when the slot has igbinary too, and on
+PHP 7.4 and newer only with `PHPREDIS_IGBINARY='y'`. Slots always use the source builds (PECL
+or git), even with `PHP_PIE_INSTALL='y'`; only the ionCube loader is a binary.
+
+The ionCube loader is a binary that `addons/ioncube.sh` downloads from ioncube.com (the current
+release, as in menu 5). It is copied to the slot's extension directory as `ioncube.so` and loaded
+by `ioncube.ini` with `zend_extension`, which sorts before the OPcache ini so the loader starts
+first. A slot built thread-safe (`--enable-zts` in `PHP_EXTRAOPTS`) gets ionCube's `_ts` loader.
+PHP reports it as `ionCube Loader`; phpslot commands call it `ioncube`.
 
 **Which list is used:**
 - A new slot gets the extensions whose settings are on when you add it.
@@ -354,10 +375,14 @@ Slots always use the PECL source builds, even with `PHP_PIE_INSTALL='y'`.
   `/etc/centminmod/php-slots/74.conf`. Every `phpslot upgrade` rebuilds that list against the
   new PHP build, so a later change to the settings does not change an existing slot.
 - A slot added before phpslot built PECL extensions has no `EXTENSIONS=` line. Its next
-  `phpslot upgrade` builds the extensions whose settings are on, plus any of the seven that its
-  scan dir already enables as `<name>.ini`. A `phpslot ext` change on such a slot records its
-  current list instead. An extension loaded from another ini file (no `<name>.ini`) is not
-  phpslot's: it is neither rebuilt nor removed, even when its setting is on (phpslot says so and
+  `phpslot upgrade` builds the extensions whose settings are on, plus any of those in the table
+  that its scan dir already enables as `<name>.ini` (or set aside as `<name>.ini.missing-so`). A
+  `phpslot ext` change on such a slot records its current list instead, set-aside ones included.
+  Either one stops, with nothing changed, when that list holds an extension phpslot does not
+  build for the slot's PHP (one you built by hand, such as swoole on PHP 7.4): take it out first
+  with `phpslot ext 74 remove <name>`, which is always allowed for such an extension. An
+  extension loaded from another ini file (no `<name>.ini`) is not phpslot's: it is neither
+  rebuilt nor removed, even when its setting is on (phpslot says so and
   leaves it in place; an upgrade still strips debug symbols from every `.so`, as menu 5 does).
 - On an upgrade or `ext add` of a slot with an `EXTENSIONS=` line, a `<name>.ini` you added for
   a name the list does not hold is left as it is, with a note. `phpslot ext 74 add <name>` hands
@@ -370,12 +395,16 @@ Slots always use the PECL source builds, even with `PHP_PIE_INSTALL='y'`.
 ```
 
 ```
-slot 74 (PHP 7.4.33) PECL extensions: igbinary redis memcache memcached imagick mailparse timezonedb
+slot 74 (PHP 7.4.33) PECL extensions: igbinary redis memcache memcached imagick mailparse timezonedb mcrypt
   igbinary    loaded
   redis       loaded
   ...
-phpslot can build: igbinary redis memcache memcached imagick mailparse timezonedb
+phpslot can build for PHP 7.4: igbinary redis memcache memcached imagick mailparse timezonedb mongodb zopfli brotli lz4 lzf zstd mcrypt ioncube
 ```
+
+An extension whose ini a build set aside (its `.so` was gone) shows as
+`NOT LOADED (parked as <name>.ini.missing-so: the next phpslot upgrade rebuilds it)`. It stays
+in the slot's list; `phpslot ext 74 remove <name>` takes it out.
 
 ```bash
 ./centmin-cli.sh phpslot ext 74 remove imagick
@@ -396,27 +425,59 @@ again.
 phpslot writes the `<name>.ini` files of its extensions anew on every upgrade and `ext add`:
 keep your own extension settings in a `zz-*.ini` file.
 
-**System libraries:** the extension builds never install, remove or update the system
-libraries these extensions use, because the primary PHP links the same ones. (The compiler
-setup and the EL8 ICU step described above work as in a menu 5 build.) imagick needs the
-ImageMagick development headers, and memcached needs libmemcached. Both are installed when the
-primary PHP has those extensions (imagick through centmin.sh menu 15). If one is missing:
+**System libraries:** the extension builds never remove or update the system libraries these
+extensions use, because the primary PHP links the same ones. (The compiler setup and the EL8 ICU
+step described above work as in a menu 5 build.) Two installers add a build package that is
+missing, as in menu 5. A `-devel` package requires the exact version of its library, so a slot
+build asks for the one that matches the installed library, and never for a newer one that would
+upgrade it:
+- mcrypt installs `libmcrypt-devel`, plus `libmcrypt` when that is not installed either (from
+  REMI on EL10, and EPEL, EPEL testing and REMI on EL8 and EL9). Centmin Mod installs both with
+  the primary PHP, so a slot usually finds them in place.
+- swoole installs `brotli-devel`. If it cannot be installed, swoole builds without brotli
+  compression, as in menu 5.
+
+If rpm cannot report one installed version of the library (an rpm database error), or no
+`-devel` package of that exact version is available (the library came from a repository
+that has since dropped that release, or from local packages such as the patched brotli that
+`tools/phpfpm-brotli.sh` installs), phpslot installs nothing for it: mcrypt is then not built
+(an upgrade or `ext add` that needs it fails, and the slot is left as it was), and swoole builds
+without brotli compression. Installing the matching `-devel` package yourself lets the next
+attempt build it.
+
+imagick needs the ImageMagick development headers, and memcached needs libmemcached. Both are
+installed when the primary PHP has those extensions (imagick through centmin.sh menu 15). If a
+library an extension needs is missing:
 - a build from the settings (below) skips that extension and says so;
 - an extension already in the slot's `EXTENSIONS=` list, or one asked for with
   `phpslot ext 74 add`, makes the command fail, and the slot is left as it was.
 
 redis is built with zstd and lz4 compression support only when `libzstd-devel` and `lz4-devel`
-are already installed; a menu 5 build installs them, a slot build does not and says so.
+are already installed; a menu 5 build installs them, a slot build does not and says so. The zstd,
+lz4, lzf and zopfli extensions build the library copy they bundle, so a slot build skips the
+steps a menu 5 build adds for them: the `zstd` command line tool, the system lz4 library from git,
+and the `liblzf` and `zopfli` packages.
 
 **Version limits:** an extension that menu 5 does not build for a PHP version is skipped for a
-slot of that version too. For example, memcache is not built for PHP 8.6.
+slot of that version too, and `phpslot ext 74 add` refuses it before anything changes:
+
+| Extension | Not built for |
+|-----------|---------------|
+| memcache | PHP 8.6 (no release yet; memcached is built) |
+| mcrypt | PHP 8.6 (no release yet) |
+| swoole | PHP 8.6 (no release yet), and PHP 7.2 to 8.0: the swoole releases with the upload file deletion fix (6.1.12 and 6.2.5) need PHP 8.1 or newer |
+| ioncube | PHP 8.0 and 8.6 (no ionCube loader), and PHP 8.5: ionCube ships an 8.5 loader, but `addons/ioncube.sh` does not install it for 8.5 yet, for the primary PHP either |
 
 **When an extension fails** to build, is built but does not load, or is skipped for a missing
 system library:
 - **Built from the settings** (a new slot, or the first upgrade of a slot added before phpslot
   built extensions): the slot is built without that extension, and phpslot prints the
   `phpslot ext 74 add <name>` command to try it again later. A failed download counts as a
-  failed build. When memcached fails, a memcache that built is kept.
+  failed build (the zstd extension falls back to the zstd copy it bundles when the pinned zstd
+  release cannot be fetched). When memcached fails, a memcache that built is kept. An extension
+  with no release for the slot's PHP whose `<name>.ini` is already in the scan dir (built by hand
+  on a slot added before phpslot built extensions) stops the upgrade instead: phpslot never
+  deletes it, and the slot is put back as it was. `phpslot ext 74 remove <name>` takes it out.
 - **Already in the slot's `EXTENSIONS=` list**: `phpslot upgrade` fails and puts the previous
   build back, with all its extensions, so sites that use the extension keep working. Fix the
   cause and upgrade again, or run `phpslot ext 74 remove <name>` first (no rebuild) to upgrade
@@ -493,9 +554,9 @@ to a supported PHP when you can.
 
 ## Limitations
 
-- **Extensions:** slots get igbinary, redis, memcache, memcached, imagick, mailparse and
-  timezonedb (see [PECL Extensions](#pecl-extensions)). mongodb, swoole, zstd, brotli, lz4, lzf,
-  zopfli, mcrypt and ionCube are not built for slots yet.
+- **Extensions:** slots get the extensions listed in [PECL Extensions](#pecl-extensions). Other
+  extensions menu 5 can build, such as the GeoIP and MaxMind DB (GeoIP2) extensions, are not
+  built for slots.
 - **Transport:** slots listen on TCP `127.0.0.1:90XY`; Unix sockets are not supported yet.
 - **Features that cover only the primary PHP:**
   - centmin.sh menu 5 and auto-updates
@@ -534,12 +595,22 @@ to a supported PHP when you can.
 | `PHP slot 74: the redis extension build failed` | Ending there: an upgrade or `ext add` stopped at an extension the slot must have, and the slot was put back; see the build output above it (see [PECL Extensions](#pecl-extensions)). Ending in "(see above)": a build from the settings carried on, and a later line says the slot is built without redis |
 | `PHP slot 74: redis still loads from another file in ...` | `ext remove` was refused: a line in another ini file (or `php.ini`) loads it; remove that line first |
 | `PHP slot 74: redis no longer loads without igbinary` | `ext remove igbinary` was refused because redis, which loaded before, was built with it: remove redis first |
-| `PHP slot 86: memcache is not built for PHP 8.6 (no upstream support yet)` | memcache has no release for that PHP yet; a build from the settings goes on without it, `ext add memcache` is refused |
+| `memcache is not built for PHP 8.6 (no upstream support yet)` | memcache has no release for that PHP yet; a build from the settings goes on without it, `ext add memcache` is refused. The same goes for mcrypt and swoole on PHP 8.6 |
+| `swoole is not built for PHP 7.4: the releases with the upload file deletion fix ... need PHP 8.1 or newer` | The swoole versions menu 5 uses for PHP 7.2 to 8.0 let a request delete files, and the fixed releases need PHP 8.1 or newer; use a PHP 8.1 or newer slot for swoole |
+| `ionCube has no loader for PHP 8.6 yet` | ionCube publishes no loader for PHP 8.0 or 8.6; use a slot of a version it supports for ionCube-encoded code |
+| `ionCube is not installed for PHP 8.5 yet: addons/ioncube.sh skips PHP 8.5 for the primary PHP too` | ionCube ships an 8.5 loader, but Centmin Mod's ionCube addon does not install it for 8.5 yet; use a PHP 8.1 to 8.4 slot for ionCube-encoded code |
+| `PHP slot 74: swoole is not built for PHP 7.4 ...: take it out with: centmin-cli.sh phpslot ext 74 remove swoole` | phpslot does not build swoole for that PHP, but the slot has one: in its `EXTENSIONS=` list, or a `swoole.ini` (or parked `swoole.ini.missing-so`) you built yourself, which the message names. Run `phpslot ext 74 remove swoole` (no rebuild), then the command again. The slot was put back as it was |
+| `PHP slot 74: cannot tell which libmcrypt-devel matches the installed libmcrypt` | rpm did not report one installed version of the library (an rpm database error, or two versions installed), so phpslot installs nothing for it: mcrypt is not built (or, when the message names `brotli-devel`, swoole builds without brotli). Check `rpm -q libmcrypt` and run the command again |
+| `/usr/local/php74/bin/php did not report its PHP_VERSION_ID: run this again` | The slot's `php` printed its version but then failed to run; `phpslot ext` changed nothing |
+| `WARNING: PHP loads swoole 5.1.6, expected 6.1.13` | In a slot this fails the swoole build: another line in the slot's scan dir or `php.ini` loads a different swoole first. Remove that line, then run the command again |
+| `Error: libmcrypt-config still not found after installation attempt.` | The libmcrypt packages could not be installed (for example the REMI or EPEL repository is unreachable); mcrypt is left out or the command fails as described in [PECL Extensions](#pecl-extensions) |
+| `PHP slot 74: the ionCube loader download ioncube_loaders_lin_x86-64.tar.gz failed or is incomplete` | The ionCube download failed or was cut short; run the command again |
+| `PHP slot 74: no ionCube loader for PHP 7.4 was copied to ...` | The ionCube download failed or did not hold a loader for that PHP; see the download output above it |
 | `PHP slot 74: could not check that redis loads` | The slot's `php` failed to run (not just a missing extension): see the output after the message |
 | `PHP slot 74: redis does not load now, before igbinary is removed` | A warning only: redis was already broken, and the removal goes on. Rebuild the slot with `phpslot upgrade` once the cause is fixed |
 | `PHP slot 74: could not check that redis no longer loads` | The slot's `php` failed to run after the ini was removed; `ext remove` was undone |
 | `redis is there but was not built by phpslot (there is no redis.ini): left as it is` | A build from the settings found a module you built yourself (in the extension dir, or loaded by another ini); it was not rebuilt or removed |
-| `... in its EXTENSIONS list is not a PECL extension phpslot builds` | The `EXTENSIONS=` line in `/etc/centminmod/php-slots/74.conf` was edited; list only igbinary, redis, memcache, memcached, imagick, mailparse and timezonedb, separated by spaces |
+| `... in its EXTENSIONS list is not a PECL extension phpslot builds` | The `EXTENSIONS=` line in `/etc/centminmod/php-slots/74.conf` was edited; list only names that `phpslot ext 74` shows after "phpslot can build for PHP 7.4", separated by spaces |
 | `PHP slot 74: redis was built but does not load` | The new `.so` cannot be loaded by the slot's PHP; the upgrade or `ext add` was undone |
 | `PHP slot 74 is built without redis (see above)` | A build from the menu 5 settings left that extension out; try it again later with `phpslot ext 74 add redis` |
 | `PHP slot 74: imagick was not built: see the reason above` | An upgrade or `phpslot ext` needed that extension and its installer built nothing, usually because a system library is missing; the slot was left as it was |

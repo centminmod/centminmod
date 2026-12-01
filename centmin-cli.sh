@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='538'
+SCRIPT_INCREMENTVER='539'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -4905,7 +4905,7 @@ fi
         centminlog
         diskalert
         # phpslot ext only builds or removes PECL extensions: no CSF, ccache or package setup
-        # (php_slot_ext_only compiles without the ccache wrapper when ccache is missing)
+        # (php_slot_ext_only puts a pass-through ccache first on PATH when ccache is missing)
         [[ -n "${CMM_PHP_SLOT:-}" && "${CMM_PHP_SLOT_EXTONLY:-n}" != n ]] || csftweaks
         
         {

@@ -14,7 +14,20 @@ ARCH_CHECK="$(uname -m)"
 # Centmin Mod centminmod.com
 # written by George Liu (eva2000)
 #############################################################
-PHPCURRENTVER=$(php-config --version | cut -d . -f1,2)
+# a PHP-FPM slot build (centmin-cli.sh phpslot) passes its own php-config, scan dir and build dir
+if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
+  IONCUBE_PHPCONFIG=php-config IONCUBE_SCANDIR='/etc/centminmod/php.d' IONCUBE_TOPDIR=/svr-setup
+  # a run for the primary PHP never takes a slot's tools from the calling shell
+  unset CMM_PHP_CONFIG CMM_PHP_PREFIX
+elif [[ -x "$CMM_PHP_CONFIG" && "$CMM_PHP_CONFIG" = "$CMM_PHP_PREFIX/bin/php-config" && -d "$CONFIGSCANDIR" && -d "$DIR_TMP" &&
+        "$CONFIGSCANDIR" = */php"$CMM_PHP_SLOT".d && "$CMM_PHP_PREFIX" = */php"$CMM_PHP_SLOT" &&
+        "$DIR_TMP" = */phpslot"$CMM_PHP_SLOT"-ext ]]; then
+  IONCUBE_PHPCONFIG=$CMM_PHP_CONFIG IONCUBE_SCANDIR=$CONFIGSCANDIR IONCUBE_TOPDIR=$DIR_TMP
+else
+  echo "PHP slot $CMM_PHP_SLOT: its php-config, scan dir or build dir is missing or not the slot's own"
+  exit 1
+fi
+PHPCURRENTVER=$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1,2)
 FORCE_IPVFOUR='y' # curl/wget commands through script force IPv4
 #############################################################
 
@@ -32,7 +45,7 @@ fi
 
 echo
 echo "ioncube loader installation started"
-echo "ioncube loader only supports PHP 5.6, 7.x, 8.1, 8.2, 8.3, 8.4"
+echo "ioncube.sh installs the ioncube loader for PHP 5.6, 7.x, 8.1, 8.2, 8.3, 8.4"
 echo "ioncube loader has skipped PHP 8.0 support"
 echo "https://blog.ioncube.com/2022/08/05/ioncube-php-8-1-support-faq-were-almost-ready/"
 # echo "ioncube loader PHP 7 currently beta supported"
@@ -53,70 +66,70 @@ else
   WGETOPT="-cnv --no-dns-cache${ipv_forceopt_wget}"
 fi
 
-cd /svr-setup
+cd "$IONCUBE_TOPDIR" || [[ -z "${CMM_PHP_SLOT:-}" ]] || exit 1
 mkdir -p ioncube
-cd ioncube
+cd ioncube || [[ -z "${CMM_PHP_SLOT:-}" ]] || exit 1
 
 if [[ "$(uname -m)" = 'x86_64' ]]; then
-  if [[ "$(php-config --version | cut -d . -f1)" = '5' ]]; then
-    if [[ "$(php-config --version | cut -d . -f1,2)" != '5.6' ]]; then
+  if [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1)" = '5' ]]; then
+    if [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1,2)" != '5.6' ]]; then
       wget -${ipv_forceopt}v https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_x86-64_5.1.2.tar.gz
       tar xvzf ioncube_loaders_lin_x86-64_5.1.2.tar.gz
-    elif [[ "$(php-config --version | cut -d . -f1,2)" = '5.6' ]]; then
+    elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1,2)" = '5.6' ]]; then
       rm -rf ioncube_loaders_lin_x86-64.tar.gz
       rm -rf ioncube
       wget -${ipv_forceopt}v https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_x86-64.tar.gz
       tar xvzf ioncube_loaders_lin_x86-64.tar.gz
     fi
-  elif [[ "$(php-config --version | cut -d . -f1-2)" = '8.5' || "$(php-config --version | cut -d . -f1-2)" = '8.6' ]]; then
-    echo "ioncube loader does not currently have PHP 8.5 or 8.6 support"
-    echo "only PHP 8.1, 8.2, 8.3, 8.4 are supported"
+  elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1-2)" = '8.5' || "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1-2)" = '8.6' ]]; then
+    echo "ioncube.sh does not install the ionCube loader for PHP 8.5 or 8.6 yet"
+    echo "(ionCube ships no PHP 8.6 loader; this script supports PHP 8.1, 8.2, 8.3, 8.4)"
     # menu 5 points ioncube.ini at the new PHP's extension dir, where there is
     # no loader, so disable it rather than leave PHP failing to load it
-    ioncube_ini='/etc/centminmod/php.d/ioncube.ini'
+    ioncube_ini="${IONCUBE_SCANDIR}/ioncube.ini"
     ioncube_so=$(sed -nE 's/^[[:space:]]*zend_extension[[:space:]]*=[[:space:]]*"?([^";[:space:]]+).*/\1/p' "$ioncube_ini" 2>/dev/null | head -n1)
     if [[ -f "$ioncube_ini" && ! -f "$ioncube_so" ]]; then
       mv -f "$ioncube_ini" "${ioncube_ini}.missing-so"
       echo "disabled $ioncube_ini (loader ${ioncube_so:-unknown} missing), renamed to ioncube.ini.missing-so"
     fi
     exit
-  elif [[ "$(php-config --version | cut -d . -f1-2)" = '8.4' ]]; then
+  elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1-2)" = '8.4' ]]; then
     rm -rf ioncube_loaders_lin_x86-64.tar.gz
     rm -rf ioncube
     wget -${ipv_forceopt}v https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_x86-64.tar.gz
     tar xvzf ioncube_loaders_lin_x86-64.tar.gz
-  elif [[ "$(php-config --version | cut -d . -f1-2)" = '8.3' ]]; then
+  elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1-2)" = '8.3' ]]; then
     rm -rf ioncube_loaders_lin_x86-64.tar.gz
     rm -rf ioncube
     wget -${ipv_forceopt}v https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_x86-64.tar.gz
     tar xvzf ioncube_loaders_lin_x86-64.tar.gz
-  elif [[ "$(php-config --version | cut -d . -f1-2)" = '8.2' ]]; then
+  elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1-2)" = '8.2' ]]; then
     rm -rf ioncube_loaders_lin_x86-64.tar.gz
     rm -rf ioncube
     wget -${ipv_forceopt}v https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_x86-64.tar.gz
     tar xvzf ioncube_loaders_lin_x86-64.tar.gz
-  elif [[ "$(php-config --version | cut -d . -f1-2)" = '8.1' ]]; then
+  elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1-2)" = '8.1' ]]; then
     rm -rf ioncube_loaders_lin_x86-64.tar.gz
     rm -rf ioncube
     wget -${ipv_forceopt}v https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_x86-64.tar.gz
     tar xvzf ioncube_loaders_lin_x86-64.tar.gz
-  elif [[ "$(php-config --version | cut -d . -f1-2)" = '8.0' ]]; then
+  elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1-2)" = '8.0' ]]; then
     echo "ioncube loader has skipped PHP 8.0 support"
     echo "only PHP 8.1 is supported"
     echo "https://blog.ioncube.com/2022/08/05/ioncube-php-8-1-support-faq-were-almost-ready/"
     exit
-  elif [[ "$(php-config --version | cut -d . -f1)" = '7' ]]; then
+  elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1)" = '7' ]]; then
     rm -rf ioncube_loaders_lin_x86-64.tar.gz
     rm -rf ioncube
     wget -${ipv_forceopt}v https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_x86-64.tar.gz
     tar xvzf ioncube_loaders_lin_x86-64.tar.gz
   fi
 else
-  if [[ "$(php-config --version | cut -d . -f1)" != '7' ]]; then
-    if [[ "$(php-config --version | cut -d . -f1,2)" != '5.6' ]]; then
+  if [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1)" != '7' ]]; then
+    if [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1,2)" != '5.6' ]]; then
       wget -${ipv_forceopt}v https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_x86_5.1.2.tar.gz
       tar xvzf ioncube_loaders_lin_x86_5.1.2.tar.gz
-    elif [[ "$(php-config --version | cut -d . -f1,2)" = '5.6' ]]; then
+    elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1,2)" = '5.6' ]]; then
       rm -rf ioncube_loaders_lin_x86.tar.gz
       rm -rf ioncube
       wget -${ipv_forceopt}v https://downloads.ioncube.com/loader_downloads/ioncube_loaders_lin_x86.tar.gz
@@ -130,62 +143,89 @@ else
   fi
 fi
 
+# a slot build counts a failed or incomplete download as a failed build
+if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
+  ioncube_tgz=ioncube_loaders_lin_x86-64.tar.gz
+  [[ "$(uname -m)" = 'x86_64' ]] || ioncube_tgz=ioncube_loaders_lin_x86.tar.gz
+  if ! tar tzf "$ioncube_tgz" >/dev/null 2>&1; then
+    echo "PHP slot $CMM_PHP_SLOT: the ionCube loader download $ioncube_tgz failed or is incomplete"
+    exit 1
+  fi
+fi
+
 # check current PHP version
-ICPHPVER=$(php-config --version | cut -d . -f1,2)
-PHPEXTDIRD=$(php-config --extension-dir)
+ICPHPVER=$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1,2)
+PHPEXTDIRD=$("$IONCUBE_PHPCONFIG" --extension-dir)
+IONCUBE_TS=''
+# a slot build checks for the loader this run copies, not one left by an earlier build
+if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
+  if [[ -z "$CMM_PHP_PREFIX" || "$PHPEXTDIRD" != "$CMM_PHP_PREFIX"/* || "$PHPEXTDIRD" = *..* ]]; then
+    echo "PHP slot $CMM_PHP_SLOT: extension dir '${PHPEXTDIRD}' is not in the slot prefix '${CMM_PHP_PREFIX}'"
+    exit 1
+  fi
+  rm -f "${PHPEXTDIRD}/ioncube.so"
+  # a thread-safe (ZTS) PHP needs ionCube's _ts loader
+  [[ "$("$CMM_PHP_PREFIX/bin/php" -n -r 'echo PHP_ZTS;' 2>/dev/null)" != 1 ]] || IONCUBE_TS=_ts
+fi
 
 # move current ioncube version to existing PHP extension directory
-if [[ "$(php-config --version | cut -d . -f1)" = '5' ]]; then
-  \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}.so "${PHPEXTDIRD}/ioncube.so"
+if [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1)" = '5' ]]; then
+  \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}${IONCUBE_TS}.so "${PHPEXTDIRD}/ioncube.so"
   chown root:root "${PHPEXTDIRD}/ioncube.so"
   chmod 755 "${PHPEXTDIRD}/ioncube.so"
-elif [[ "$(php-config --version | cut -d . -f1-2)" = '8.4' ]]; then
+elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1-2)" = '8.4' ]]; then
   # for php 8 ioncube
-  ICPHPVER="$(php-config --version | cut -d . -f1,2)"
+  ICPHPVER="$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1,2)"
   if [[ "$(uname -m)" = 'x86_64' ]]; then
-    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}.so "${PHPEXTDIRD}/ioncube.so"
+    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}${IONCUBE_TS}.so "${PHPEXTDIRD}/ioncube.so"
     chown root:root "${PHPEXTDIRD}/ioncube.so"
     chmod 755 "${PHPEXTDIRD}/ioncube.so"
   fi
-elif [[ "$(php-config --version | cut -d . -f1-2)" = '8.3' ]]; then
+elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1-2)" = '8.3' ]]; then
   # for php 8 ioncube
-  ICPHPVER="$(php-config --version | cut -d . -f1,2)"
+  ICPHPVER="$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1,2)"
   if [[ "$(uname -m)" = 'x86_64' ]]; then
-    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}.so "${PHPEXTDIRD}/ioncube.so"
+    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}${IONCUBE_TS}.so "${PHPEXTDIRD}/ioncube.so"
     chown root:root "${PHPEXTDIRD}/ioncube.so"
     chmod 755 "${PHPEXTDIRD}/ioncube.so"
   fi
-elif [[ "$(php-config --version | cut -d . -f1-2)" = '8.2' ]]; then
+elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1-2)" = '8.2' ]]; then
   # for php 8 ioncube
-  ICPHPVER="$(php-config --version | cut -d . -f1,2)"
+  ICPHPVER="$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1,2)"
   if [[ "$(uname -m)" = 'x86_64' ]]; then
-    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}.so "${PHPEXTDIRD}/ioncube.so"
+    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}${IONCUBE_TS}.so "${PHPEXTDIRD}/ioncube.so"
     chown root:root "${PHPEXTDIRD}/ioncube.so"
     chmod 755 "${PHPEXTDIRD}/ioncube.so"
   fi
-elif [[ "$(php-config --version | cut -d . -f1-2)" = '8.1' ]]; then
+elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1-2)" = '8.1' ]]; then
   # for php 8 ioncube
-  ICPHPVER="$(php-config --version | cut -d . -f1,2)"
+  ICPHPVER="$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1,2)"
   if [[ "$(uname -m)" = 'x86_64' ]]; then
-    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}.so "${PHPEXTDIRD}/ioncube.so"
+    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}${IONCUBE_TS}.so "${PHPEXTDIRD}/ioncube.so"
     chown root:root "${PHPEXTDIRD}/ioncube.so"
     chmod 755 "${PHPEXTDIRD}/ioncube.so"
   fi
-elif [[ "$(php-config --version | cut -d . -f1)" = '7' ]]; then
+elif [[ "$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1)" = '7' ]]; then
   # for php 7 ioncube
-  ICPHPVER=$(php-config --version | cut -d . -f1,2)
+  ICPHPVER=$("$IONCUBE_PHPCONFIG" --version | cut -d . -f1,2)
   if [[ "$(uname -m)" = 'x86_64' ]]; then
-    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}.so "${PHPEXTDIRD}/ioncube.so"
+    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}${IONCUBE_TS}.so "${PHPEXTDIRD}/ioncube.so"
     chown root:root "${PHPEXTDIRD}/ioncube.so"
     chmod 755 "${PHPEXTDIRD}/ioncube.so"
   else
-    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}.so "${PHPEXTDIRD}/ioncube.so"
+    \cp -fa ioncube/ioncube_loader_lin_${ICPHPVER}${IONCUBE_TS}.so "${PHPEXTDIRD}/ioncube.so"
     chown root:root "${PHPEXTDIRD}/ioncube.so"
     chmod 755 "${PHPEXTDIRD}/ioncube.so"
   fi
 fi
 
-CONFIGSCANDIR='/etc/centminmod/php.d'
+# a slot build writes ioncube.ini only for a copied loader (phpslot then checks it loads)
+if [[ -n "${CMM_PHP_SLOT:-}" && ! -s "${PHPEXTDIRD}/ioncube.so" ]]; then
+  echo "PHP slot $CMM_PHP_SLOT: no ionCube loader for PHP ${ICPHPVER} was copied to ${PHPEXTDIRD}"
+  exit 1
+fi
+
+CONFIGSCANDIR=$IONCUBE_SCANDIR
 
 if [[ -f "${CONFIGSCANDIR}/ioncube.ini" ]]; then
   rm -rf ${CONFIGSCANDIR}/ioncube.ini
@@ -202,12 +242,13 @@ echo ""
 ls -lah ${PHPEXTDIRD}
 
 # centmin.sh menu 5 restarts php-fpm once after all extension rebuilds
-[[ "$CMM_PHPFPM_RESTART_DEFERRED" = y ]] || systemctl restart php-fpm >/dev/null 2>&1
+# (a PHP slot build restarts the slot's php-fpm itself)
+[[ -n "${CMM_PHP_SLOT:-}" || "$CMM_PHPFPM_RESTART_DEFERRED" = y ]] || systemctl restart php-fpm >/dev/null 2>&1
 
 if [ -f "${PHPEXTDIRD}/ioncube.so" ]; then
   echo ""
   echo "Check if PHP module: ionCube Loader loaded"
-  php --ri 'ionCube Loader'
+  "${CMM_PHP_PREFIX:+$CMM_PHP_PREFIX/bin/}php" --ri 'ionCube Loader'
   
   echo
   echo "ioncube loader installation completed"
