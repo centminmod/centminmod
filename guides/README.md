@@ -17,6 +17,7 @@ Practical guides for common Centmin Mod configurations and workflows.
 | [XenForo Guest Page Cache](xenforo-guest-page-cache.md) | Nginx & XenForo | 2026-11-19 | 2026-11-19 |
 | [Multiple PHP-FPM Versions (PHP-FPM Slots)](php-fpm-multi-version.md) | PHP | 2026-11-29 | 2026-12-01 |
 | [fail2ban for Nginx with nftables Bans](fail2ban-nginx.md) | Security & Nginx | 2026-11-30 | 2026-12-01 |
+| [Post-Quantum TLS behind Cloudflare](cloudflare-post-quantum-origin.md) | SSL & Cloudflare | 2026-12-01 | 2026-12-02 |
 
 ---
 
@@ -214,3 +215,24 @@ Install and manage fail2ban with one setting (`FAIL2BAN_INSTALL='y'`). It bans I
 - Cloudflare real IP include, what a local ban does and does not stop for proxied sites
 - CSF, firewalld and why nftables.service must stay disabled
 - Checking, unbanning, overrides and troubleshooting
+
+---
+
+### Post-Quantum TLS behind Cloudflare
+
+**File:** [cloudflare-post-quantum-origin.md](cloudflare-post-quantum-origin.md)
+
+Use post-quantum (hybrid ML-KEM, `X25519MLKEM768`) key exchange between Cloudflare and your Centmin Mod nginx origin. Replaces the 2023 BoringSSL blog post.
+
+**Use cases covered:**
+- Sites proxied through Cloudflare that want post-quantum protection on the Cloudflare to origin leg
+- Servers on EL8, EL9 or EL10, with the system OpenSSL or AWS-LC
+- Servers that followed the 2023 BoringSSL / `X25519Kyber768Draft00` instructions
+
+**Topics include:**
+- What each OS needs: nothing on EL10.1+ with the system OpenSSL and default crypto policy, enabling the groups on EL9.7+ (the `NGINX_PQ_GROUPS` setting, or by hand), AWS-LC on EL8
+- Checking a server with `openssl s_client`
+- Removing old `ssl_ecdh_curve` settings that now break `nginx -t` or lock out P-256 clients
+- Cloudflare's Automatic key exchange, the Post-quantum hybrid compliance option and zones with several origins
+- Checking the Cloudflare to origin key exchange with a temporary check page, the JSON access log or Logpush
+- Troubleshooting
