@@ -203,8 +203,10 @@ php_slot_vhost_switch_run() {
     new=$target
     port=90$target
   fi
-  # a stopped nginx cannot reload: the change applies when it starts
-  if [[ "$reload" = y ]] && ! systemctl is-active --quiet nginx; then
+  # a stopped nginx cannot reload: the change applies when it starts. A unit
+  # still activating may have read the vhost before this edit, so it is reloaded
+  if [[ "$reload" = y ]] && ! systemctl is-active --quiet nginx &&
+     [[ "$(systemctl show -p ActiveState --value nginx 2>/dev/null)" != activating ]]; then
     reload=n
     php_slot_msg "nginx is not running: the $domain change applies when nginx starts"
   fi

@@ -63,7 +63,12 @@ if [ -f /usr/local/nginx/conf/conf.d/phpmyadmin_ssl.conf ]; then
 fi
 
 echo ""
-cmservice nginx reload
+# a fresh install gets here before nginx is started; a stopped nginx reads the
+# include when it starts. Only pgrep's "no match" (exit 1) means stopped
+pgrep -x nginx >/dev/null 2>&1
+if [ $? -ne 1 ]; then
+  cmservice nginx reload
+fi
 
   touch ${CENTMINLOGDIR}/zendopcache_passfile.txt
   chmod 600 ${CENTMINLOGDIR}/zendopcache_passfile.txt

@@ -1899,9 +1899,20 @@ def check_switch():
         fcf.write_text(original[fcf])
         # nginx stopped: the files change, no reload is attempted
         r = slot_shell(env + "systemctl() { [[ \"$*\" = 'is-active --quiet nginx' ]] && return 3; return 0; }\n"
-                       "cmservice() { echo reload-attempted; return 1; }\n"
+                       "cmservice() { echo reload-attempted >&2; return 1; }\n"
                        "php_slot_vhost_switch example.test 74; echo rc=$?\n")
-        assert "rc=0" in r.stdout and "nginx is not running" in r.stdout and "reload-attempted" not in r.stdout, r.stdout
+        assert "rc=0" in r.stdout and "nginx is not running" in r.stdout and "reload-attempted" not in r.stderr, (r.stdout, r.stderr)
+        r = slot_shell(env + "php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
+        assert "rc=0" in r.stdout and fcf.read_text() == original[fcf], r.stdout
+        # nginx still activating: it may have read the old vhost, so the reload is tried;
+        # the stub reload fails, so the switch is undone
+        r = slot_shell(env + "systemctl() { [[ \"$*\" = 'is-active --quiet nginx' ]] && return 3;"
+                       " [[ \"$*\" = 'show -p ActiveState --value nginx' ]] && echo activating; return 0; }\n"
+                       "cmservice() { echo reload-attempted >&2; return 1; }\n"
+                       "php_slot_vhost_switch example.test 74; echo rc=$?\n")
+        assert "rc=1" in r.stdout and "nginx is not running" not in r.stdout, r.stdout
+        assert "reload-attempted" in r.stderr and "nginx did not reload" in r.stderr, r.stderr
+        assert fcf.read_text() == original[fcf], fcf.read_text()
         r = slot_shell(env + "php_slot_vhost_switch example.test primary --no-reload; echo rc=$?\n")
         assert "rc=0" in r.stdout and fcf.read_text() == original[fcf], r.stdout
     finally:
