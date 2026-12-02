@@ -93,13 +93,16 @@ def check_templates():
     for name in GENERATORS[:2]:
         redis = render(heredoc(sources[name], "rediscache_", "XFF"))
         assert 'if ($request_uri ~ "' + oauth + '") {\n  set $skip_cache 1;\n}' in redis, name
+        # Redis EXPIRE takes whole seconds: a duration such as 6h fails and leaves the key with no TTL
+        expires = re.findall(r"^\s*redis2_query expire \$key (\S+);", redis, re.M)
+        assert expires == ["21600", "3600"], (name, expires)
         for filename, tag in (("php-rediscache.conf", "HFF"), ("php-rediscache-shortttl.conf", "HFI")):
             php = render(heredoc(sources[name], filename, tag))
             assert "srcache_fetch_skip $skip_cache;" in php and "srcache_store_skip $skip_cache;" in php
     assert "-subdir" not in sources["tools/regen_wpsecure.sh"]
     assert 'WPSUBDIR=""' in sources["tools/nvwp.sh"]
     assert 'WPSUBDIR=""' in sources["tools/wp-cache-enabler-generate.sh"]
-    print("PASS: Bash syntax, five rendered generators, nested REST/discovery exclusions and cache gates")
+    print("PASS: Bash syntax, five rendered generators, nested REST/discovery exclusions, cache gates and Redis TTLs")
 
 
 def executable(path, body):
@@ -297,6 +300,7 @@ def check_migration():
         ("FastCGI legacy keepalive on", "", "fastcgi-legacy-keepconn"),
         ("FastCGI after Authorization update", "", "fastcgi-auth-done"),
         ("Redis root defaults", "", "redis-default"), ("Redis subdirectory defaults", "/blog", "redis-default"),
+        ("Redis 6h TTL before OAuth rule", "", "redis-6h"), ("Redis 6h TTL with OAuth rule", "/blog", "redis-6h-oauth"),
         ("root defaults", "", "ok"), ("subdirectory defaults", "/blog", "ok"),
         ("nested defaults", "/sites/news", "ok"), ("custom wpsecure", "", "custom-security"),
         ("site comments preserved", "", "comments"),
@@ -355,7 +359,7 @@ def check_migration():
                            COMP_HEADER="#spdy_headers_comp 5", LISTENOPT="ssl", HTTPTWO_ON="http2 on;",
                            SUBDIR_INCLUDE=("include " + str(secure) + ";") if prefix else "",
                            NONSUBDIR_INCLUDE="" if prefix else "include " + str(secure) + ";")
-            if mode == "redis-default":
+            if mode in ("redis-default", "redis-6h", "redis-6h-oauth"):
                 vhost = installer_cache_vhost(standard, vhost, prefix)
             elif mode.startswith("fastcgi-"):
                 vhost = installer_cache_vhost(fastcgi, vhost, prefix, "fastcgicache")
@@ -417,7 +421,7 @@ def check_migration():
                 upstream = upstream.replace("server 127.0.0.1:9000;", "server 127.0.0.1:9000; server 127.0.0.1:9001;")
             if mode != "missing-upstream":
                 put("default_phpupstream.conf", upstream)
-            if mode == "redis-default":
+            if mode in ("redis-default", "redis-6h", "redis-6h-oauth"):
                 put("php-rediscache.conf", render(heredoc(standard, "php-rediscache.conf", "HFF"), prefix))
             put("autoprotect/wp-test.invalid/autoprotect-wp-test.invalid.conf", "")
             put("jetpack_whitelist_ip.conf", "allow 127.0.0.1;\ndeny all;\n")
@@ -444,6 +448,11 @@ def check_migration():
             redis = render(heredoc(standard, "rediscache_", "XFF"), prefix)
             redis_path = put("wpincludes/wp-test.invalid/rediscache_wp-test.invalid.conf", re.sub(
                 r"# Bypass stored and new OAuth discovery responses[^\n]*\nif .*?\n}\n", "", redis, flags=re.S))
+            if mode in ("redis-6h", "redis-6h-oauth"):
+                # sites made before the TTL fix: the store location passed 6h, which Redis EXPIRE rejects
+                old_redis = redis if mode == "redis-6h-oauth" else redis_path.read_text(encoding="utf-8")
+                put(str(redis_path.relative_to(conf)), old_redis.replace("redis2_query expire $key 21600;", "redis2_query expire $key 6h;"))
+                assert "redis2_query expire $key 6h;" in redis_path.read_text(encoding="utf-8"), label
             wp_config = domains / ("wp-test.invalid/public" + prefix) / "wp-config.php"
             wp_config.parent.mkdir(parents=True)
             wp_config.write_text("<?php\ndefine('DB_NAME', 'wordpress');\ndefine('DB_HOST', 'localhost');\n"
@@ -541,7 +550,7 @@ def check_migration():
                     expected -= {redis_path}
                 if mode == "custom-php":
                     expected -= {php_path}
-                if mode in ("ok", "redis-default", "comments", "include-comment", "include-text", "compat-tail", "custom-map", "custom-redis", "custom-php", "upstream-256k",
+                if mode in ("ok", "redis-default", "redis-6h", "redis-6h-oauth", "comments", "include-comment", "include-text", "compat-tail", "custom-map", "custom-redis", "custom-php", "upstream-256k",
                             "ssl-default", "ssl-live", "tcp-wpsc", "tcp-all", "fastcgi-default", "fastcgi-mobile", "fastcgi-legacy-keepconn",
                             "fastcgi-auth-done"):
                     expected.add(secure)
@@ -550,6 +559,13 @@ def check_migration():
                 migrated = php_path.read_text(encoding="utf-8")
                 assert re.search(r"^\s*fastcgi_keep_conn\s+on;", migrated, re.M), label
                 assert "$http_authorization" in migrated, label
+            if redis_path in updated:
+                migrated = redis_path.read_text(encoding="utf-8")
+                assert re.findall(r"^\s*redis2_query expire \$key (\S+);", migrated, re.M) == ["21600", "3600"], (label, "Redis TTLs")
+                rule_match = re.search(r"# Bypass stored and new OAuth discovery responses[^\n]*\nif .*?\n}\n", redis, re.S)
+                assert rule_match, label
+                rule = rule_match.group(0)
+                assert migrated.count(rule) == 1, (label, "OAuth bypass rule missing or doubled")
             if php_path in updated:
                 migrated = php_path.read_text(encoding="utf-8")
                 assert re.search(r"^\s*fastcgi_ignore_headers\s+Cache-Control Expires;$", migrated, re.M), (label, "Set-Cookie still ignored")

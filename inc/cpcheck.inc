@@ -4422,13 +4422,18 @@ for my $p (sort keys %active) {
     my $new = render($redis_template, { WPSUBDIR => $prefix });
     my $old = $new; $old =~ s/\Q$redis_rule\E//;
     for my $t ($new, $old) { $t =~ s/^if \(\$redis_device = mobile\) \{ set \$skip_cache 1; \}\n//m unless $s =~ /^\s*if \(\$redis_device = mobile\)/m; }
-    if (matches($s, $old, $new)) {
+    # sites made before the 21600 TTL fix: Redis EXPIRE rejected 6h, so pages were stored without a TTL
+    my ($new_6h, $old_6h) = map { (my $t = $_) =~ s/^(\s*redis2_query expire \$key) 21600;/$1 6h;/m; $t } ($new, $old);
+    if (matches($s, $old, $new, $old_6h, $new_6h)) {
         $safe_cache{$p} = 1;
-        if (matches($s, $old)) {
-            my $changed = $s;
+        my $changed = $s;
+        my $ok = 1;
+        if (matches($s, $old, $old_6h)) {
             my $n = $changed =~ s/^(?=\s*if \(\$request_uri ~\*)/$redis_rule\n/m;
-            stage($p, $changed) if $n == 1;
+            $ok = $n == 1;
         }
+        $changed =~ s/^(\s*redis2_query expire \$key) 6h;/$1 21600;/m;
+        stage($p, $changed) if $ok;
     } else { note("skip $p: customized Redis configuration"); }
 }
 sub mysql_read {

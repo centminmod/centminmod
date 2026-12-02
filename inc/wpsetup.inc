@@ -2711,7 +2711,7 @@ location /redis-store {
   internal  ;
   set_unescape_uri \$key \$arg_key ;
   redis2_query set \$key \$echo_request_body;
-  redis2_query expire \$key 6h;
+  redis2_query expire \$key 21600;
   redis2_pass  redisbackend;
   redis2_connect_timeout 60s;
   redis2_read_timeout 60s;
