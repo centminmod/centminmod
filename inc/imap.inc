@@ -235,6 +235,11 @@ phpimap_pecl_install() {
     fi
     return 0
   fi
+  # the PHP manual advises against imap on a thread-safe (ZTS) PHP (PHP_EXTRAOPTS --enable-zts)
+  if [[ "$("$php_config" --configure-options 2>/dev/null)" = *--enable-zts* ]]; then
+    echo "PHP $ver is a thread-safe (ZTS) build: PECL imap is not built, imap is not thread-safe"
+    return 0
+  fi
   # one build per PHP per run: menu 5 can reach this from more than one place
   [[ "${PHPIMAP_PECL_BUILT:-}" != "$php_config $vernum" ]] || return 0
   PHPIMAP_PECL_BUILT="$php_config $vernum"

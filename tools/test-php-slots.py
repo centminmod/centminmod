@@ -770,7 +770,7 @@ def check_extensions():
         for d in (scan, extdir, pfx / "bin"):
             d.mkdir(parents=True)
         cfg = pfx / "bin" / "php-config"
-        cfg.write_text('#!/bin/sh\ncase "$1" in --version) echo "${VER:-7.4.33}" ;; --vernum) echo "${VERNUM:-70433}" ;; esac\n')
+        cfg.write_text('#!/bin/sh\ncase "$1" in --version) echo "${VER:-7.4.33}" ;; --vernum) echo "${VERNUM:-70433}" ;; --configure-options) echo "${CFGOPTS:-}" ;; esac\n')
         # the addon scripts php_slot_mcrypt checks for (php_slot_addon itself is stubbed below)
         Path(tmp, "cmm", "addons").mkdir(parents=True)
         for v in ("72", "73", "74", "80"):
@@ -885,6 +885,11 @@ def check_extensions():
         assert "rc=0" in r.stdout and [c.split()[0] for c in calls][-2:] == ["mailparse", "imap"] and "imap.ini" in inis(), (calls, r.stdout)
         assert calls[-1] == "imap mu=8.4 mv=8.4 vid=80415 pie=n tmp=phpslot84-ext ig=y git=y mc=n/y igi=y", calls
         (scan / "imap.ini").unlink()
+        # ...but never on a thread-safe (ZTS) PHP: best effort leaves it out, a slot's own list refuses it
+        r, calls = run("CMM_PHP_SLOT=84; unset CMM_PHP_SLOT_EXTS; PHPIMAP=y; php_slot_extensions", VER="8.4.15", VERNUM="80415", CFGOPTS="--enable-fpm --enable-zts")
+        assert "rc=0" in r.stdout and "imap" not in [c.split()[0] for c in calls] and "thread-safe (ZTS)" in r.stdout, (calls, r.stdout)
+        r, calls = run("CMM_PHP_SLOT=84; php_slot_extensions", CMM_PHP_SLOT_EXTS="imap", VER="8.4.15", VERNUM="80415", CFGOPTS="--enable-zts")
+        assert "rc=1" in r.stdout and "thread-safe (ZTS)" in r.stdout + r.stderr and calls == [], (calls, r.stdout)
         # ...and PHP 7.4-8.3 build imap in: a registered slot's toggles neither build it nor take
         # the built-in module for one built by hand
         reg = Path(tmp, "slot74.reg")

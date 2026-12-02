@@ -470,7 +470,7 @@ slot of that version too, and `phpslot ext 74 add` refuses it before anything ch
 | mcrypt | PHP 8.6 (no release yet) |
 | swoole | PHP 8.6 (no release yet), and PHP 7.2 to 8.0: the swoole releases with the upload file deletion fix (6.1.12 and 6.2.5) need PHP 8.1 or newer |
 | ioncube | PHP 8.0 and 8.6 (no ionCube loader), and PHP 8.5: ionCube ships an 8.5 loader, but `addons/ioncube.sh` does not install it for 8.5 yet, for the primary PHP either |
-| imap | PHP 7.2 to 8.3: imap is part of PHP itself there (built in when `PHPIMAP=y`), so phpslot neither builds nor changes an `imap.ini` on such a slot |
+| imap | PHP 7.2 to 8.3: imap is part of PHP itself there (built in when `PHPIMAP=y`), so phpslot neither builds nor changes an `imap.ini` on such a slot; and a thread-safe slot (`--enable-zts` in `PHP_EXTRAOPTS`), because the PHP manual advises against imap with ZTS |
 
 **When an extension fails** to build, is built but does not load, or is skipped for a missing
 system library:

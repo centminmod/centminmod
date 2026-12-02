@@ -4847,6 +4847,8 @@
 #   - PHP-FPM slots (centmin-cli.sh phpslot): a new 8.4+ slot builds imap when
 #     PHPIMAP='y'; add it to an existing slot with: centmin-cli.sh phpslot ext XY add imap
 #   - PHPIMAP='n' builds no imap and removes that imap.ini on the next menu 5 run
+#   - Not built for a thread-safe PHP (--enable-zts in PHP_EXTRAOPTS): the PHP
+#     manual advises against imap with ZTS
 # USE CASES:
 #   - Webmail applications (Roundcube, SquirrelMail)
 #   - Email automation scripts

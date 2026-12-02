@@ -1420,12 +1420,17 @@ php_slot_ext_module() {
 # NAME VERNUM X.Y: an extension with no release that builds on this PHP (the menu 5
 # installers skip it the same way) prints why; status 1 when it builds
 php_slot_ext_unsupported() {
-  local e=$1 vernum=$2 mver=$3
+  local e=$1 vernum=$2 mver=$3 pc
   # a slot php that did not run gives no number: nothing is refused here, the build checks again
   [[ "$vernum" =~ ^[0-9]+$ ]] || return 1
   case "$e" in
     imap)
-      (( vernum < 80400 )) && { echo "imap is not a PECL build for PHP $mver: PHP 8.3 and older build it in when PHPIMAP='y'"; return 0; } ;;
+      (( vernum < 80400 )) && { echo "imap is not a PECL build for PHP $mver: PHP 8.3 and older build it in when PHPIMAP='y'"; return 0; }
+      # the slot's php-config (the child's CMM_PHP_CONFIG, else the parent's slot prefix): the PHP
+      # manual advises against imap on a thread-safe (ZTS) PHP
+      pc=${CMM_PHP_CONFIG:-${slot_prefix:+$slot_prefix/bin/php-config}}
+      [[ -n "$pc" && "$("$pc" --configure-options 2>/dev/null)" = *--enable-zts* ]] &&
+        { echo "imap is not built for a thread-safe (ZTS) PHP $mver: imap is not thread-safe"; return 0; } ;;
     memcache)
       (( vernum >= ${PHPMEMCACHE_MAXVERNUM:-80600} )) && { echo "memcache is not built for PHP $mver (no upstream support yet); memcached is"; return 0; } ;;
     swoole)
