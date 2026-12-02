@@ -4241,6 +4241,8 @@ sub variants {
 }
 sub matches { my ($s, @templates) = @_; return scalar grep { defined $_ && length($_) && norm($s) eq norm($_) } @templates; }
 sub strip_oauth { my $s = shift; $s =~ s/^# WordPress OAuth discovery start\n.*?^# WordPress OAuth discovery end\n?//msg; return $s; }
+# a standard WordPress subdirectory path: menu 22 takes any name, so path parts may hold dots (/release.v2), never a . or .. part
+my $wp_prefix_re = qr{^(?:/(?!\.\.?(?:/|$))[A-Za-z0-9_.-]+)*$};
 my $map_path = "$conf/wpfastcgi_cache_map.conf";
 my $map_new = render(heredoc('inc/wpsetup-fastcgi-cache.inc', 'wpfastcgi_cache_map.conf', 'FCD'), {});
 my $map_old = $map_new;
@@ -4282,17 +4284,22 @@ for my $p (sort keys %active) {
     next unless $p =~ m{^\Q$conf\E/wpincludes/([a-zA-Z0-9.-]+)/rediscache_\1\.conf$};
     my $s = live($p); next unless defined $s;
     my ($prefix) = $s =~ /^\s*location ~\* (.*?)\/wp-content\/uploads\/nginx-helper\//m;
-    next unless defined $prefix && $prefix =~ m{^(?:/[A-Za-z0-9_-]+)*$};
+    next unless defined $prefix && $prefix =~ $wp_prefix_re;
     my $new = render($redis_template, { WPSUBDIR => $prefix });
     my $old = $new; $old =~ s/\Q$redis_rule\E//;
     for my $t ($new, $old) { $t =~ s/^if \(\$redis_device = mobile\) \{ set \$skip_cache 1; \}\n//m unless $s =~ /^\s*if \(\$redis_device = mobile\)/m; }
-    if (matches($s, $old, $new)) {
+    # sites made before the 21600 TTL fix: Redis EXPIRE rejected 6h, so pages were stored without a TTL
+    my ($new_6h, $old_6h) = map { (my $t = $_) =~ s/^(\s*redis2_query expire \$key) 21600;/$1 6h;/m; $t } ($new, $old);
+    if (matches($s, $old, $new, $old_6h, $new_6h)) {
         $safe_cache{$p} = 1;
-        if (matches($s, $old)) {
-            my $changed = $s;
+        my $changed = $s;
+        my $ok = 1;
+        if (matches($s, $old, $old_6h)) {
             my $n = $changed =~ s/^(?=\s*if \(\$request_uri ~\*)/$redis_rule\n/m;
-            stage($p, $changed) if $n == 1;
+            $ok = $n == 1;
         }
+        $changed =~ s/^(\s*redis2_query expire \$key) 6h;/$1 21600;/m;
+        stage($p, $changed) if $ok;
     } else { note("skip $p: customized Redis configuration"); }
 }
 sub mysql_read {
@@ -4495,7 +4502,7 @@ for my $p (sort keys %active) {
     if (!defined $s) { note("skip $p: unsafe path or changed file"); next; }
     my ($prefix) = $s =~ /^\s*location ~ \^(.*?)\/wp-admin\/admin-ajax\.php\$/m;
     if (!defined $prefix) { ($prefix) = $s =~ /^\s*location ~\* (.*?)\/wp-content\/cache\/autoptimize\//m; }
-    if (!defined $prefix || $prefix !~ m{^(?:/[A-Za-z0-9_-]+)*$}) { note("skip $p: cannot identify a standard WordPress path"); next; }
+    if (!defined $prefix || $prefix !~ $wp_prefix_re) { note("skip $p: cannot identify a standard WordPress path"); next; }
     my %vars = (vhostname => $domain, WPSUBDIR => $prefix, wpsubdir_value => ($prefix ? substr($prefix,1) : ''), wpsecure => $p,
         DEDI_LISTEN => 'listen 80;', NGX_LOGFORMAT => 'main', COMP_HEADER => '#spdy_headers_comp 5',
         NONSUBDIR_INCLUDE => $prefix ? '' : "include $p;", SUBDIR_INCLUDE => $prefix ? "include $p;" : '');
