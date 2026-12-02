@@ -281,6 +281,19 @@ def check_migration():
     helper = helper.split("# End WordPress configuration update.", 1)[0]
     helper = "# Update only recognized WordPress defaults." + helper
     assert "python" not in helper.lower(), "Production migration must not require Python"
+    # One path rule for both migrations: dotted names are sites; "." and ".." parts never are.
+    prefix_rule = re.search(r"^\s*my \$wp_prefix_re = (qr\{.*\});$", source, re.M).group(1)
+    prefixes = {"": True, "/blog": True, "/release.v2": True, "/v1.2/news": True, "/.hidden": True,
+                "/..x": True, "/": False, "/.": False, "/..": False, "/../x": False, "/a/..": False,
+                "/a/./b": False, "/a/../b": False, "/./a": False, "//blog": False, "/blog/": False,
+                "/release~v2": False, "/a b": False}
+    probe = subprocess.run(["perl", "-e", "my $r = " + prefix_rule + "; while (my $p = <STDIN>) "
+                            "{ chomp $p; print(($p =~ $r ? 1 : 0), qq{\\n}) }"],
+                           input="".join(p + "\n" for p in prefixes), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, encoding="utf-8")
+    assert probe.returncode == 0, probe.stderr
+    assert probe.stdout.split() == ["1" if v else "0" for v in prefixes.values()], \
+        list(zip(prefixes, probe.stdout.split()))
     standard = (ROOT / GENERATORS[0]).read_text(encoding="utf-8")
     fastcgi = (ROOT / GENERATORS[1]).read_text(encoding="utf-8")
     oauth_block = r"# WordPress OAuth discovery start\n.*?# WordPress OAuth discovery end\n"
