@@ -21,6 +21,7 @@ event() { printf '%s\n' "$*" >> "$EVENTS"; }
 cecho() { :; }; figlet() { :; }; axelsetup() { :; }; funct_mktempfile() { :; }
 phpredis_igbinary_validate() { :; }; phpredis_igbinary_available() { return 1; }
 gethtpasswdsh() { :; }; phpng_download() { :; }; cmm_php_fatal_pending() { return 1; }
+php_trainer_lock_build() { :; }; php_trainer_unlock_build() { :; }
 cmm_php_fatal() { event source-failure; return 1; }
 cmm_archive_valid() { event validate; [[ "$FAILPHASE" != source ]]; }
 cmm_php_mirror_list() { echo https://mock.invalid; }; fake_download() { return 7; }

@@ -915,7 +915,7 @@ tee() {{ cat >/dev/null; return {logging}; }}
 ''' + outer, work, 0 if producer == logging == 0 else 1)
         finish_call = re.search(r'^centminfinish[^\n]*$', code, re.M).group()
         run('centminfinish() { return 77; };\n' + finish_call + '\nexit 99', work, 77)
-        wrappers = re.findall(r'\{[^{}]*?funct_(?:nginx|php)upgrade[^{}]*?\n\s*\} 2>&1 \| tee[^\n]*\n\s*(?:NGINX|PHP)_UPGRADE_STATUS[^\n]*\n\s*if \[\[.*?\n\s*fi', code, re.S)
+        wrappers = re.findall(r'^[ \t]*\{\s*\n(?:(?!^[ \t]*\{\s*$).)*?funct_(?:nginx|php)upgrade(?:(?!^[ \t]*\{\s*$).)*?\n\s*\} 2>&1 \| tee[^\n]*\n\s*(?:NGINX|PHP)_UPGRADE_STATUS[^\n]*\n\s*if \[\[.*?\n\s*fi', code, re.S | re.M)
         assert len(wrappers) == (2 if script == 'centmin.sh' else 5), (script, len(wrappers))
         for wrapper in wrappers:
             for producer, logging, expected in ((0, 0, 0), (37, 0, 37), (0, 74, 74), (37, 74, 37)):
