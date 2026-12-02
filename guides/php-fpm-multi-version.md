@@ -26,8 +26,8 @@ nginx vhost ── include php74.conf  ──▶ 127.0.0.1:9074  php74-fpm.servi
   mbstring, sodium, zip, xsl and the rest), plus Zend OPcache;
 - the PECL and addon extensions that the menu 5 settings turn on, built for the slot's PHP
   version: igbinary, redis, memcache, memcached, imagick, mailparse, timezonedb and mcrypt by
-  default, and mongodb, swoole, zopfli, brotli, lz4, lzf, zstd and the ionCube loader when their
-  settings are on or you add them (see [PECL Extensions](#pecl-extensions));
+  default (and imap on PHP 8.4 and newer), and mongodb, swoole, zopfli, brotli, lz4, lzf, zstd and
+  the ionCube loader when their settings are on or you add them (see [PECL Extensions](#pecl-extensions));
 - Centmin Mod's backported PHP security patches for end-of-life PHP versions, applied the same
   way as in menu 5.
 
@@ -342,6 +342,7 @@ the same defaults a menu 5 build of the primary PHP uses (a slot reads only thes
 | memcached | `PHP_MEMCACHED` | `y` |
 | imagick | `PHPIMAGICK` | `y` |
 | mailparse | `PHPMAILPARSE` | `y` |
+| imap (PHP 8.4 and newer) | `PHPIMAP` | `y` |
 | timezonedb | `PHPTIMEZONEDB` | `y` |
 | mcrypt | `PHP_MCRYPTPECL` | `y` |
 | mongodb | `PHPMONGODB` | `n` |
@@ -427,7 +428,7 @@ keep your own extension settings in a `zz-*.ini` file.
 
 **System libraries:** the extension builds never remove or update the system libraries these
 extensions use, because the primary PHP links the same ones. (The compiler setup and the EL8 ICU
-step described above work as in a menu 5 build.) Two installers add a build package that is
+step described above work as in a menu 5 build.) Three installers add a build package that is
 missing, as in menu 5. A `-devel` package requires the exact version of its library, so a slot
 build asks for the one that matches the installed library, and never for a newer one that would
 upgrade it:
@@ -436,14 +437,16 @@ upgrade it:
   the primary PHP, so a slot usually finds them in place.
 - swoole installs `brotli-devel`. If it cannot be installed, swoole builds without brotli
   compression, as in menu 5.
+- imap installs `uw-imap-devel` at the version of the installed `libc-client` (from REMI on EL9
+  and EL10, EPEL on EL8). With `PHPIMAP=y`, Centmin Mod installs both with the primary PHP.
 
 If rpm cannot report one installed version of the library (an rpm database error), or no
 `-devel` package of that exact version is available (the library came from a repository
 that has since dropped that release, or from local packages such as the patched brotli that
 `tools/phpfpm-brotli.sh` installs), phpslot installs nothing for it: mcrypt is then not built
-(an upgrade or `ext add` that needs it fails, and the slot is left as it was), and swoole builds
-without brotli compression. Installing the matching `-devel` package yourself lets the next
-attempt build it.
+(an upgrade or `ext add` that needs it fails, and the slot is left as it was), swoole builds
+without brotli compression, and imap is not built, with the same failure rules as mcrypt.
+Installing the matching `-devel` package yourself lets the next attempt build it.
 
 imagick needs the ImageMagick development headers, and memcached needs libmemcached. Both are
 installed when the primary PHP has those extensions (imagick through centmin.sh menu 15). If a
@@ -467,6 +470,7 @@ slot of that version too, and `phpslot ext 74 add` refuses it before anything ch
 | mcrypt | PHP 8.6 (no release yet) |
 | swoole | PHP 8.6 (no release yet), and PHP 7.2 to 8.0: the swoole releases with the upload file deletion fix (6.1.12 and 6.2.5) need PHP 8.1 or newer |
 | ioncube | PHP 8.0 and 8.6 (no ionCube loader), and PHP 8.5: ionCube ships an 8.5 loader, but `addons/ioncube.sh` does not install it for 8.5 yet, for the primary PHP either |
+| imap | PHP 7.2 to 8.3: imap is part of PHP itself there (built in when `PHPIMAP=y`), so phpslot neither builds nor changes an `imap.ini` on such a slot |
 
 **When an extension fails** to build, is built but does not load, or is skipped for a missing
 system library:

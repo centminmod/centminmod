@@ -4831,13 +4831,29 @@
 # COMPILATION FLAGS:
 #   - --with-imap: Enables IMAP extension
 #   - --with-imap-ssl: SSL support for IMAP connections
+# PHP 8.4+ (imap left PHP core in 8.4):
+#   - PHPIMAP='y' builds the PECL imap extension (imap.so + imap.ini) against the
+#     same uw-imap c-client: on initial install, on each menu 5 PHP major version
+#     change, and whenever imap.ini or imap.so is missing
+#   - PHP 8.4/8.5 use PECL imap PHPIMAP_PECL_VER; PHP 8.6 uses the pecl-mail-imap
+#     commit PHPIMAP_PECL_EIGHTSIX_COMMIT (1.0.3 does not build on PHP 8.6)
+#   - The imap.ini it writes starts with a "PECL imap from Centmin Mod" marker line;
+#     menu 5 rewrites or removes only that file and never writes or deletes a
+#     hand-made imap.ini; when another ini already loads imap, it writes none
+#   - A failed build or a module that does not load is reported and its imap.ini is
+#     removed, so PHP-FPM still starts (a failed rebuild keeps an imap.so that still
+#     loads); menu 5 tries again on the next PHP version change or when imap.ini is missing
+#   - Going back to PHP 8.3 or older removes that imap.ini (imap is built in again)
+#   - PHP-FPM slots (centmin-cli.sh phpslot): a new 8.4+ slot builds imap when
+#     PHPIMAP='y'; add it to an existing slot with: centmin-cli.sh phpslot ext XY add imap
+#   - PHPIMAP='n' builds no imap and removes that imap.ini on the next menu 5 run
 # USE CASES:
 #   - Webmail applications (Roundcube, SquirrelMail)
 #   - Email automation scripts
 #   - Mail server management tools
 # SECURITY NOTES:
 #   - uw-imap is legacy software (last update 2007)
-#   - Consider modern alternatives (php-mailparse, PECL imap)
+#   - PHP 8.4+ PECL imap still uses uw-imap; php-mailparse parses mail without it
 # EL9/10 BEHAVIOR:
 #   - Uses system OpenSSL 3.x with uw-imap
 #   - No symbol conflicts (OpenSSL 3.x has clean symbol namespace)

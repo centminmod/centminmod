@@ -40,6 +40,7 @@ INSTALLERS = (
     "inc/memcached_install.inc",
     "inc/imagick_install.inc",
     "inc/mailparse.inc",
+    "inc/imap.inc",
     "inc/timezonedb.inc",
     "inc/mongodb.inc",
     "inc/swoole.inc",
@@ -311,7 +312,7 @@ def check_slot_wiring():
     assert 'if [[ ! -f /usr/bin/zopfli && -z "${CMM_PHP_SLOT:-}" ]]; then' in read("inc/zopfli.inc")
     # no installer a slot runs names the primary's phpize, php-config, php or scan dir outright
     # (php_ext_zopfli in compress_php.inc has no caller: zopfliinstall builds zopfli)
-    for rel in ("inc/mongodb.inc", "inc/swoole.inc", "inc/zopfli.inc", "inc/compress_php.inc"):
+    for rel in ("inc/mongodb.inc", "inc/swoole.inc", "inc/zopfli.inc", "inc/compress_php.inc", "inc/imap.inc"):
         src = read(rel)
         if "php_ext_zopfli() {" in src:
             head, rest = src.split("php_ext_zopfli() {", 1)
@@ -802,6 +803,7 @@ def check_extensions():
                  "funct_memcachedreinstall() { local l=(); [[ $PHP_MEMCACHE = y ]] && l+=(memcache); "
                  "[[ $PHP_MEMCACHED = y ]] && l+=(memcached); inst memcached-installer \"${l[@]}\"; }\n"
                  "imagickinstall() { inst imagick imagick; }; mailparseinstall() { inst mailparse mailparse; }\n"
+                 "phpimap_pecl_install() { inst imap imap; }\n"
                  "phptimezonedb_install() { inst timezonedb timezonedb; }\n"
                  "mongodbinstall() { inst mongodb mongodb; }; swooleinstall() { inst swoole swoole; }; zopfliinstall() { inst zopfli zopfli; }\n"
                  "php_ext_brotli() { inst brotli brotli; }; php_ext_lzfour() { inst lz4 lz4; }; php_ext_lzf() { inst lzf lzf; }; php_ext_zstd() { inst zstd zstd; }\n"
@@ -878,6 +880,40 @@ def check_extensions():
         assert [c for c in calls if c.startswith("memcached-installer")] == ["memcached-installer mu=8.6 mv=8.6 vid=80600 pie=n tmp=phpslot86-ext ig=y git=y mc=n/y igi=y"], calls
         r, calls = run("CMM_PHP_SLOT=86; php_slot_extensions", CMM_PHP_SLOT_EXTS="memcache", VER="8.6.0", VERNUM="80600")
         assert "rc=1" in r.stdout and "memcache is not built for PHP 8.6" in r.stdout + r.stderr and calls == [], (calls, r.stdout)
+        # imap: PHPIMAP=y is a PECL build from PHP 8.4, after mailparse with the toggle on...
+        r, calls = run("CMM_PHP_SLOT=84; unset CMM_PHP_SLOT_EXTS; PHPIMAP=y; php_slot_extensions", VER="8.4.15", VERNUM="80415")
+        assert "rc=0" in r.stdout and [c.split()[0] for c in calls][-2:] == ["mailparse", "imap"] and "imap.ini" in inis(), (calls, r.stdout)
+        assert calls[-1] == "imap mu=8.4 mv=8.4 vid=80415 pie=n tmp=phpslot84-ext ig=y git=y mc=n/y igi=y", calls
+        (scan / "imap.ini").unlink()
+        # ...and PHP 7.4-8.3 build imap in: a registered slot's toggles neither build it nor take
+        # the built-in module for one built by hand
+        reg = Path(tmp, "slot74.reg")
+        reg.write_text("VERSION=7.4.33\n")
+        r, calls = run(f"unset CMM_PHP_SLOT_EXTS; PHPIMAP=y; slot_reg={reg}; php_slot_extensions")
+        assert "rc=0" in r.stdout and "imap" not in [c.split()[0] for c in calls] and "imap is there" not in r.stdout, (calls, r.stdout)
+        # a hand-made imap.ini there is never phpslot's: not seeded, listed, built or deleted
+        (scan / "imap.ini").write_text("extension=imap.so\n")
+        (extdir / "imap.so").write_text("x")
+        r, calls = run(f"unset CMM_PHP_SLOT_EXTS; PHPIMAP=y; slot_reg={reg}; php_slot_extensions")
+        assert "rc=0" in r.stdout and "imap" not in [c.split()[0] for c in calls], (calls, r.stdout)
+        assert (scan / "imap.ini").exists() and (extdir / "imap.so").exists(), (inis(), r.stdout)
+        r, calls = run("echo \"e74=$(slot_xy=74; php_slot_ext_enabled)\"; echo \"e84=$(slot_xy=84; php_slot_ext_enabled)\"")
+        m74, m84 = re.search(r"^e74=(.*)$", r.stdout, re.M), re.search(r"^e84=(.*)$", r.stdout, re.M)
+        assert m74 and m84, r.stdout
+        e74, e84 = m74.group(1).split(), m84.group(1).split()
+        assert "imap" not in e74 and "imap" in e84, r.stdout
+        # ...nor recorded: a hand-edited EXTENSIONS=imap below 8.4 is dropped, not built or removed
+        reg.write_text("VERSION=7.4.33\nEXTENSIONS=redis imap\n")
+        r, calls = run(f"slot_reg={reg}; echo \"r74=$(slot_xy=74; php_slot_ext_recorded)\"; echo \"r84=$(slot_xy=84; php_slot_ext_recorded)\"")
+        assert "r74=redis\n" in r.stdout and "r84=redis imap\n" in r.stdout, r.stdout
+        (scan / "imap.ini").unlink()
+        (extdir / "imap.so").unlink()
+        reg.unlink()
+        # a slot's own list naming imap below PHP 8.4 is refused, as is ext add
+        r, calls = run("CMM_PHP_SLOT=83; php_slot_extensions", CMM_PHP_SLOT_EXTS="imap", VER="8.3.30", VERNUM="80330")
+        assert "rc=1" in r.stdout and "imap is not a PECL build for PHP 8.3" in r.stdout + r.stderr and calls == [], (calls, r.stdout)
+        r, calls = run("php_slot_ext_unsupported imap 80330 8.3; echo s=$?; php_slot_ext_unsupported imap 80400 8.4; echo s=$?")
+        assert "s=0" in r.stdout and r.stdout.count("s=1") == 1, r.stdout
         # a load check where php itself fails (status 255) is not "not loaded": the build stops
         r, calls = run("unset CMM_PHP_SLOT_EXTS; php_slot_extensions", FATAL="mailparse")
         assert "rc=1" in r.stdout and "could not check that mailparse loads" in r.stdout + r.stderr, r.stdout

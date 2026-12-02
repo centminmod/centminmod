@@ -152,6 +152,7 @@ phpext|swoole (PHP 8.4)|PHPSWOOLE_EIGHT_FOUR_VER|gh:swoole/swoole-src:^v[0-9]+\.
 phpext|swoole (PHP 8.5)|PHPSWOOLE_EIGHT_FIVE_VER|gh:swoole/swoole-src:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^v//|url:https://pecl.php.net/get/swoole-{V}.tgz|major|
 phpext|imagick ext (PHP 7+)|IMAGICKPHP_SEVEN_VER|pecl:imagick||url:https://pecl.php.net/get/imagick-{V}.tgz|any|
 phpext|mailparse ext (PHP 7.4+)|MAILPARSEPHPSEVENFOUR_COMPATVER|pecl:mailparse||url:https://pecl.php.net/get/mailparse-{V}.tgz|any|
+phpext|imap ext (PHP 8.4-8.5)|PHPIMAP_PECL_VER|pecl:imap||url:https://pecl.php.net/get/imap-{V}.tgz|any|PHP 8.6 builds PHPIMAP_PECL_EIGHTSIX_COMMIT until a release after 1.0.3
 phpext|mcrypt ext|PHP_MCRYPTPECLVER|pecl:mcrypt||url:https://pecl.php.net/get/mcrypt-{V}.tgz|any|
 phpext|timezonedb ext|PHPTIMEZONEDB_VER|pecl:timezonedb||url:https://pecl.php.net/get/timezonedb-{V}.tgz|any|
 image|libheif|LIBHEIF_VER|gh:strukturag/libheif:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^v//|url:https://github.com/strukturag/libheif/releases/download/v{V}/libheif-{V}.tar.gz|any|IMAGEMAGICK_HEIF=n default

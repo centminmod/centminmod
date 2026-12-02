@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='547'
+SCRIPT_INCREMENTVER='548'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -52,6 +52,8 @@ SCRIPT_DIR=$(readlink -f $(dirname ${BASH_SOURCE[0]}))
 unset CMM_PHP_SLOT CMM_PHP_SLOT_PREPARED CMM_PHP_SLOT_LOCK_FD PHP_SLOT_LOCK_FD CMM_PHP_SLOT_EXTS CMM_PHP_SLOT_EXTONLY
 # a slot build derives these itself; inherited values must never steer a primary build
 unset CMM_PHP_PREFIX CMM_PHP_CONFIG CMM_PHP_INI CMM_PHPFPM_CONF CMM_PHPFPM_UNIT CMM_PHP_SLOT_STRIP
+# one PECL imap build per PHP per run (inc/imap.inc): never taken from the caller
+unset PHPIMAP_PECL_BUILT
 
 if [ "$(id -u)" != 0 ]; then
   echo "script needs to be run as root user" >&2
@@ -900,7 +902,7 @@ PHP_EXTRA_MIRRORS=''            # space separated extra PHP mirror base URLs - t
 # when set it REPLACES the entire mirror list (used by test T2)
 PHPDEBUGMODE='n'             # --enable-debug PHP compile flag
 PHP_CLEAN_COREDUMPS='y'      # remove PHP-FPM core dumps when PHPDEBUGMODE='n' set
-PHPIMAP='y'                  # Disable or Enable PHP Imap extension
+PHPIMAP='y'                  # Disable or Enable PHP Imap extension (PHP 8.4+ builds it from PECL)
 PHPFINFO='n'                 # Disable or Enable PHP File Info extension
 PHPFINFO_STANDALONE='n'      # Disable or Enable PHP File Info extension as standalone module
 PHPPCNTL='y'                 # Disable or Enable PHP Process Control extension
@@ -1127,6 +1129,8 @@ IMAGICKPHP_SEVEN_VER='3.8.1'   # PHP extension for imagick
 MAILPARSEPHP_VER='2.1.6'       # https://pecl.php.net/package/mailparse
 MAILPARSEPHP_COMPATVER='3.1.3' # For PHP 7.0-7.3
 MAILPARSEPHPSEVENFOUR_COMPATVER='3.2.0' # For PHP 7.4+
+PHPIMAP_PECL_VER='1.0.3'         # https://pecl.php.net/package/imap for PHP 8.4-8.5 (imap left PHP core in 8.4)
+PHPIMAP_PECL_EIGHTSIX_COMMIT='c441c79add125f5a01f88332805221edeebe47b0' # PHP 8.6+: php/pecl-mail-imap commit with the PHP 8.6 build fix (1.0.3 fails)
 MEMCACHED_INSTALL='y'          # Install Memcached
 LIBEVENT_VERSION='2.1.13'      # Use this version of Libevent
 MEMCACHED_VERSION='1.6.45'    # Use this version of Memcached server
@@ -3589,6 +3593,10 @@ installpythonfuct
 
 echo "mailparseinstall"
 mailparseinstall || return $?
+
+# PHP 8.4+: imap from PECL when PHPIMAP=y (PHP 8.3 and older build it in)
+echo "phpimap_pecl_install"
+php_ext_optional imap "$PHPIMAP" phpimap_pecl_install || return $?
 
 echo "imagickinstall"
 imagickinstall || return $?

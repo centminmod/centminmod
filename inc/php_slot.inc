@@ -27,8 +27,9 @@ PHP_SLOT_BRANCHES='72 73 74 80 81 82 83 84 85 86'
 PHP_SLOT_SIGS='INT TERM HUP TSTP QUIT'
 # PECL extensions phpslot can build into a slot, in build order: igbinary comes before
 # redis, which can use it. Each is <name>.so, loaded by <name>.ini in the slot's scan dir
-# (ioncube.ini loads the ionCube loader, copied to ioncube.so, with zend_extension)
-PHP_SLOT_EXTS='igbinary redis memcache memcached imagick mailparse timezonedb mongodb swoole zopfli brotli lz4 lzf zstd mcrypt ioncube'
+# (ioncube.ini loads the ionCube loader, copied to ioncube.so, with zend_extension).
+# imap is the PECL build for PHP 8.4+; PHP 8.3 and older build it in with PHPIMAP=y
+PHP_SLOT_EXTS='igbinary redis memcache memcached imagick mailparse imap timezonedb mongodb swoole zopfli brotli lz4 lzf zstd mcrypt ioncube'
 
 php_slot_msg() {
   cecho "phpslot: $*" $boldgreen
@@ -705,10 +706,12 @@ php_slot_render_logrotate() {
 }
 
 # the phpslot PECL extensions the slot's scan dir enables; "parked" adds those whose ini a build
-# set aside as <name>.ini.missing-so (its .so was gone), which the next build restores
+# set aside as <name>.ini.missing-so (its .so was gone), which the next build restores. PHP 8.3
+# and older build imap in, so an imap.ini on such a slot is not phpslot's
 php_slot_ext_enabled() {
   local e list=''
   for e in $PHP_SLOT_EXTS; do
+    [[ "$e" = imap && "${slot_xy:-0}" -lt 84 ]] && continue
     [[ -f "$slot_scandir/$e.ini" || ( "${1:-}" = parked && -f "$slot_scandir/$e.ini.missing-so" ) ]] && list+="${list:+ }$e"
   done
   printf '%s\n' "$list"
@@ -736,6 +739,8 @@ php_slot_ext_recorded() {
   read -ra toks <<< "${line#EXTENSIONS=}"
   for e in "${toks[@]}"; do
     [[ " $PHP_SLOT_EXTS " = *" $e "* ]] || { php_slot_fail "$slot_reg: '$e' in its EXTENSIONS list is not a PECL extension phpslot builds ($PHP_SLOT_EXTS)"; return 2; }
+    # PHP 8.3 and older build imap in: a hand-edited imap there is not phpslot's to build or remove
+    [[ "$e" = imap && "${slot_xy:-0}" -lt 84 ]] && continue
     [[ " $list " = *" $e "* ]] || list+="${list:+ }$e"
   done
   printf '%s\n' "$list"
@@ -1145,7 +1150,8 @@ php_slot_ext() {
   for e in $PHP_SLOT_EXTS; do [[ "$name" = "$e" ]] && break; done
   [[ "$name" = "$e" ]] || { php_slot_fail "'$name' is not a PECL extension phpslot can build: $PHP_SLOT_EXTS"; return 1; }
   # refused here, before any copy, with or without its ini: no release of it builds on this PHP
-  # (memcache, mcrypt and swoole on PHP 8.6, swoole before 8.1, ionCube on 8.0 and 8.5+)
+  # (memcache, mcrypt and swoole on PHP 8.6, swoole before 8.1, ionCube on 8.0 and 8.5+),
+  # or it is not a PECL build there (imap before 8.4)
   if [[ "$op" = add ]] && why=$(php_slot_ext_unsupported "$name" "$vid" "${ver%.*}"); then
     php_slot_fail "$why"
     return 1
@@ -1372,9 +1378,11 @@ php_slot_fpm_activate() {
   echo "PHP slot $CMM_PHP_SLOT: installed in $CMM_PHP_PREFIX; phpslot starts $CMM_PHPFPM_UNIT next"
 }
 
-# the menu 5 toggles (custom_config.inc) that turn each phpslot PECL extension on
+# the menu 5 toggles (custom_config.inc) that turn each phpslot PECL extension on, for
+# the slot PHP of VERNUM: PHPIMAP=y builds imap into PHP 8.3 and older, so it is a PECL
+# build only from PHP 8.4
 php_slot_ext_toggled() {
-  local e on list=''
+  local vernum=$1 e on list=''
   for e in $PHP_SLOT_EXTS; do
     case "$e" in
       igbinary) on=$IGBINARY_INSTALL ;;
@@ -1383,6 +1391,8 @@ php_slot_ext_toggled() {
       memcached) on=$PHP_MEMCACHED ;;
       imagick) on=$PHPIMAGICK ;;
       mailparse) on=$PHPMAILPARSE ;;
+      imap) on=$PHPIMAP
+            (( vernum >= 80400 )) || on=n ;;
       timezonedb) on=$PHPTIMEZONEDB ;;
       mongodb) on=$PHPMONGODB ;;
       swoole) on=$PHPSWOOLE ;;
@@ -1414,6 +1424,8 @@ php_slot_ext_unsupported() {
   # a slot php that did not run gives no number: nothing is refused here, the build checks again
   [[ "$vernum" =~ ^[0-9]+$ ]] || return 1
   case "$e" in
+    imap)
+      (( vernum < 80400 )) && { echo "imap is not a PECL build for PHP $mver: PHP 8.3 and older build it in when PHPIMAP='y'"; return 0; } ;;
     memcache)
       (( vernum >= ${PHPMEMCACHE_MAXVERNUM:-80600} )) && { echo "memcache is not built for PHP $mver (no upstream support yet); memcached is"; return 0; } ;;
     swoole)
@@ -1490,12 +1502,17 @@ php_slot_ext_dir() {
 # is skipped or fails is left out with a hint, and the PHP build goes on
 php_slot_extensions() {
   local req=${CMM_PHP_SLOT_EXTS-@toggles} want='' e ext_dir ver mver vernum out rc built='' skipped='' failed='' strict=y what why toks=() seeds=''
+  # the toggled names and the sources are chosen by this version: php-config must be this slot's branch
+  ver=$("$CMM_PHP_CONFIG" --version 2>/dev/null)
+  mver=${ver%.*}
+  vernum=$("$CMM_PHP_CONFIG" --vernum 2>/dev/null)
+  [[ "$(php_slot_branch "$ver")" = "$CMM_PHP_SLOT" && "$vernum" =~ ^[0-9]+$ ]] || { php_slot_fail "$CMM_PHP_CONFIG reports '$ver', not a PHP release of slot $CMM_PHP_SLOT"; return 1; }
   read -ra toks <<< "$req"
   if [[ "${toks[0]:-}" = @toggles ]]; then
     strict=n
     # the names after @toggles had their <name>.ini when the parent looked: phpslot's own
     seeds=" ${toks[*]:1} "
-    toks=( $(php_slot_ext_toggled) "${toks[@]:1}" )
+    toks=( $(php_slot_ext_toggled "$vernum") "${toks[@]:1}" )
   fi
   # names phpslot builds only (the slot's list may be a hand-edited registry), in build order
   for e in "${toks[@]}"; do
@@ -1527,11 +1544,6 @@ php_slot_extensions() {
       want+="${want:+ }$e"
     done
   fi
-  # the sources are chosen by this version: php-config must be this slot's branch
-  ver=$("$CMM_PHP_CONFIG" --version 2>/dev/null)
-  mver=${ver%.*}
-  vernum=$("$CMM_PHP_CONFIG" --vernum 2>/dev/null)
-  [[ "$(php_slot_branch "$ver")" = "$CMM_PHP_SLOT" && "$vernum" =~ ^[0-9]+$ ]] || { php_slot_fail "$CMM_PHP_CONFIG reports '$ver', not a PHP release of slot $CMM_PHP_SLOT"; return 1; }
   # an extension with no release for this PHP yet (the menu 5 installers skip it the same way):
   # a best-effort build says so and goes on. One in the slot's own list, or one that already has
   # its <name>.ini (built by hand on a slot registered before phpslot built extensions), is never
@@ -1550,8 +1562,10 @@ php_slot_extensions() {
   # <name>.ini) a best-effort build no longer wants goes with its .so. A .so that another ini
   # loads, with no <name>.ini, is not phpslot's and stays (the parent keeps copies to restore on
   # failure). A strict build's list is the slot's record: a <name>.ini of a name not in it was
-  # added by hand after phpslot last built (phpslot took its own out then), so it stays too
+  # added by hand after phpslot last built (phpslot took its own out then), so it stays too.
+  # PHP 8.3 and older build imap in: an imap.ini there is never phpslot's
   for e in $PHP_SLOT_EXTS; do
+    [[ "$e" = imap ]] && (( vernum < 80400 )) && continue
     if [[ " $want " = *" $e "* ]]; then
       rm -f "$CONFIGSCANDIR/$e.ini" "$CONFIGSCANDIR/$e.ini.missing-so" || return 1
     elif [[ -e "$CONFIGSCANDIR/$e.ini" || -e "$CONFIGSCANDIR/$e.ini.missing-so" ]]; then
@@ -1569,7 +1583,7 @@ php_slot_extensions() {
   local PHPMUVER=$mver PHPMVER=$mver PHPCURRENTVER=$mver REDIS_PHPCURRENTVER=$mver PHPVER_ID=$vernum
   local REDISPHP_GIT=$REDISPHP_GIT PHPREDIS_IGBINARY=$PHPREDIS_IGBINARY PHP_PIE_INSTALL=n
   local DIR_TMP="${DIR_TMP:-/svr-setup}/phpslot$CMM_PHP_SLOT-ext"
-  local IGBINARY_INSTALL=n PHPREDIS=n PHP_MEMCACHE=n PHP_MEMCACHED=n PHPIMAGICK=n PHPMAILPARSE=n PHPTIMEZONEDB=n
+  local IGBINARY_INSTALL=n PHPREDIS=n PHP_MEMCACHE=n PHP_MEMCACHED=n PHPIMAGICK=n PHPMAILPARSE=n PHPIMAP=n PHPTIMEZONEDB=n
   local PHPMONGODB=n PHPSWOOLE=n PHPZOPFLI=n PHP_BROTLI=n PHP_LZFOUR=n PHP_LZF=n PHP_ZSTD=n PHP_MCRYPTPECL=n PHPIONCUBE=n
   rm -rf "$DIR_TMP" || return 1
   if [[ -z "$want" ]]; then
@@ -1588,6 +1602,7 @@ php_slot_extensions() {
       memcached) PHP_MEMCACHED=y ;;
       imagick) PHPIMAGICK=y ;;
       mailparse) PHPMAILPARSE=y ;;
+      imap) PHPIMAP=y ;;
       timezonedb) PHPTIMEZONEDB=y ;;
       mongodb) PHPMONGODB=y ;;
       swoole) PHPSWOOLE=y ;;
@@ -1611,6 +1626,7 @@ php_slot_extensions() {
       memcached) [[ " $want " = *" memcache "* ]] || ( funct_memcachedreinstall ) ;;
       imagick) ( imagickinstall ) ;;
       mailparse) ( mailparseinstall ) ;;
+      imap) ( phpimap_pecl_install ) ;;
       timezonedb) ( phptimezonedb_install ) ;;
       mongodb) ( mongodbinstall ) ;;
       swoole) ( swooleinstall ) ;;

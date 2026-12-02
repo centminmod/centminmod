@@ -188,7 +188,7 @@ Run extra PHP versions beside the main PHP, built by the same source compile as 
 **Topics include:**
 - Supported PHP 7.2 to 8.6 versions per OS (EL8, EL9, EL10)
 - `centmin-cli.sh phpslot` add, upgrade, list, switch, sync, ext and remove
-- PECL and addon extensions in a slot (igbinary, redis, memcache, memcached, imagick, mailparse, timezonedb, mcrypt, mongodb, swoole, zopfli, brotli, lz4, lzf, zstd, ionCube)
+- PECL and addon extensions in a slot (igbinary, redis, memcache, memcached, imagick, mailparse, imap (PHP 8.4+), timezonedb, mcrypt, mongodb, swoole, zopfli, brotli, lz4, lzf, zstd, ionCube)
 - Switching a vhost or WordPress site to a slot and back
 - Menu 22 slot choice and `WP_PHPSLOT`
 - Per-slot php.ini settings, OpenSSL and curl for PHP 7.4/8.0, reserved ports and library locks

@@ -4303,7 +4303,8 @@ fi
   # fi
 
 
-phpimap_install
+# uw-imap-devel for --with-imap; a PHP slot build pins it to the installed libc-client (inc/imap.inc)
+phpimap_devel_install
 
 # Configure IMAP extension options
 # Use custom compiled path if available (CentOS 7 + custom OpenSSL)
