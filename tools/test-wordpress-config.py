@@ -301,6 +301,7 @@ def check_migration():
         ("FastCGI after Authorization update", "", "fastcgi-auth-done"),
         ("Redis root defaults", "", "redis-default"), ("Redis subdirectory defaults", "/blog", "redis-default"),
         ("Redis 6h TTL before OAuth rule", "", "redis-6h"), ("Redis 6h TTL with OAuth rule", "/blog", "redis-6h-oauth"),
+        ("Redis 6h TTL in a dotted subdirectory", "/release.v2", "redis-6h"), ("dotted subdirectory defaults", "/v1.2/news", "ok"),
         ("root defaults", "", "ok"), ("subdirectory defaults", "/blog", "ok"),
         ("nested defaults", "/sites/news", "ok"), ("custom wpsecure", "", "custom-security"),
         ("site comments preserved", "", "comments"),
