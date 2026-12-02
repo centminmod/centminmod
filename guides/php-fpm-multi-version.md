@@ -26,7 +26,7 @@ nginx vhost ── include php74.conf  ──▶ 127.0.0.1:9074  php74-fpm.servi
   mbstring, sodium, zip, xsl and the rest), plus Zend OPcache;
 - the PECL and addon extensions that the menu 5 settings turn on, built for the slot's PHP
   version: igbinary, redis, memcache, memcached, imagick, mailparse, timezonedb and mcrypt by
-  default (and imap on PHP 8.4 and newer), and mongodb, swoole, zopfli, brotli, lz4, lzf, zstd and
+  default (and imap on PHP 8.4 and newer, unless the PHP is thread-safe), and mongodb, swoole, zopfli, brotli, lz4, lzf, zstd and
   the ionCube loader when their settings are on or you add them (see [PECL Extensions](#pecl-extensions));
 - Centmin Mod's backported PHP security patches for end-of-life PHP versions, applied the same
   way as in menu 5.
@@ -461,8 +461,8 @@ lz4, lzf and zopfli extensions build the library copy they bundle, so a slot bui
 steps a menu 5 build adds for them: the `zstd` command line tool, the system lz4 library from git,
 and the `liblzf` and `zopfli` packages.
 
-**Version limits:** an extension that menu 5 does not build for a PHP version is skipped for a
-slot of that version too, and `phpslot ext 74 add` refuses it before anything changes:
+**Version limits:** an extension that menu 5 does not build for a PHP version (or, for imap, a
+thread-safe build) is skipped for a slot of that version too, and `phpslot ext 74 add` refuses it before anything changes:
 
 | Extension | Not built for |
 |-----------|---------------|
@@ -470,7 +470,7 @@ slot of that version too, and `phpslot ext 74 add` refuses it before anything ch
 | mcrypt | PHP 8.6 (no release yet) |
 | swoole | PHP 8.6 (no release yet), and PHP 7.2 to 8.0: the swoole releases with the upload file deletion fix (6.1.12 and 6.2.5) need PHP 8.1 or newer |
 | ioncube | PHP 8.0 and 8.6 (no ionCube loader), and PHP 8.5: ionCube ships an 8.5 loader, but `addons/ioncube.sh` does not install it for 8.5 yet, for the primary PHP either |
-| imap | PHP 7.2 to 8.3: imap is part of PHP itself there (built in when `PHPIMAP=y`), so phpslot neither builds nor changes an `imap.ini` on such a slot; and a thread-safe slot (`--enable-zts` in `PHP_EXTRAOPTS`), because the PHP manual advises against imap with ZTS |
+| imap | PHP 7.2 to 8.3: imap is part of PHP itself there (built in when `PHPIMAP=y`), so phpslot does not build, record or delete an `imap.ini` on such a slot; and a thread-safe PHP 8.4 or newer slot (`--enable-zts` in `PHP_EXTRAOPTS`), because the PHP manual advises against imap with ZTS (a thread-safe PHP 7.2 to 8.3 slot still builds imap in when `PHPIMAP=y`) |
 
 **When an extension fails** to build, is built but does not load, or is skipped for a missing
 system library:
@@ -604,7 +604,7 @@ to a supported PHP when you can.
 | `ionCube has no loader for PHP 8.6 yet` | ionCube publishes no loader for PHP 8.0 or 8.6; use a slot of a version it supports for ionCube-encoded code |
 | `ionCube is not installed for PHP 8.5 yet: addons/ioncube.sh skips PHP 8.5 for the primary PHP too` | ionCube ships an 8.5 loader, but Centmin Mod's ionCube addon does not install it for 8.5 yet; use a PHP 8.1 to 8.4 slot for ionCube-encoded code |
 | `PHP slot 74: swoole is not built for PHP 7.4 ...: take it out with: centmin-cli.sh phpslot ext 74 remove swoole` | phpslot does not build swoole for that PHP, but the slot has one: in its `EXTENSIONS=` list, or a `swoole.ini` (or parked `swoole.ini.missing-so`) you built yourself, which the message names. Run `phpslot ext 74 remove swoole` (no rebuild), then the command again. The slot was put back as it was |
-| `PHP slot 74: cannot tell which libmcrypt-devel matches the installed libmcrypt` | rpm did not report one installed version of the library (an rpm database error, or two versions installed), so phpslot installs nothing for it: mcrypt is not built (or, when the message names `brotli-devel`, swoole builds without brotli). Check `rpm -q libmcrypt` and run the command again |
+| `PHP slot 74: cannot tell which libmcrypt-devel matches the installed libmcrypt` | rpm did not report one installed version of the library (an rpm database error, or two versions installed), so phpslot installs nothing for it: mcrypt is not built (or, when the message names `brotli-devel`, swoole builds without brotli; for `uw-imap-devel`, imap is not built). Check `rpm -q libmcrypt` (or `rpm -q brotli libc-client`) and run the command again |
 | `/usr/local/php74/bin/php did not report its PHP_VERSION_ID: run this again` | The slot's `php` printed its version but then failed to run; `phpslot ext` changed nothing |
 | `WARNING: PHP loads swoole 5.1.6, expected 6.1.13` | In a slot this fails the swoole build: another line in the slot's scan dir or `php.ini` loads a different swoole first. Remove that line, then run the command again |
 | `Error: libmcrypt-config still not found after installation attempt.` | The libmcrypt packages could not be installed (for example the REMI or EPEL repository is unreachable); mcrypt is left out or the command fails as described in [PECL Extensions](#pecl-extensions) |

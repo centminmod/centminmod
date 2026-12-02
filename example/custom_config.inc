@@ -4841,14 +4841,15 @@
 #     menu 5 rewrites or removes only that file and never writes or deletes a
 #     hand-made imap.ini; when another ini already loads imap, it writes none
 #   - A failed build or a module that does not load is reported and its imap.ini is
-#     removed, so PHP-FPM still starts (a failed rebuild keeps an imap.so that still
-#     loads); menu 5 tries again on the next PHP version change or when imap.ini is missing
+#     removed, so PHP-FPM still starts (a rebuild that fails before it installs a new
+#     imap.so keeps the old one while it still loads); menu 5 tries again on the next
+#     PHP version change or when imap.ini is missing
 #   - Going back to PHP 8.3 or older removes that imap.ini (imap is built in again)
 #   - PHP-FPM slots (centmin-cli.sh phpslot): a new 8.4+ slot builds imap when
 #     PHPIMAP='y'; add it to an existing slot with: centmin-cli.sh phpslot ext XY add imap
 #   - PHPIMAP='n' builds no imap and removes that imap.ini on the next menu 5 run
-#   - Not built for a thread-safe PHP (--enable-zts in PHP_EXTRAOPTS): the PHP
-#     manual advises against imap with ZTS
+#   - Not built for a thread-safe PHP 8.4+ (--enable-zts in PHP_EXTRAOPTS): the PHP
+#     manual advises against imap with ZTS; menu 5 removes the imap.ini it wrote there
 # USE CASES:
 #   - Webmail applications (Roundcube, SquirrelMail)
 #   - Email automation scripts

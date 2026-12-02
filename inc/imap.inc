@@ -169,9 +169,16 @@ phpimap_install() {
 # imap.ini that carries it, and never writes or deletes a hand-made one
 PHPIMAP_INI_MARKER='; PECL imap from Centmin Mod (PHPIMAP=y): menu 5 rewrites or removes this file'
 
-# status 0 when CONFIGSCANDIR/imap.ini is the one phpimap_pecl_install wrote
+# status 0 when CONFIGSCANDIR/imap.ini is the one phpimap_pecl_install wrote: the marker is its first line
 phpimap_ini_ours() {
-  [[ -f "${CONFIGSCANDIR}/imap.ini" ]] && grep -qxF "$PHPIMAP_INI_MARKER" "${CONFIGSCANDIR}/imap.ini"
+  local first
+  [[ -f "${CONFIGSCANDIR}/imap.ini" ]] && IFS= read -r first < "${CONFIGSCANDIR}/imap.ini" && [[ "$first" = "$PHPIMAP_INI_MARKER" ]]
+}
+
+# status 0 when the PHP under prefix $1 (default: the PHP being built) is thread-safe (ZTS), read
+# from that PHP itself, so --enable-zts=no and ZTS turned on by a SAPI both read right
+phpimap_zts() {
+  [[ "$("${1:-${CMM_PHP_PREFIX:-/usr/local}}/bin/php" -n -r 'echo PHP_ZTS;' 2>/dev/null)" = 1 ]]
 }
 
 # status 0 when this PHP loads imap with the php.ini and scan dir PHP-FPM reads, whatever the
@@ -182,7 +189,8 @@ phpimap_loads() {
 
 # a failed build or a module PHP does not load leaves PHP without imap, not with an ini for a
 # missing or broken imap.so. A hand-made imap.ini stays, and so does ours while the imap.so
-# an earlier build installed for this PHP still loads (a failed rebuild on a minor update).
+# an earlier build installed for this PHP still loads (a minor update rebuild that fails before
+# it installs a new imap.so).
 # Status 1 only in a PHP slot build, where phpslot drops the extension or restores the slot
 phpimap_pecl_fail() {
   local kept=n
@@ -235,9 +243,14 @@ phpimap_pecl_install() {
     fi
     return 0
   fi
-  # the PHP manual advises against imap on a thread-safe (ZTS) PHP (PHP_EXTRAOPTS --enable-zts)
-  if [[ "$("$php_config" --configure-options 2>/dev/null)" = *--enable-zts* ]]; then
+  # the PHP manual advises against imap on a thread-safe (ZTS) PHP (PHP_EXTRAOPTS --enable-zts);
+  # our imap.ini from a non-ZTS build names an imap.so this PHP does not have
+  if phpimap_zts; then
     echo "PHP $ver is a thread-safe (ZTS) build: PECL imap is not built, imap is not thread-safe"
+    if phpimap_ini_ours; then
+      echo "removing $ini"
+      rm -f "$ini"
+    fi
     return 0
   fi
   # one build per PHP per run: menu 5 can reach this from more than one place

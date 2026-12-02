@@ -342,8 +342,9 @@ php86_upgrade_notice() {
     PHP86_NOTICE='y'
     loaded=$(php -m 2>/dev/null)
     for ext in memcache mcrypt swoole imap pspell 'ionCube Loader'; do
-      # PHPIMAP=y builds imap from PECL for PHP 8.4+ (phpimap_pecl_install)
-      [[ "$ext" = imap && "$PHPIMAP" = [yY] ]] && continue
+      # PHPIMAP=y builds imap from PECL for PHP 8.4+ (phpimap_pecl_install), but not for a thread-safe PHP
+      [[ "$ext" = imap && "$PHPIMAP" = [yY] ]] &&
+        ! grep -qE -- '(^|[[:space:]])--enable-zts(=yes)?([[:space:]]|$)' <<< "${PHP_EXTRAOPTS:-}" && continue
       grep -qixF "$ext" <<< "$loaded" && PHP86_NOTICE_EXTS="${PHP86_NOTICE_EXTS:+${PHP86_NOTICE_EXTS}, }${ext}"
     done
   fi

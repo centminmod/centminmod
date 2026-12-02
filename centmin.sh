@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='550'
+SCRIPT_INCREMENTVER='551'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -3594,9 +3594,14 @@ installpythonfuct
 echo "mailparseinstall"
 mailparseinstall || return $?
 
-# PHP 8.4+: imap from PECL when PHPIMAP=y (PHP 8.3 and older build it in)
+# PHP 8.4+: imap from PECL when PHPIMAP=y (PHP 8.3 and older build it in). A thread-safe
+# PHP gets none by design (phpimap_pecl_install says why), which is not a failed install
 echo "phpimap_pecl_install"
-php_ext_optional imap "$PHPIMAP" phpimap_pecl_install || return $?
+if phpimap_zts; then
+  phpimap_pecl_install || return $?
+else
+  php_ext_optional imap "$PHPIMAP" phpimap_pecl_install || return $?
+fi
 
 echo "imagickinstall"
 imagickinstall || return $?

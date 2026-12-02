@@ -1151,7 +1151,7 @@ php_slot_ext() {
   [[ "$name" = "$e" ]] || { php_slot_fail "'$name' is not a PECL extension phpslot can build: $PHP_SLOT_EXTS"; return 1; }
   # refused here, before any copy, with or without its ini: no release of it builds on this PHP
   # (memcache, mcrypt and swoole on PHP 8.6, swoole before 8.1, ionCube on 8.0 and 8.5+),
-  # or it is not a PECL build there (imap before 8.4)
+  # or it is not a PECL build there (imap before 8.4), or not on its build (imap on a ZTS PHP)
   if [[ "$op" = add ]] && why=$(php_slot_ext_unsupported "$name" "$vid" "${ver%.*}"); then
     php_slot_fail "$why"
     return 1
@@ -1418,18 +1418,18 @@ php_slot_ext_module() {
 }
 
 # NAME VERNUM X.Y: an extension with no release that builds on this PHP (the menu 5
-# installers skip it the same way) prints why; status 1 when it builds
+# installers skip it the same way) prints why; status 1 when it builds. imap also reads the
+# slot's php (CMM_PHP_PREFIX in the child build, else slot_prefix in the parent)
 php_slot_ext_unsupported() {
-  local e=$1 vernum=$2 mver=$3 pc
+  local e=$1 vernum=$2 mver=$3 pfx
   # a slot php that did not run gives no number: nothing is refused here, the build checks again
   [[ "$vernum" =~ ^[0-9]+$ ]] || return 1
   case "$e" in
     imap)
       (( vernum < 80400 )) && { echo "imap is not a PECL build for PHP $mver: PHP 8.3 and older build it in when PHPIMAP='y'"; return 0; }
-      # the slot's php-config (the child's CMM_PHP_CONFIG, else the parent's slot prefix): the PHP
-      # manual advises against imap on a thread-safe (ZTS) PHP
-      pc=${CMM_PHP_CONFIG:-${slot_prefix:+$slot_prefix/bin/php-config}}
-      [[ -n "$pc" && "$("$pc" --configure-options 2>/dev/null)" = *--enable-zts* ]] &&
+      # the PHP manual advises against imap on a thread-safe (ZTS) PHP
+      pfx=${CMM_PHP_PREFIX:-${slot_prefix:-}}
+      [[ -n "$pfx" && "$("$pfx/bin/php" -n -r 'echo PHP_ZTS;' 2>/dev/null)" = 1 ]] &&
         { echo "imap is not built for a thread-safe (ZTS) PHP $mver: imap is not thread-safe"; return 0; } ;;
     memcache)
       (( vernum >= ${PHPMEMCACHE_MAXVERNUM:-80600} )) && { echo "memcache is not built for PHP $mver (no upstream support yet); memcached is"; return 0; } ;;

@@ -763,6 +763,48 @@ def check_ext_list():
     ok("slot PECL extension list: registry EXTENSIONS, scan dir fallback, add/remove in build order")
 
 
+def check_imap_primary():
+    # menu 5's PECL imap installer before any build: PHP 8.3 and older and a thread-safe PHP get
+    # none and lose the imap.ini it wrote (marker on the first line); a hand-made one stays
+    tmp = tempfile.mkdtemp()
+    try:
+        pfx, scan = Path(tmp, "php"), Path(tmp, "php.d")
+        (pfx / "bin").mkdir(parents=True)
+        scan.mkdir()
+        (pfx / "bin" / "php-config").write_text('#!/bin/sh\ncase "$1" in --version) echo "$VER" ;; --vernum) echo "$VERNUM" ;; esac\n')
+        (pfx / "bin" / "php").write_text("#!/bin/sh\n[ \"$1 $2 $3\" = '-n -r echo PHP_ZTS;' ] && echo \"${ZTS:-0}\"\n")
+        for f in (pfx / "bin").iterdir():
+            f.chmod(0o755)
+        ini = scan / "imap.ini"
+        marker = re.search(r"^PHPIMAP_INI_MARKER='([^']+)'$", read("inc/imap.inc"), re.M).group(1)
+        ours = marker + "\nextension=imap.so\n"
+        code = (f"source {ROOT / 'inc/imap.inc'}\n"
+                "phpimap_devel_install() { echo SIDE-EFFECT; return 1; }\n"
+                f"PHP_INSTALL=y PHPIMAP=y CMM_PHP_PREFIX={pfx} CMM_PHP_CONFIG={pfx}/bin/php-config CONFIGSCANDIR={scan}\n"
+                "phpimap_pecl_install; echo rc=$?\n")
+        zts84, php83 = dict(VER="8.4.15", VERNUM="80415", ZTS="1"), dict(VER="8.3.30", VERNUM="80330")
+        for label, text, env, kept, msg in (
+                ("ZTS removes ours", ours, zts84, False, "thread-safe (ZTS)"),
+                ("ZTS keeps hand-made", "extension=imap.so\n", zts84, True, "thread-safe (ZTS)"),
+                ("8.3 removes ours", ours, php83, False, "builds imap in"),
+                ("marker not on line 1 is hand-made", "extension=imap.so\n" + ours, php83, True, "")):
+            ini.write_text(text)
+            r = slot_shell(code, **env)
+            assert "rc=0" in r.stdout and "SIDE-EFFECT" not in r.stdout and ini.exists() == kept and msg in r.stdout, \
+                (label, r.stdout, r.stderr)
+        # a non-ZTS PHP 8.4 goes on to the build (the stubbed dependency step stands in for it)
+        ini.unlink()
+        r = slot_shell(code, VER="8.4.15", VERNUM="80415", ZTS="0")
+        assert "SIDE-EFFECT" in r.stdout and "uw-imap-devel is not installed" in r.stdout and not ini.exists(), (r.stdout, r.stderr)
+        # initial installs report no failed extension for a thread-safe PHP's skipped imap
+        for rel in ("centmin.sh", "centmin-cli.sh"):
+            assert ('if phpimap_zts; then\n  phpimap_pecl_install || return $?\nelse\n'
+                    '  php_ext_optional imap "$PHPIMAP" phpimap_pecl_install || return $?\nfi\n') in read(rel), rel
+    finally:
+        shutil.rmtree(tmp)
+    ok("PECL imap: no build and no Centmin imap.ini on PHP 8.3 and older or a thread-safe PHP; hand-made imap.ini kept")
+
+
 def check_extensions():
     tmp = tempfile.mkdtemp()
     try:
@@ -791,6 +833,7 @@ def check_extensions():
                         "if [ \"$1\" = -m ]; then\n  [ \"$PHP_M_FATAL\" != y ] || exit 255\n"
                         "  echo '[PHP Modules]'; echo 'PHP Warning:  PHP Startup: Unable to load x'; echo Core\n"
                         "  for m in $MODS; do m=$(echo \"$m\" | tr _ ' '); loads \"$m\" && echo \"$m\"; done\n  echo; echo '[Zend Modules]'; exit 0\nfi\n"
+                        "[ \"$1 $2 $3\" != '-n -r echo PHP_ZTS;' ] || { echo \"${ZTS:-0}\"; exit 0; }\n"
                         "[ \"$1 $3\" = '-r --' ] || exit 64\n"
                         "loads \"$4\"; rc=$?\n[ \"$rc\" != 3 ] || echo \"cannot load $4\"\nexit $rc\n").replace("EXTDIR", str(extdir)))
         php.chmod(0o755)
@@ -885,11 +928,19 @@ def check_extensions():
         assert "rc=0" in r.stdout and [c.split()[0] for c in calls][-2:] == ["mailparse", "imap"] and "imap.ini" in inis(), (calls, r.stdout)
         assert calls[-1] == "imap mu=8.4 mv=8.4 vid=80415 pie=n tmp=phpslot84-ext ig=y git=y mc=n/y igi=y", calls
         (scan / "imap.ini").unlink()
-        # ...but never on a thread-safe (ZTS) PHP: best effort leaves it out, a slot's own list refuses it
-        r, calls = run("CMM_PHP_SLOT=84; unset CMM_PHP_SLOT_EXTS; PHPIMAP=y; php_slot_extensions", VER="8.4.15", VERNUM="80415", CFGOPTS="--enable-fpm --enable-zts")
+        # ...but never on a thread-safe (ZTS) PHP, read from PHP_ZTS: best effort leaves it out, a
+        # slot's own list refuses it; --enable-zts=no is no ZTS build
+        r, calls = run("CMM_PHP_SLOT=84; unset CMM_PHP_SLOT_EXTS; PHPIMAP=y; php_slot_extensions", VER="8.4.15", VERNUM="80415", ZTS="1")
         assert "rc=0" in r.stdout and "imap" not in [c.split()[0] for c in calls] and "thread-safe (ZTS)" in r.stdout, (calls, r.stdout)
-        r, calls = run("CMM_PHP_SLOT=84; php_slot_extensions", CMM_PHP_SLOT_EXTS="imap", VER="8.4.15", VERNUM="80415", CFGOPTS="--enable-zts")
+        r, calls = run("CMM_PHP_SLOT=84; php_slot_extensions", CMM_PHP_SLOT_EXTS="imap", VER="8.4.15", VERNUM="80415", ZTS="1")
         assert "rc=1" in r.stdout and "thread-safe (ZTS)" in r.stdout + r.stderr and calls == [], (calls, r.stdout)
+        r, calls = run("CMM_PHP_SLOT=84; php_slot_extensions", CMM_PHP_SLOT_EXTS="imap", VER="8.4.15", VERNUM="80415", CFGOPTS="--enable-fpm --enable-zts=no")
+        assert "rc=0" in r.stdout and [c.split()[0] for c in calls] == ["imap"], (calls, r.stdout, r.stderr)
+        (scan / "imap.ini").unlink()
+        # the phpslot ext parent has no CMM_PHP_PREFIX: it reads the slot's own php
+        for zts, want in (("1", "rc=0"), ("0", "rc=1")):
+            r, calls = run(f"unset CMM_PHP_PREFIX CMM_PHP_CONFIG; slot_prefix={pfx}; php_slot_ext_unsupported imap 80415 8.4", ZTS=zts)
+            assert want in r.stdout and ("thread-safe (ZTS)" in r.stdout) == (zts == "1"), (zts, r.stdout, r.stderr)
         # ...and PHP 7.4-8.3 build imap in: a registered slot's toggles neither build it nor take
         # the built-in module for one built by hand
         reg = Path(tmp, "slot74.reg")
@@ -2039,6 +2090,7 @@ def main():
     check_rollback()
     check_ext_list()
     check_extensions()
+    check_imap_primary()
     check_addons()
     check_ext_build()
     check_remove()
