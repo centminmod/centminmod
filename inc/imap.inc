@@ -147,3 +147,133 @@ phpimap_install() {
     phpimap_devel_check
   fi
 }
+
+#############################################################
+# PHP 8.4 moved the imap extension out of PHP into PECL. With PHPIMAP='y', PHP 8.4+
+# gets it as a shared extension (imap.so + imap.ini), built against the same uw-imap
+# c-client that PHP 8.3 and older build in with --with-imap. Initial installs and menu 5
+# (a PHP major version change, or a missing imap.ini or imap.so) run it.
+#############################################################
+# first line of the imap.ini phpimap_pecl_install writes: menu 5 rewrites or removes only an
+# imap.ini that carries it, and never writes or deletes a hand-made one
+PHPIMAP_INI_MARKER='; PECL imap from Centmin Mod (PHPIMAP=y): menu 5 rewrites or removes this file'
+
+# status 0 when CONFIGSCANDIR/imap.ini is the one phpimap_pecl_install wrote: the marker is its first line
+phpimap_ini_ours() {
+  local first
+  [[ -f "${CONFIGSCANDIR}/imap.ini" ]] && IFS= read -r first < "${CONFIGSCANDIR}/imap.ini" && [[ "$first" = "$PHPIMAP_INI_MARKER" ]]
+}
+
+# status 0 when PHP loads imap with the php.ini and scan dir PHP-FPM reads, whatever the
+# caller's shell points PHP at
+phpimap_loads() {
+  env -u PHPRC -u PHP_INI_SCAN_DIR /usr/local/bin/php -r 'exit(extension_loaded("imap") ? 0 : 3);'
+}
+
+# a failed build or a module PHP does not load leaves PHP without imap, not with an ini for a
+# missing or broken imap.so. A hand-made imap.ini stays, and so does ours while the imap.so
+# an earlier build installed for this PHP still loads (a minor update rebuild that fails before
+# it installs a new imap.so)
+phpimap_pecl_fail() {
+  local kept=n
+  if phpimap_ini_ours; then
+    if phpimap_loads 2>/dev/null; then
+      kept=y
+    else
+      rm -f "${CONFIGSCANDIR}/imap.ini"
+    fi
+  fi
+  cecho "Error: PHPIMAP='y' but the PECL imap extension was not installed: $1" $boldyellow
+  if [[ "$kept" = y ]]; then
+    cecho "PHP keeps loading the imap.so an earlier build installed for this PHP version" $boldyellow
+  else
+    cecho "menu 5 builds it again on the next PHP version change, or on a run with no imap.ini; set PHPIMAP='n' in /etc/centminmod/custom_config.inc if imap is not needed" $boldyellow
+  fi
+}
+
+phpimap_pecl_install() {
+  local php_config=/usr/local/bin/php-config
+  local vernum ver src_dir src_file src_url ext_dir ini="${CONFIGSCANDIR}/imap.ini"
+  [[ "$PHP_INSTALL" = [yY] && "$PHPIMAP" = [yY] ]] || return 0
+  vernum=$("$php_config" --vernum 2>/dev/null)
+  [[ "$vernum" =~ ^[0-9]+$ ]] || { phpimap_pecl_fail "could not read the PHP version from $php_config"; return; }
+  ver=$("$php_config" --version 2>/dev/null)
+  if (( vernum < 80400 )); then
+    # PHP 8.3 and older build imap in: the imap.ini written for PHP 8.4+ would load it twice
+    if phpimap_ini_ours; then
+      echo "PHP $ver builds imap in: removing $ini"
+      rm -f "$ini"
+    fi
+    return 0
+  fi
+  # the PHP manual advises against imap on a thread-safe (ZTS) PHP (PHP_EXTRAOPTS --enable-zts),
+  # read from PHP itself, so --enable-zts=no and ZTS turned on by a SAPI both read right; our
+  # imap.ini from a non-ZTS build names an imap.so this PHP does not have
+  if [[ "$(/usr/local/bin/php -n -r 'echo PHP_ZTS;' 2>/dev/null)" = 1 ]]; then
+    echo "PHP $ver is a thread-safe (ZTS) build: PECL imap is not built, imap is not thread-safe"
+    if phpimap_ini_ours; then
+      echo "removing $ini"
+      rm -f "$ini"
+    fi
+    return 0
+  fi
+  # one build per PHP per run: menu 5 can reach this from more than one place
+  [[ "${PHPIMAP_PECL_BUILT:-}" != "$php_config $vernum" ]] || return 0
+  PHPIMAP_PECL_BUILT="$php_config $vernum"
+  echo "*************************************************"
+  cecho "* Installing PECL imap PHP extension for PHP $ver" $boldgreen
+  echo "*************************************************"
+  phpimap_install || { phpimap_pecl_fail "uw-imap-devel is not installed (see above)"; return; }
+  check_devtoolset_php
+  enable_devtoolset "$CLANG_PHP" || { phpimap_pecl_fail "the compiler setup failed"; return; }
+  if (( vernum >= 80600 )); then
+    src_dir="pecl-mail-imap-${PHPIMAP_PECL_EIGHTSIX_COMMIT}"
+    src_file="${src_dir}.tar.gz"
+    src_url="https://github.com/php/pecl-mail-imap/archive/${PHPIMAP_PECL_EIGHTSIX_COMMIT}.tar.gz"
+  else
+    src_dir="imap-${PHPIMAP_PECL_VER}"
+    src_file="${src_dir}.tgz"
+    src_url="https://pecl.php.net/get/${src_file}"
+  fi
+  # a subshell: its cd stays there, and a failed step ends only the build
+  if ! (
+    cd "$DIR_TMP" || exit 1
+    if ! tar -tzf "$src_file" >/dev/null 2>&1; then
+      rm -f "$src_file"
+      echo "wget ${WGETOPT} -O $src_file $src_url --tries=3 --timeout=60"
+      wget ${WGETOPT} -O "$src_file" "$src_url" --tries=3 --timeout=60 || exit 1
+    fi
+    rm -rf "$src_dir"
+    # an archive without the expected source tree is dropped, so the next run downloads it again
+    tar xzf "$src_file" && cd "$src_dir" && [[ -f config.m4 ]] || { rm -f "$DIR_TMP/$src_file"; exit 1; }
+    /usr/local/bin/phpize || exit 1
+    # the c-client packages are built with Kerberos and SSL support, so both are required;
+    # phpize looks for libc-client under lib unless --with-libdir names lib64
+    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="$php_config" --with-libdir="${LIBDIR:-lib64}" --with-imap${PHP_IMAP_CUSTOM_PATH:+=$PHP_IMAP_CUSTOM_PATH} --with-kerberos --with-imap-ssl || exit 1
+    make${MAKETHREADS} || exit 1
+    make install
+  ); then
+    phpimap_pecl_fail "the build of $src_url failed (see above)"
+    return
+  fi
+  ext_dir=$(php_extension_dir)
+  [[ -n "$ext_dir" && -s "$ext_dir/imap.so" ]] || { phpimap_pecl_fail "imap.so is not in the PHP extension dir '${ext_dir}'"; return; }
+  if [[ -e "$ini" ]] && ! phpimap_ini_ours; then
+    echo "keeping the hand-made $ini (it does not carry the Centmin Mod marker line)"
+  elif [[ ! -e "$ini" ]] && phpimap_loads 2>/dev/null; then
+    # a second extension=imap.so would make PHP warn that imap is already loaded
+    echo "imap already loads from another ini in ${CONFIGSCANDIR} or php.ini: no $ini written"
+  else
+    # written beside it and renamed, so a failed write never leaves a truncated imap.ini without the marker
+    { printf '%s\n' "$PHPIMAP_INI_MARKER" 'extension=imap.so' > "$ini.cmmtmp" && mv -f "$ini.cmmtmp" "$ini"; } ||
+      { rm -f "$ini.cmmtmp"; phpimap_pecl_fail "could not write $ini"; return; }
+  fi
+  if ! phpimap_loads; then
+    phpimap_pecl_fail "imap.so was built but PHP $ver does not load it (see any PHP warning above)"
+    return
+  fi
+  env -u PHPRC -u PHP_INI_SCAN_DIR /usr/local/bin/php --ri imap
+  echo "*************************************************"
+  cecho "* PECL imap PHP extension installed for PHP $ver" $boldgreen
+  echo "*************************************************"
+}

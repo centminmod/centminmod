@@ -145,6 +145,19 @@ elif [[ "$AUTODETECPHP_OVERRIDE" = [yY] ]]; then
     DETECTMAILPARSE=y
 fi
 
+# PHPIMAP=y: PHP 8.4+ builds imap from PECL (phpimap_pecl_install), which takes out its
+# own imap.ini on PHP 8.3 and older (they build imap in). PHPIMAP=n takes out the imap.ini
+# phpimap_pecl_install wrote; a hand-made one (no marker line) is left alone
+if [[ "$PHPIMAP" = [yY] ]]; then
+    DETECTIMAP=y
+else
+    DETECTIMAP=n
+    if phpimap_ini_ours; then
+        echo "rm -f ${CONFIGSCANDIR}/imap.ini"
+        rm -f "${CONFIGSCANDIR}/imap.ini"
+    fi
+fi
+
 if [ -f "${CONFIGSCANDIR}/imagick.ini" ]; then
     if [[ "$PHPMUVER" != 'NGDEBUG' ]]; then
         DETECTIMAGICK=y
@@ -279,6 +292,9 @@ php86_upgrade_notice() {
     PHP86_NOTICE='y'
     loaded=$(php -m 2>/dev/null)
     for ext in memcache mcrypt swoole imap pspell 'ionCube Loader'; do
+      # PHPIMAP=y builds imap from PECL for PHP 8.4+ (phpimap_pecl_install), but not for a thread-safe PHP
+      [[ "$ext" = imap && "$PHPIMAP" = [yY] ]] &&
+        ! grep -qE -- '(^|[[:space:]])--enable-zts(=yes)?([[:space:]]|$)' <<< "${PHP_EXTRAOPTS:-}" && continue
       grep -qixF "$ext" <<< "$loaded" && PHP86_NOTICE_EXTS="${PHP86_NOTICE_EXTS:+${PHP86_NOTICE_EXTS}, }${ext}"
     done
   fi
@@ -289,7 +305,7 @@ php86_upgrade_notice() {
   if [[ -n "$PHP86_NOTICE_EXTS" ]]; then
     cecho "* Not available on PHP 8.6, so not loaded after this upgrade: ${PHP86_NOTICE_EXTS}" $boldyellow
     cecho "  memcache, mcrypt, swoole and ionCube have no PHP 8.6 release yet;" $boldyellow
-    cecho "  imap and pspell left PHP core in PHP 8.4" $boldyellow
+    cecho "  imap and pspell left PHP core in PHP 8.4 (PHPIMAP='y' builds imap from PECL)" $boldyellow
   fi
   cecho "* PHP 8.6 php.ini defaults: session.use_strict_mode=1, session.cookie_httponly=1" $boldyellow
   cecho "  and session.cookie_samesite=Lax. Apps that need sessions on cross-site POST" $boldyellow
@@ -395,6 +411,10 @@ fi
 if [[ "$DETECTMAILPARSE" = [yY] ]] || [[ "$DETECTMAILPARSE" = [yY] && ! -f "$PHPEXTDIR_AUTODETECT/mailparse.so" ]]; then
     cecho "Auto reinstalling previously detected mailparse extension" $boldyellow
     mailparseinstall || return $?
+fi
+
+if [[ "$DETECTIMAP" = [yY] ]]; then
+    phpimap_pecl_install || return $?
 fi
 
 if [[ "$DETECTIMAGICK" = [yY] ]] || [[ "$DETECTIMAGICK" = [yY] && ! -f "$PHPEXTDIR_AUTODETECT/imagick.so" ]]; then
@@ -1346,7 +1366,10 @@ fi
 # be silently skipped forever. Detect the orphan and repair.
 if [[ "$PHP_MAJORUPGRADE" = [nN] ]]; then
   PHP_ORPHANED_EXT=''
-  for _cmmext in redis igbinary memcached memcache mongodb swoole zopfli brotli lz4 lzf zstd mailparse imagick; do
+  for _cmmext in redis igbinary memcached memcache mongodb swoole zopfli brotli lz4 lzf zstd mailparse imagick imap; do
+    # only the imap.ini phpimap_pecl_install wrote (PHPIMAP=y): a hand-made one, or any on PHP 8.3
+    # and older (they build imap in), has no imap.so for autodetectinstallextensions to rebuild
+    [[ "$_cmmext" = imap ]] && ! { [[ "$PHPIMAP" = [yY] ]] && phpimap_ini_ours; } && continue
     if php_ext_so_missing "$_cmmext"; then
       cecho "orphaned ${CONFIGSCANDIR}/${_cmmext}.ini detected (${_cmmext}.so missing)" $boldyellow
       PHP_ORPHANED_EXT="$PHP_ORPHANED_EXT $_cmmext"
@@ -1420,6 +1443,17 @@ fi
 if [[ ! -f "${CONFIGSCANDIR}/mailparse.ini" && "$PHPMAILPARSE" = [yY] ]]; then
     # install mailparse if PHPMAILPARSE=y
     mailparseinstall || return $?
+fi
+
+if [[ "$PHPIMAP" = [yY] ]]; then
+    if [[ ! -f "${CONFIGSCANDIR}/imap.ini" && "$PHP_MAJORUPGRADE" = [nN] ]]; then
+        # PHPIMAP=y on PHP 8.4+ with no imap.ini yet: build the PECL imap extension
+        # (a major version change already ran it through autodetectinstallextensions)
+        phpimap_pecl_install || return $?
+    fi
+elif phpimap_ini_ours; then
+    # PHPIMAP=n read after autodetectextensions (the PHP configure step reads custom_config.inc again)
+    rm -f "${CONFIGSCANDIR}/imap.ini"
 fi
 
 if [[ "$PHPMONGODB" = [nN] ]]; then

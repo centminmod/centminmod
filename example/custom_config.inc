@@ -420,7 +420,7 @@ PHP_EXTRA_MIRRORS=''         # Related: PHP_MIRRORURL, PHP_SRC_FAILFAST
 PHPIMAGICK_ALWAYS='y'        # imagick php extension is always reinstalled on php recompiles
 PHPDEBUGMODE='n'             # --enable-debug PHP compile flag
 PHP_CLEAN_COREDUMPS='y'      # remove PHP-FPM core dumps when PHPDEBUGMODE='n' set
-PHPIMAP='y'                  # Disable or Enable PHP Imap extension
+PHPIMAP='y'                  # Disable or Enable PHP Imap extension (PHP 8.4+ builds it from PECL)
 PHPFINFO='n'                 # Disable or Enable PHP File Info extension
 PHPFINFO_STANDALONE='n'      # Disable or Enable PHP File Info extension as standalone module
 PHPPCNTL='y'                 # Disable or Enable PHP Process Control extension
