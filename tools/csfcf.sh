@@ -225,6 +225,15 @@ csfadd() {
 }
 
 ###############################
+# a stopped nginx needs no reload: it reads cloudflare.conf when it starts,
+# e.g. on a fresh install, where this runs before nginx is started. Only
+# pgrep's "no match" (exit 1) means stopped: a pgrep error (2, 3, or 127
+# when pgrep is missing) counts as running, so the reload is still tried
+nginx_running() {
+	pgrep -x nginx >/dev/null 2>&1
+	[ $? -ne 1 ]
+}
+
 nginxsetup() {
 	# Build the Cloudflare real IP include in a temp file and swap it in only
 	# when both lists downloaded and validated, the content changed and
@@ -312,11 +321,17 @@ nginxsetup() {
 		echo "$CFINCLUDEFILE is up to date ($count4 IPv4, $count6 IPv6 ranges)"
 		# finish an nginx reload that failed after an earlier update
 		if [ -e "$ngxpend" ]; then
-			if nginx -t >/dev/null 2>&1 && service nginx reload >/dev/null 2>&1; then
+			if ! nginx -t >/dev/null 2>&1; then
+				echo "error: nginx -t still fails (run nginx -t): nginx is not using $CFINCLUDEFILE yet"
+				rc=1
+			elif ! nginx_running; then
+				rm -f "$ngxpend"
+				echo "nginx is not running, so no reload is needed"
+			elif service nginx reload >/dev/null 2>&1; then
 				rm -f "$ngxpend"
 				echo "reloaded nginx, which an earlier update could not do"
 			else
-				echo "error: nginx -t or the nginx reload still fails (run nginx -t): nginx is not using $CFINCLUDEFILE yet"
+				echo "error: the nginx reload still fails: nginx is not using $CFINCLUDEFILE yet"
 				rc=1
 			fi
 		fi
@@ -353,7 +368,10 @@ nginxsetup() {
 			fi
 			return 1
 		fi
-		if ! service nginx reload >/dev/null 2>&1; then
+		if ! nginx_running; then
+			rm -f "$ngxpend"
+			echo "updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges), nginx is not running, so no reload is needed"
+		elif ! service nginx reload >/dev/null 2>&1; then
 			: > "$ngxpend" 2>/dev/null
 			echo "error: updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges), but the nginx reload failed: the next run tries again"
 			rc=1
@@ -364,10 +382,19 @@ nginxsetup() {
 			rm -f "$ngxpend"
 			echo "created $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges)"
 		fi
-	elif nginx -t >/dev/null 2>&1 && service nginx reload >/dev/null 2>&1; then
+	elif nginx -t >/dev/null 2>&1; then
 		# the earlier error was the missing or old file itself
-		rm -f "$ngxpend"
-		echo "updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges), nginx -t passes again and nginx was reloaded"
+		if ! nginx_running; then
+			rm -f "$ngxpend"
+			echo "updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges), nginx -t passes again, nginx is not running, so no reload is needed"
+		elif service nginx reload >/dev/null 2>&1; then
+			rm -f "$ngxpend"
+			echo "updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges), nginx -t passes again and nginx was reloaded"
+		else
+			: > "$ngxpend" 2>/dev/null
+			echo "error: updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges), nginx -t passes again but the nginx reload failed: the next run tries again"
+			rc=1
+		fi
 	else
 		: > "$ngxpend" 2>/dev/null
 		echo "updated $CFINCLUDEFILE ($count4 IPv4, $count6 IPv6 ranges)"
