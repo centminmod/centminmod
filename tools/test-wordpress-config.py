@@ -296,6 +296,11 @@ def check_migration():
         list(zip(prefixes, probe.stdout.split()))
     standard = (ROOT / GENERATORS[0]).read_text(encoding="utf-8")
     fastcgi = (ROOT / GENERATORS[1]).read_text(encoding="utf-8")
+    # phpslot switch (inc/php_slot.inc): its slot list and its two vhost file rewrites
+    slot_source = (ROOT / "inc/php_slot.inc").read_text(encoding="utf-8")
+    slot_branches = re.search(r"^PHP_SLOT_BRANCHES='([0-9 ]+)'$", slot_source, re.M).group(1)
+    switch_sed = re.search(r'^\s*if ! sed -E -i ("s#\(include[^"\n]+") "\$\{files\[@\]\}"; then$', slot_source, re.M).group(1)
+    pass_sed = re.search(r'^\s*sed -E -i ("s#\^\(\[\[:space:\]\]\*fastcgi_pass[^"\n]+") "\$fc"$', slot_source, re.M).group(1)
     oauth_block = r"# WordPress OAuth discovery start\n.*?# WordPress OAuth discovery end\n"
     cases = (
         ("stock SSL", "", "ssl-default"), ("live Lets Encrypt SSL", "", "ssl-live"),
@@ -315,6 +320,10 @@ def check_migration():
         ("Redis root defaults", "", "redis-default"), ("Redis subdirectory defaults", "/blog", "redis-default"),
         ("Redis 6h TTL before OAuth rule", "", "redis-6h"), ("Redis 6h TTL with OAuth rule", "/blog", "redis-6h-oauth"),
         ("Redis 6h TTL in a dotted subdirectory", "/release.v2", "redis-6h"), ("dotted subdirectory defaults", "/v1.2/news", "ok"),
+        ("PHP slot root defaults", "", "slot-ok"), ("PHP slot Redis 6h TTL in a subdirectory", "/blog", "slot-redis-6h"),
+        ("PHP slot FastCGI defaults", "", "slot-fastcgi-default"), ("PHP slot direct TCP backends", "", "slot-tcp-all"),
+        ("PHP slot custom wpsecure", "", "slot-custom-security"), ("PHP slot custom PHP include", "", "slot-custom-dependency"),
+        ("PHP slot include not made by phpslot", "", "slot-unmarked"),
         ("root defaults", "", "ok"), ("subdirectory defaults", "/blog", "ok"),
         ("nested defaults", "/sites/news", "ok"), ("custom wpsecure", "", "custom-security"),
         ("site comments preserved", "", "comments"),
@@ -341,6 +350,9 @@ def check_migration():
         ("no WordPress include directory", "", "no-wordpress"),
     )
     for label, prefix, mode in cases:
+        # slot-MODE: the MODE site, then switched to PHP slot 84 by phpslot
+        slot = mode.startswith("slot-")
+        mode = mode[len("slot-"):] if slot else mode
         with tempfile.TemporaryDirectory(prefix="cmm-wp-update-") as directory:
             base = Path(directory).resolve()
             conf, domains = base / "nginx", base / "domains"
@@ -512,6 +524,28 @@ def check_migration():
                     include = str(alias)
                 put("conf.d/custom-second.conf", "server {\n  listen 8081;\n  include " + include
                     + ";\n  location = /private { return 403; }\n}\n")
+            if slot:
+                # phpslot's own copies of the PHP includes for slot 84, then its rewrites of
+                # the vhost and the site's wpincludes files
+                clones = shell("cecho() { echo \"$1\"; }\nsource " + shlex.quote(str(ROOT / "inc/php_slot.inc")) + "\n"
+                               "for base in php php-wpsc php-rediscache; do [[ ! -f $NGX/$base.conf ]] || "
+                               "php_slot_clone \"$NGX/$base.conf\" \"$NGX/php84${base#php}.conf\" 9084 || exit 1; done\n", NGX=str(conf))
+                assert clones.returncode == 0, (label, clones.stdout, clones.stderr)
+                for name in ("php84.conf", "php84-wpsc.conf", "php84-rediscache.conf"):
+                    if (conf / name).exists():
+                        put(name, (conf / name).read_text(encoding="utf-8"))
+                if mode == "unmarked":
+                    put("php84.conf", (conf / "php84.conf").read_text(encoding="utf-8").split("\n", 1)[1])
+                for path in [p for p in list(files) if p.parent == conf / "wpincludes/wp-test.invalid"
+                             or p.parent == conf / "conf.d" and p.name.startswith("wp-test.invalid.")]:
+                    expression = (pass_sed if path == php_path else switch_sed).replace("/usr/local/nginx/conf", str(conf))
+                    switched = subprocess.run(["bash", "-c", "sed -E " + expression], input=path.read_text(encoding="utf-8"),
+                                              encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                              env={**ENV, "br": slot_branches.replace(" ", "|"), "new": "84", "port": "9084"})
+                    assert switched.returncode == 0, (label, switched.stderr)
+                    put(str(path.relative_to(conf)), switched.stdout)
+                assert "include " + str(conf) + "/php84.conf;" in secure.read_text(encoding="utf-8"), label
+                assert re.search(r"^\s*fastcgi_pass\s+127\.0\.0\.1:9084;", php_path.read_text(encoding="utf-8"), re.M), label
             originals = {path: path.read_bytes() for path in files}
             original_modes = {path: path.stat().st_mode for path in files}
             sample = put("wpincludes/wp-test.invalid/wpsecure_wp-test.invalid.conf-generated-sample", secure.read_text(encoding="utf-8"))
@@ -533,7 +567,7 @@ def check_migration():
             executable(base / "bin/mariadb", 'if [[ "$*" = *information_schema* ]]; then printf "BASE TABLE\\tInnoDB\\n0\\n"; else printf "home\\t%s\\nsiteurl\\t%s\\n" "$TEST_SITE_URL" "$TEST_SITE_URL"; fi')
             setup = "\n".join((
                 "SCRIPT_DIR=" + shlex.quote(str(ROOT)), "CENTMINLOGDIR=" + shlex.quote(str(base / "logs")),
-                "SCRIPT_VERSION=wp-test",
+                "SCRIPT_VERSION=wp-test", "PHP_SLOT_BRANCHES=" + shlex.quote(slot_branches),
                 'cmservice_disabled() { [[ "$TEST_MODE" = disabled ]]; }',
                 'cmservice_if_enabled() { echo "reload diagnostic"; echo reload >> "$TEST_BASE/reloads"; if [[ "$TEST_MODE" = reload-fails && ! -f "$TEST_BASE/reload-failed" ]]; then touch "$TEST_BASE/reload-failed"; return 1; fi; }',
             ))
@@ -584,6 +618,13 @@ def check_migration():
                 migrated = php_path.read_text(encoding="utf-8")
                 assert re.search(r"^\s*fastcgi_ignore_headers\s+Cache-Control Expires;$", migrated, re.M), (label, "Set-Cookie still ignored")
                 assert migrated.count("$http_authorization") == 2, (label, "Authorization bypass missing or doubled")
+            if slot:
+                # a migrated slot site stays on its slot
+                for path in updated:
+                    text = path.read_text(encoding="utf-8")
+                    assert not re.search(r"include " + re.escape(str(conf)) + r"/php(?:-wpsc|-rediscache)?\.conf;", text), (label, path)
+                    assert text.count("php84") == originals[path].decode("utf-8").count("php84"), (label, path)
+                    assert text.count("127.0.0.1:9084") == originals[path].decode("utf-8").count("127.0.0.1:9084"), (label, path)
             assert result.stderr == "", (label, result.stderr)
             assert not (base / "python-called").exists(), label
             if mode in ("stopped", "disabled", "locked", "no-wordpress"):

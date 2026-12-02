@@ -297,6 +297,13 @@ checked the slot, not the primary.
 The slot choice applies to every cache mode: Cache Enabler, Redis, Super Cache and FastCGI cache
 have all been tested end to end.
 
+The WordPress configuration check that runs when centmin.sh or centmin-cli.sh starts updates a
+site on a slot like one on the primary PHP. It accepts the slot's `phpXY` includes and its
+`127.0.0.1:90XY` FastCGI cache backend, and the files it updates keep them, so the site stays on
+its slot. The `phpXY` include files must be phpslot's own copies (see
+[The slot nginx includes](#the-slot-nginx-includes)); a site that uses a changed copy is left
+alone, as a customised site is.
+
 ## Per-Slot PHP Settings
 
 The slot reads its own `php.ini` and `/etc/centminmod/phpXY.d/*.ini`, never the primary's
