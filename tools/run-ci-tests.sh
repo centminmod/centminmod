@@ -85,6 +85,7 @@ run_check "bash -n (core, inc, tools, addons, datamanagement)" bash_syntax_check
 run_check "tools/test-centmin-drift.py" python3 tools/test-centmin-drift.py "$REPO_ROOT"
 
 # 3. Portable isolated tests.
+run_check "tools/test-web-origin-audit.py" python3 tools/test-web-origin-audit.py
 run_check "tools/test-addon-gcc15.py" python3 tools/test-addon-gcc15.py
 run_check "tools/test-gcc-toolset15.sh" bash tools/test-gcc-toolset15.sh
 run_check "tools/test-nginx-dependency-gcc15.sh" bash tools/test-nginx-dependency-gcc15.sh

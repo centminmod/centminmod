@@ -18,6 +18,7 @@ Practical guides for common Centmin Mod configurations and workflows.
 | [Multiple PHP-FPM Versions (PHP-FPM Slots)](php-fpm-multi-version.md) | PHP | 2026-11-29 | 2026-12-01 |
 | [fail2ban for Nginx with nftables Bans](fail2ban-nginx.md) | Security & Nginx | 2026-11-30 | 2026-12-01 |
 | [Post-Quantum TLS behind Cloudflare](cloudflare-post-quantum-origin.md) | SSL & Cloudflare | 2026-12-01 | 2026-12-02 |
+| [Read-only web origin audit](web-origin-audit.md) | Security & Nginx | 2026-12-04 | 2026-12-04 |
 
 ---
 
