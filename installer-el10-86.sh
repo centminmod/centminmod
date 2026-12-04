@@ -933,7 +933,7 @@ fi
 # boot on the stale csf.error. Stop here like the SELinux reboot above.
 el10_csf_kmods_available() {
   local kdir kmod
-  kdir="/lib/modules/$(uname -r)"
+  kdir="/lib/modules/${1:-$(uname -r)}"
   [ -f "$kdir/modules.dep" ] || return 0  # fail open: cannot tell
   for kmod in nft_compat xt_conntrack xt_multiport; do
     grep -qE "/${kmod}\.ko(\.xz)?:" "$kdir/modules.dep" || grep -qE "/${kmod}\.ko$" "$kdir/modules.builtin" 2>/dev/null || return 1
@@ -949,6 +949,18 @@ if [[ "$CENTOS_TEN" -eq '10' && ! -f /.dockerenv && "$CHECK_LXD" != 'y' ]] && ! 
     echo "Default boot kernel: $(grubby --default-kernel 2>/dev/null)"
     echo "Please reboot into the newest kernel then install Centmin Mod"
     exit
+  fi
+fi
+# The update above can also add a newer kernel without kernel-modules-extra
+# when none was installed before it. CSF runs on the current kernel, but on the
+# first boot into the new one iptables.service fails until CSF installs the
+# package itself. Install it for the default boot kernel now (only warn on a
+# failure: the running kernel has what CSF needs)
+if [[ "$CENTOS_TEN" -eq '10' && ! -f /.dockerenv && "$CHECK_LXD" != 'y' ]]; then
+  el10_boot_kver=$(grubby --default-kernel 2>/dev/null)
+  el10_boot_kver=${el10_boot_kver#/boot/vmlinuz-}
+  if [[ -n "$el10_boot_kver" && "$el10_boot_kver" != "$(uname -r)" ]] && ! el10_csf_kmods_available "$el10_boot_kver"; then
+    dnf -y install "kernel-modules-extra-$el10_boot_kver" || echo "Warning: kernel-modules-extra-$el10_boot_kver did not install; CSF needs it after a reboot into that kernel"
   fi
 fi
 
