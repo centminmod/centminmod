@@ -1,0 +1,20 @@
+# HTTP scope. This example assumes XenForo is installed at the site root.
+# Read guides/xenforo-search-observer.md before enabling it.
+map $request_uri $cmm_xf_search_route {
+    default "";
+    ~^/search(?:/|\?|$) xenforo_search;
+    ~^/index\.php\?search(?:/|&|$) xenforo_search;
+}
+
+map $cmm_xf_search_route $cmm_xf_search_key {
+    default "";
+    xenforo_search $binary_remote_addr;
+}
+
+# Fixture/example values. Choose a rate and zone size for the selected vhost.
+limit_req_zone $cmm_xf_search_key zone=cmm_xf_search:1m rate=1r/m;
+
+log_format cmm_xf_search_json escape=json
+    '{"time":"$time_iso8601","vhost":"$server_name","method":"$request_method",'
+    '"route":"$cmm_xf_search_route","limit_req_status":"$limit_req_status",'
+    '"status":"$status","request_time":"$request_time"}';

@@ -1,0 +1,13 @@
+# Include once inside the selected server, after checking existing limits.
+# Fixture/example burst; choose a value for the selected vhost.
+limit_req zone=cmm_xf_search burst=1;
+limit_req_dry_run on;
+
+# Keep the effective error_log threshold at warn or stricter so that native
+# limiter messages containing the full request line do not get written.
+# This level inherits into locations. Preserve the prior level explicitly
+# in any separate location that continues to enforce its own limits.
+limit_req_log_level info;
+
+access_log /home/nginx/domains/forum.example/log/xenforo-search-observer.json
+    cmm_xf_search_json if=$cmm_xf_search_route;
