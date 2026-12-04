@@ -673,10 +673,14 @@ php_slot_prepare() {
   done
 }
 
+php_slot_is_container() {
+  # the same container rule as tools/php-systemd.sh for the primary php-fpm.service
+  [[ -f /.dockerenv || -f /proc/user_beancounters ]] || systemd-detect-virt --container --quiet 2>/dev/null
+}
+
 php_slot_render_unit() {
   local ver=$1 tmp extra=('Nice=-10')
-  # the same container rule as tools/php-systemd.sh for the primary php-fpm.service
-  if [[ -f /.dockerenv || -f /proc/user_beancounters ]] || systemd-detect-virt --container --quiet 2>/dev/null; then
+  if php_slot_is_container; then
     extra=('LimitSTACK=2097152')
   fi
   tmp=$(mktemp "$slot_unitfile.XXXXXX") || return 1
