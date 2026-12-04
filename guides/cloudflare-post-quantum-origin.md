@@ -36,7 +36,7 @@ visitor ──TLS 1.3, X25519MLKEM768──▶ Cloudflare edge ──TLS 1.3, po
 | OS | Centmin Mod nginx default TLS library | Post-quantum to origin |
 | --- | --- | --- |
 | EL10.1+ (AlmaLinux / Rocky Linux 10) | System OpenSSL 3.5 | Yes, out of the box |
-| EL10.0 | System OpenSSL 3.2 | No: update the OS (`dnf update`), or use AWS-LC |
+| EL10.0 | System OpenSSL 3.2 | No: update the OS (`dnf update`; new installs do this first), or use AWS-LC |
 | EL9.7+ (AlmaLinux / Rocky Linux 9) | System OpenSSL 3.5 | Yes, after Step 3 |
 | EL9 before 9.7 | System OpenSSL 3.0 / 3.2 | No: update the OS to 9.7+, or use AWS-LC |
 | EL8 (AlmaLinux / Rocky Linux 8) | System OpenSSL 1.1.1 | With AWS-LC (Step 3) |
@@ -73,7 +73,8 @@ connection to Cloudflare, with its own post-quantum settings.
 ## Step 1: Check your server
 
 For a quick local report (TLS library, crypto policy, FIPS mode, the `NGINX_PQ_GROUPS` line and
-any `ssl_ecdh_curve` or `ssl_conf_command` settings nginx loads), run:
+any `ssl_ecdh_curve` or `ssl_conf_command` settings nginx loads, and on EL10 whether HTTPS sites
+get post-quantum key exchange), run:
 
 ```bash
 /usr/local/src/centminmod/tools/nginx_crypto_check.sh pq
@@ -219,6 +220,19 @@ Nothing to do with the default system OpenSSL on EL10.1+: the default system cry
 
 Leave `ssl_ecdh_curve` unset. If you set the system policy to `DEFAULT:NO-PQ` or another policy
 on purpose, nginx follows that too.
+
+On EL10, `NGINX_PQ_GROUPS` defaults to `'y'` and only reports. It never changes `nginx.conf`
+there. After menu option 4 and a new install, Centmin Mod prints one line, for example:
+
+```
+NGINX_PQ_GROUPS: EL10 post-quantum key exchange for HTTPS: on: the system crypto policy DEFAULT offers ML-KEM groups, first X25519MLKEM768
+```
+
+When it says `off` or `not checked`, the line gives the reason: an older OpenSSL (EL10.0), a TLS
+library without post-quantum support such as quicTLS, a crypto policy without the groups, or an
+`ssl_ecdh_curve` or `ssl_conf_command` setting in your nginx config. A line left over from the
+EL9 setting (after an EL9 to EL10 upgrade) is removed. Set `NGINX_PQ_GROUPS='n'` in
+`/etc/centminmod/custom_config.inc` to turn the report off.
 
 ### EL9
 

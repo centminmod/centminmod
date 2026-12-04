@@ -23,6 +23,12 @@ LINE = ("ssl_ecdh_curve X25519MLKEM768:?SecP256r1MLKEM768:?SecP384r1MLKEM1024/?X
 EL9_GROUPS = "*X25519:secp256r1:X448:secp521r1:secp384r1:ffdhe2048:ffdhe3072:ffdhe4096:ffdhe6144:ffdhe8192"
 OSSL = "OpenSSL 3.5.9 29 Sep 2026"
 AWSLC = "OpenSSL 1.1.1 (compatible; AWS-LC 5.15.0) (running with AWS-LC 5.15.0)"
+# AlmaLinux / Rocky Linux 10.3 DEFAULT (opensslcnf.config); NO-PQ and FIPS-style lists for the EL10 status
+EL10_GROUPS = ("*?X25519MLKEM768:?x25519_mlkem768:?SecP256r1MLKEM768:?p256_mlkem768:?SecP384r1MLKEM1024:"
+               "?p384_mlkem1024/*?X25519:?secp256r1:?X448:?secp521r1:?secp384r1:?ffdhe2048:?ffdhe3072:?ffdhe4096:"
+               "?ffdhe6144:?ffdhe8192")
+NOPQ_GROUPS = "*?X25519:?secp256r1:?X448:?secp521r1:?secp384r1:?ffdhe2048:?ffdhe3072:?ffdhe4096:?ffdhe6144:?ffdhe8192"
+P256_FIRST = "?*SecP256r1MLKEM768:?X25519MLKEM768:?SecP384r1MLKEM1024/*?secp256r1:?secp384r1:?secp521r1"
 
 # nginx -t -c FILE: t.conf is the throwaway validation config (it must hold the
 # exact line and a TLS server); any other FILE is the candidate nginx.conf.
@@ -31,7 +37,8 @@ echo "nginx $*" >> "$work/calls"
 conf="$work/local/nginx/conf/nginx.conf"
 c=""; prev=""; for a in "$@"; do [[ "$prev" = -c ]] && c=$a; prev=$a; done
 case "$1" in
-  -V) printf 'nginx version: nginx/1.31.10\nbuilt with %s\nconfigure arguments: %s\n' "$NGX_SSL" "$NGX_ARGS" >&2; exit 0 ;;
+  -V) [[ -z "$NGX_V_FAIL" ]] || exit 1
+      printf 'nginx version: nginx/1.31.10\nbuilt with %s\nconfigure arguments: %s\n' "$NGX_SSL" "$NGX_ARGS" >&2; exit 0 ;;
   -T) [[ -z "$NGX_T_FAIL" ]] || { echo "nginx: [emerg] test failed" >&2; exit 1; }
       for f in "$conf" "$work"/local/nginx/conf/conf.d/*.conf; do [[ -f "$f" ]] || continue; printf '# configuration file %s:\n' "$f"; cat "$f"; done ;;
   -t) if [[ "${c##*/}" = t.conf ]]; then
@@ -60,7 +67,7 @@ def added(text, indent="  "):
     return "".join(out)
 
 
-def run(name, conf, setting="y", el="9", ssl=OSSL, args="--prefix=/usr/local/nginx", policy="DEFAULT",
+def run(name, conf, setting="y", el="9", el10="", ssl=OSSL, args="--prefix=/usr/local/nginx", policy="DEFAULT",
         fips="0", groups=EL9_GROUPS, ldd="/lib64/libssl.so.3", allow="y", extra=None, env=None,
         backup_ok=True, func="nginx_pq_groups_update", locald=("nss-p11-kit.config",), conf_kind="file"):
     with tempfile.TemporaryDirectory(prefix="pq-groups-") as tmp:
@@ -96,7 +103,7 @@ def run(name, conf, setting="y", el="9", ssl=OSSL, args="--prefix=/usr/local/ngi
             .replace("/proc/sys/crypto/fips_enabled", str(work / "fips_enabled")) \
             .replace("/etc/crypto-policies/back-ends/opensslcnf.config", str(work / "opensslcnf.config")) \
             .replace("/etc/crypto-policies/local.d", str(work / "locald"))
-        script = (f"NGINX_PQ_GROUPS='{setting}' CENTOS_NINE='{el}' NGINX_ALLOWOVERRIDE='{allow}' "
+        script = (f"NGINX_PQ_GROUPS='{setting}' CENTOS_NINE='{el}' CENTOS_TEN='{el10}' NGINX_ALLOWOVERRIDE='{allow}' "
                   f"NGINXBACKUPDIR='{backupdir}' NGINXTOP_DIR='{work / 'local/nginx'}'\n{func}\n")
         e = {"PATH": f"{work / 'bin'}:{os.environ['PATH']}", "LC_ALL": "C", "work": str(work),
              "NGX_SSL": ssl, "NGX_ARGS": args, "POLICY": policy, "LDD_SSL": ldd,
@@ -235,6 +242,48 @@ check("warn-slash-old", run("warn3", B, ssl="OpenSSL 3.2.2 4 Jun 2024", func="ng
                             extra={"conf.d/a.conf": "ssl_ecdh_curve X25519MLKEM768/X25519;\n"}),
       has=("need OpenSSL 3.5+",), lacks=("need OpenSSL 3.3+",))
 check("warn-clean", run("warn4", B, func="nginx_pq_groups_warnings"), lacks=("rejects",))
+# EL10: report only, never add; the crypto policy decides
+EL10 = dict(el="", el10="10", groups=EL10_GROUPS)
+EL10_ON = "EL10 post-quantum key exchange for HTTPS: on: the system crypto policy DEFAULT offers ML-KEM groups, first X25519MLKEM768"
+check("el10-on", run("e10on", B, **EL10), conf=B, has=(EL10_ON,), lacks=("not added", "added the"), nbackups=0,
+      calls_lack=("nginx -t",))
+check("el10-on-set-u", run("e10setu", B, func="set -u; nginx_pq_groups_update", **EL10), conf=B, has=(EL10_ON,))
+check("el10-on-crlf", run("e10crlf", CRLF, **EL10), conf=CRLF, has=(EL10_ON,))
+check("el10-off-silent", run("e10off", B, setting="n", **EL10), conf=B, lacks=("NGINX_PQ_GROUPS",),
+      calls_lack=("nginx -V", "nginx -T"))
+check("el10-running-with", run("e10rw", B, ssl="OpenSSL 3.2.2 4 Jun 2024 (running with OpenSSL 3.5.9 29 Sep 2026)", **EL10),
+      conf=B, has=(EL10_ON,))
+check("el10-no-pq-policy", run("e10nopq", B, policy="DEFAULT:NO-PQ", **dict(EL10, groups=NOPQ_GROUPS)), conf=B,
+      has=("off: the system crypto policy DEFAULT:NO-PQ has no ML-KEM groups",))
+check("el10-fips-policy", run("e10fips", B, policy="FIPS", fips="1", **dict(EL10, groups=P256_FIRST)), conf=B,
+      has=("on: the system crypto policy FIPS offers ML-KEM groups, first SecP256r1MLKEM768 (FIPS mode is on: not tested",))
+check("el10-policy-unknown", run("e10nopol", B, policy="", **EL10), conf=B, has=("crypto policy unknown offers",))
+check("el10-no-groups-line", run("e10nogrp", B, **dict(EL10, groups="")), conf=B, has=("unknown: the crypto policy DEFAULT has no single Groups line",))
+check("el10-old-openssl", run("e10old", B, ssl="OpenSSL 3.2.2 4 Jun 2024", **EL10), conf=B,
+      has=("off: nginx runs with OpenSSL 3.2.2, not 3.5+", "dnf update", "ngxrestart"))
+check("el10-awslc", run("e10aws", B, ssl=AWSLC, **EL10), conf=B, has=("on: nginx uses AWS-LC",))
+check("el10-quictls", run("e10quic", B, ssl="OpenSSL 1.1.1w+quic 11 Sep 2023", **EL10), conf=B,
+      has=("off: nginx uses OpenSSL 1.1.1w+quic 11 Sep 2023, which has no ML-KEM",))
+check("el10-openssl111", run("e10111", B, ssl="OpenSSL 1.1.1w 11 Sep 2023", args="--with-openssl=../openssl-1.1.1w", **EL10),
+      conf=B, has=("off: nginx uses OpenSSL 1.1.1w",))
+check("el10-source-openssl3", run("e10src", B, ssl="OpenSSL 3.2.6 30 Sep 2025", args="--with-openssl=../openssl-3.2.6", **EL10),
+      conf=B, has=("not checked: nginx is built with a source OpenSSL",), lacks=("dnf update",))
+check("el10-libressl", run("e10libre", B, ssl="LibreSSL 4.3.3", **EL10), conf=B, has=("not checked: nginx is not on the system OpenSSL",))
+check("el10-ldd-nonsystem", run("e10ldd", B, ldd="/usr/local/nginx-dep/lib/libssl.so.3", **EL10), conf=B,
+      has=("not checked: nginx does not load the system libssl.so.3",))
+check("el10-user-ecdh", run("e10ecdh", B, extra={"conf.d/v.conf": "server {\n  ssl_ecdh_curve X25519:prime256v1;\n}\n"}, **EL10),
+      conf=B, has=("set by the nginx config: ssl_ecdh_curve set at",))
+check("el10-user-conf-groups", run("e10conf", B, extra={"conf.d/a.conf": "ssl_conf_command Groups X25519;\n"}, **EL10),
+      conf=B, has=("set by the nginx config: ssl_conf_command sets key exchange groups",))
+check("el10-t-fail-scan", run("e10tfail", B, env={"NGX_T_FAIL": "1"}, **EL10), conf=B, has=(EL10_ON,))
+check("el10-nginx-v-fail", run("e10nov", B, env={"NGX_V_FAIL": "1"}, **EL10), conf=B, has=("unknown: nginx -V failed",))
+# a line left from EL9 (ELevate) is still removed on EL10, also with the setting off
+check("el10-remove-el9-line", run("e10rm", MANAGED, **EL10), conf=B, has=("removing", "not EL9"), nbackups=1)
+check("el10-remove-el9-line-off", run("e10rmoff", MANAGED, setting="n", **EL10), conf=B, has=("removing",), nbackups=1)
+check("el10-commented", run("e10com", commented, **EL10), conf=commented, has=(EL10_ON,), lacks=("left off",))
+check("el10-edited-left-alone", run("e10ed", edited, **EL10), conf=edited, has=("edited",), lacks=("EL10 post-quantum",))
+# EL9 behaviour is unchanged when CENTOS_TEN is set to something else
+check("el9-el10-empty", run("el9e", B, el10=""), conf=MANAGED, has=("added the post-quantum",))
 # restore interlock (tools/nginx-binary-backup.sh)
 check("restore-ok", run("r1", B, func="pq_groups_restore_check"), rc=0)
 check("restore-commented-ok", run("r2", commented, func="pq_groups_restore_check"), rc=0)
@@ -245,4 +294,4 @@ check("restore-acme-backup-ok", run("r5", B, func="pq_groups_restore_check", ext
 check("restore-missing-refused", run("r6", None, func="pq_groups_restore_check"), rc=1, has=("cannot read",))
 
 print("PASS: NGINX_PQ_GROUPS helpers and restore interlock: add, keep, remove, opt-out, user-owned, conditions, "
-      "conflicts, quoting, anchors, symlinks, backups, warnings")
+      "conflicts, quoting, anchors, symlinks, backups, warnings, EL10 status")

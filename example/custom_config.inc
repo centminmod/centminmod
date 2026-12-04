@@ -2760,7 +2760,10 @@
 # NGINX_ALLOWOVERRIDE='y'. The next menu 4 removes it again after 'n', a library switch,
 # an EL10 upgrade or a policy/FIPS change. Comment the line out to keep it off; an edited
 # copy is left alone. Before turning FIPS on, set 'n' and run menu 4 first.
-# EL10.1+ needs nothing (its DEFAULT policy prefers X25519MLKEM768); EL8 needs AWS_LC_SWITCH='y'.
+# EL10.1+ needs no line (its DEFAULT policy prefers X25519MLKEM768); EL8 needs AWS_LC_SWITCH='y'.
+# EL10 defaults to 'y', which never edits nginx.conf there: menu 4 and a fresh install print
+# one "NGINX_PQ_GROUPS: EL10 post-quantum key exchange for HTTPS: on|off|..." line (library,
+# crypto policy such as DEFAULT:NO-PQ or FIPS, or an ssl_ecdh_curve override). 'n' turns it off.
 # Check: tools/nginx_crypto_check.sh pq. Guide: guides/cloudflare-post-quantum-origin.md
 #NGINX_PQ_GROUPS='n'
 

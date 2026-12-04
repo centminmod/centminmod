@@ -247,9 +247,10 @@ nginx_wp_fastcgi_keepconn_update() {
 
 # NGINX_PQ_GROUPS helpers: begin (tools/nginx_crypto_check.sh pq and
 # tools/test-nginx-pq-groups.py extract this block between the markers)
-# NGINX_PQ_GROUPS='y' (default 'n'): post-quantum key exchange for nginx on
-# EL9.7+. EL9's DEFAULT crypto policy leaves the hybrid ML-KEM groups out, so
-# nginx's default 'ssl_ecdh_curve auto' offers none, even with OpenSSL 3.5.
+# NGINX_PQ_GROUPS='y' (default 'n', but 'y' on EL10 via centmin.sh):
+# post-quantum key exchange for nginx on EL9.7+. EL9's DEFAULT crypto policy
+# leaves the hybrid ML-KEM groups out, so nginx's default
+# 'ssl_ecdh_curve auto' offers none, even with OpenSSL 3.5.
 # This keeps one marked ssl_ecdh_curve line in nginx.conf's http {} block: the
 # hybrids first (X25519MLKEM768 required, so a library without it fails
 # nginx -t instead of silently dropping it), then EL9 DEFAULT's classical
@@ -258,9 +259,12 @@ nginx_wp_fastcgi_keepconn_update() {
 # and no other group setting exists, and it is removed again, even with
 # NGINX_ALLOWOVERRIDE='n', when any of that changes. A commented-out copy
 # means "leave it off"; an edited or moved copy is the user's and is only
-# reported. EL10.1+ needs nothing: its DEFAULT policy prefers X25519MLKEM768.
-# Menu 4 calls it before run_after_nginx_upgrade, so a failure takes the
-# install-stage rollback, and the fresh install before run_after_nginx_install.
+# reported. EL10.1+ needs no line: its DEFAULT policy prefers X25519MLKEM768
+# and 'ssl_ecdh_curve auto' follows the policy. On EL10, 'y' only prints the
+# state (nginx_pq_groups_el10_status) and never adds the line; a line left
+# from EL9 is removed. Menu 4 calls it before run_after_nginx_upgrade, so a
+# failure takes the install-stage rollback, and the fresh install before
+# run_after_nginx_install.
 # nginx.conf is only ever replaced by renaming a checked copy over it. Returns
 # 1 only when nginx.conf cannot be read or a needed removal failed. Do not call
 # it from nginx_upgrade_restore: tools/autoupdate.sh extracts only that function.
@@ -432,26 +436,36 @@ nginx_pq_groups_warnings() {
   nginx_pq_groups_warn "$recs" "$note"
 }
 
-# Print the first unmet condition for the managed line; nothing when all hold.
-nginx_pq_groups_unmet() {
-  local v ssl ver p fips g lsd
-  [[ "$NGINX_PQ_GROUPS" = [yY] ]] || { echo "NGINX_PQ_GROUPS is not 'y'"; return; }
-  [[ "$CENTOS_NINE" = 9 ]] || { echo "not EL9 (EL10.1+ needs no change, EL8 needs AWS_LC_SWITCH='y')"; return; }
-  v=$(/usr/local/sbin/nginx -V 2>&1) || { echo "nginx -V failed"; return; }
-  ssl=$(printf '%s\n' "$v" | sed -n 's/^built with //p' | head -n1)
+# nginx_pq_groups_lib_unmet "$(nginx -V 2>&1)": print why nginx is not on the
+# system OpenSSL 3.5+, nothing when it is. Returns 2 when the only problem is
+# a system OpenSSL older than 3.5 (EL10.0, EL9 before 9.7), else 0.
+nginx_pq_groups_lib_unmet() {
+  local ssl ver
+  ssl=$(printf '%s\n' "$1" | sed -n 's/^built with //p' | head -n1)
   case "$ssl" in
     *AWS-LC*|*BoringSSL*|*LibreSSL*|*quic*) echo "nginx is not on the system OpenSSL ($ssl)"; return ;;
     OpenSSL\ 3.*) ;;
     *) echo "nginx is not built with the system OpenSSL 3 (${ssl:-unknown library})"; return ;;
   esac
+  if printf '%s\n' "$1" | grep -q -- '--with-openssl='; then
+    echo "nginx is built with a source OpenSSL (--with-openssl=)"; return
+  fi
   ver=${ssl#*running with OpenSSL }
   [[ "$ver" != "$ssl" ]] || ver=${ssl#OpenSSL }
   ver=${ver%% *}
-  [[ "$ver" =~ ^3\.([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 5 )) || { echo "nginx runs with OpenSSL $ver, not 3.5+"; return; }
-  if printf '%s\n' "$v" | grep -q -- '--with-openssl='; then
-    echo "nginx is built with a source OpenSSL (--with-openssl=)"; return
-  fi
-  env -u LD_LIBRARY_PATH ldd /usr/local/sbin/nginx 2>/dev/null | awk '$1 == "libssl.so.3" { print $3 }' | grep -Eqx '/(usr/)?lib64/libssl\.so\.3' || { echo "nginx does not load the system libssl.so.3"; return; }
+  [[ "$ver" =~ ^3\.([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 5 )) || { echo "nginx runs with OpenSSL $ver, not 3.5+"; return 2; }
+  env -u LD_LIBRARY_PATH ldd /usr/local/sbin/nginx 2>/dev/null | awk '$1 == "libssl.so.3" { print $3 }' | grep -Eqx '/(usr/)?lib64/libssl\.so\.3' || echo "nginx does not load the system libssl.so.3"
+  return 0
+}
+
+# Print the first unmet condition for the managed line; nothing when all hold.
+nginx_pq_groups_unmet() {
+  local v reason p fips g lsd
+  [[ "$NGINX_PQ_GROUPS" = [yY] ]] || { echo "NGINX_PQ_GROUPS is not 'y'"; return; }
+  [[ "$CENTOS_NINE" = 9 ]] || { echo "not EL9 (EL10.1+ needs no change, EL8 needs AWS_LC_SWITCH='y')"; return; }
+  v=$(/usr/local/sbin/nginx -V 2>&1) || { echo "nginx -V failed"; return; }
+  reason=$(nginx_pq_groups_lib_unmet "$v")
+  [[ -z "$reason" ]] || { echo "$reason"; return; }
   p=$(update-crypto-policies --show 2>/dev/null) && [[ "$p" = DEFAULT ]] || { echo "the system crypto policy is ${p:-unknown}, not DEFAULT"; return; }
   fips=$(cat /proc/sys/crypto/fips_enabled 2>/dev/null) && [[ "$fips" = 0 ]] || { echo "FIPS mode is on or unknown"; return; }
   update-crypto-policies --check >/dev/null 2>&1 || { echo "the crypto policy files differ from the generated DEFAULT policy (update-crypto-policies --check)"; return; }
@@ -464,6 +478,40 @@ nginx_pq_groups_unmet() {
     '*X25519:secp256r1:X448:secp521r1:secp384r1:ffdhe2048:ffdhe3072:ffdhe4096:ffdhe6144:ffdhe8192') ;;
     *) echo "the crypto policy group list is not the known EL9 DEFAULT ($g)"; return ;;
   esac
+}
+
+# EL10: print whether HTTPS vhosts get post-quantum key exchange, as
+# "on: ...", "off: ...", "not checked: ..." or "unknown: ...". Read-only: the
+# system crypto policy decides, and a policy chosen on purpose (DEFAULT:NO-PQ,
+# FIPS, a custom one) is reported, never changed.
+nginx_pq_groups_el10_status() {
+  local v ssl recs conflict reason rc p g first
+  v=$(/usr/local/sbin/nginx -V 2>&1) || { echo "unknown: nginx -V failed"; return; }
+  ssl=$(printf '%s\n' "$v" | sed -n 's/^built with //p' | head -n1)
+  recs=$(nginx_pq_groups_records)
+  [[ "$?" != 2 ]] || { echo "unknown: could not scan the nginx config"; return; }
+  conflict=$(nginx_pq_groups_conflict "$recs")
+  [[ -z "$conflict" ]] || { echo "set by the nginx config: $conflict, which replaces the default key exchange list"; return; }
+  case "$ssl" in
+    *AWS-LC*) echo "on: nginx uses AWS-LC, whose default key exchange list includes X25519MLKEM768"; return ;;
+    *quic*|OpenSSL\ 1.*) echo "off: nginx uses $ssl, which has no ML-KEM key exchange"; return ;;
+  esac
+  reason=$(nginx_pq_groups_lib_unmet "$v")
+  rc=$?
+  if [[ "$rc" = 2 ]]; then
+    echo "off: $reason: update the OS (dnf update, EL10.1+ has OpenSSL 3.5), then run ngxrestart"; return
+  fi
+  [[ -z "$reason" ]] || { echo "not checked: $reason"; return; }
+  p=$(update-crypto-policies --show 2>/dev/null)
+  p=${p:-unknown}
+  g=$(grep -E '^[[:space:]]*Groups[[:space:]]*=' /etc/crypto-policies/back-ends/opensslcnf.config 2>/dev/null)
+  [[ -n "$g" && "$g" != *$'\n'* ]] || { echo "unknown: the crypto policy $p has no single Groups line"; return; }
+  g=$(printf '%s\n' "$g" | sed -E 's/^[[:space:]]*Groups[[:space:]]*=[[:space:]]*//; s/[[:space:]]+$//')
+  [[ "${g,,}" = *mlkem* ]] || { echo "off: the system crypto policy $p has no ML-KEM groups (for example DEFAULT:NO-PQ), left as set"; return; }
+  first=${g%%[:/]*}
+  first=${first##*[*?]}
+  [[ "$(cat /proc/sys/crypto/fips_enabled 2>/dev/null)" != 1 ]] || first="$first (FIPS mode is on: not tested by Centmin Mod)"
+  echo "on: the system crypto policy $p offers ML-KEM groups, first $first"
 }
 
 # The new line in a throwaway config with a TLS server, which the stock
@@ -564,14 +612,22 @@ nginx_pq_groups_update() {
       echo "ERROR: could not remove the '# centminmod-pq-groups' lines from $conf"
       return 1 ;;
     optout)
-      [[ "$NGINX_PQ_GROUPS" != [yY] ]] || echo "NGINX_PQ_GROUPS: the post-quantum line is commented out in $conf, left off"
-      return 0 ;;
+      # on EL10 a commented-out copy changes nothing: report the state below
+      if [[ "${CENTOS_TEN-}" != 10 ]]; then
+        [[ "$NGINX_PQ_GROUPS" != [yY] ]] || echo "NGINX_PQ_GROUPS: the post-quantum line is commented out in $conf, left off"
+        return 0
+      fi ;;
     user)
       echo "NGINX_PQ_GROUPS: $conf has an edited, moved or commented-and-active '# centminmod-pq-groups' line, left alone: fix it by hand"
       return 0 ;;
   esac
-  # none: add the line only when every condition holds
   [[ "$NGINX_PQ_GROUPS" = [yY] ]] || return 0
+  if [[ "${CENTOS_TEN-}" = 10 ]]; then
+    # EL10: the system crypto policy provides it, so report and never add
+    echo "NGINX_PQ_GROUPS: EL10 post-quantum key exchange for HTTPS: $(nginx_pq_groups_el10_status)"
+    return 0
+  fi
+  # none: add the line only when every condition holds
   if [[ -n "$reason" ]]; then
     echo "NGINX_PQ_GROUPS: post-quantum line not added: $reason"
     return 0

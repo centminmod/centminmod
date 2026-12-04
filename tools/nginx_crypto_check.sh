@@ -155,6 +155,8 @@ pq_report() {
     if [[ "$el" = 9 ]]; then
         reason=$(NGINX_PQ_GROUPS=y CENTOS_NINE=9 nginx_pq_groups_unmet)
         echo "EL9 NGINX_PQ_GROUPS='y' conditions: ${reason:-all met}"
+    elif [[ "$el" = 10 ]]; then
+        echo "EL10 post-quantum key exchange for HTTPS: $(nginx_pq_groups_el10_status)"
     fi
     echo "ssl_ecdh_curve and ssl_conf_command settings:"
     recs=$(nginx_pq_groups_records)
