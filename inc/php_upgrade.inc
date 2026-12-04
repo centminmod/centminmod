@@ -321,6 +321,30 @@ php86_upgrade_notice() {
   echo
 }
 
+# PHP 8.4+ needs OpenSSL 1.1.1+, but CentOS 7 system OpenSSL is 1.0.2k. Only
+# PHP_CUSTOMSSL_FORCE='y' (OpenSSL 1.1.1w in OPENSSL_CUSTOMPATH) can build it, so
+# stop before the download instead of failing at PHP configure
+php_centos7_openssl_guard() {
+  local target="$PHPMUVER"
+  [[ "$CENTOS_SEVEN" -eq '7' && "$PHP_CUSTOMSSL_FORCE" != [yY] ]] || return 0
+  # NGDEBUG and the legacy 5.7 alias build php-src master (phpng_download)
+  [[ "$target" = 'NGDEBUG' || "$target" = '5.7' ]] && target='8.6'
+  [[ "$target" =~ ^([0-9]+)\.([0-9]+)$ ]] || return 0
+  (( 10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]} >= 804 )) || return 0
+  echo
+  cecho "-------------------------------------------------------------------" $boldyellow
+  cecho "PHP ${phpver} can not be built on CentOS 7 with system OpenSSL" $boldyellow
+  cecho "PHP 8.4+ requires OpenSSL 1.1.1+ and CentOS 7 ships OpenSSL 1.0.2k" $boldyellow
+  cecho "Options:" $boldyellow
+  cecho "* stay on PHP 8.3 (menu 5, enter 8.3)" $boldyellow
+  cecho "* or set PHP_CUSTOMSSL_FORCE='y' in ${CONFIGSCANBASE}/custom_config.inc" $boldyellow
+  cecho "  to build PHP against OpenSSL ${OPENSSL_VERSION} in ${OPENSSL_CUSTOMPATH}" $boldyellow
+  cecho "  (disables the PHP LDAP and SNMP extensions)" $boldyellow
+  cecho "-------------------------------------------------------------------" $boldyellow
+  echo
+  return 1
+}
+
 ########################################################################
 autodetectinstallextensions() {
 
@@ -490,6 +514,13 @@ funct_mktempfile
 
 if [[ "$UALL" = 'y' ]]; then
     phpver=$(php-config --version)
+    if [[ ! "$phpver" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+        echo
+        echo "error: could not detect the installed PHP version (php-config --version)"
+        echo "run centmin.sh menu 5 and enter the PHP version to build instead"
+        echo
+        return 1
+    fi
     # PHPMUVER was only ever assigned on the interactive prompt path below -
     # leaving it empty here made redis extension version selection fall through
     # to the PHP 7.0-7.1 REDISPHPSEVEN_VER fallback and misclassified every
@@ -646,6 +677,7 @@ else
         read -ep "Enter PHP Version number you want to upgrade/downgrade to: " phpver
         echo
     fi
+    PHPMUVER=$(echo "$phpver" | cut -d . -f1,2)
     if [[ "$CENTOS_NINE" -eq '9' && "$PHP_PATCH_OPENSSL_THREE" = [yY] ]] && [[ "$PHPMUVER" = '7.4' || "$PHPMUVER" = '8.0' ]]; then
         # note for EL9 PHP 7.4/8.0 for OpenSSL 3.0 system compatibility
         echo
@@ -710,6 +742,8 @@ else
         lessphpmem=y
     fi
 fi # UALL
+
+php_centos7_openssl_guard || exit 1
 
 ## grab newer custom written htpasswd.sh as well
 gethtpasswdsh

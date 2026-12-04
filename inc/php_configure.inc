@@ -37,6 +37,10 @@ check_openssl_shared_libraries() {
 
             # Save current directory before OpenSSL rebuild
             SAVED_PWD="$(pwd)"
+            # installopenssl extracts OPENSSL_LINKFILE in DIR_TMP but does not download it
+            if [[ ! -f "${DIR_TMP}/${OPENSSL_LINKFILE}" ]]; then
+                openssldownload
+            fi
             installopenssl
             # Restore directory after OpenSSL rebuild (installopenssl changes cwd)
             cd "${SAVED_PWD}"
