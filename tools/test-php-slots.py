@@ -350,17 +350,21 @@ def check_render():
                          "php_admin_value[error_log] = /var/log/php74-fpm/www-php.error.log"):
                 assert want in out, (tpl, want)
             assert not any("phpfpmd" in l or "/var/log/php-fpm/" in l or l == "[www]" for l in out), tpl
-        r = slot_shell(f"php_slot_paths 80; slot_unitfile={tmp}/u.service; systemd-detect-virt() {{ return 1; }}\n"
-                       f"php_slot_render_unit 8.0.30 && cat {tmp}/u.service\n")
-        assert r.returncode == 0, r.stderr
-        unit = r.stdout.split("\n")
-        for want in ("Type=forking", "RuntimeDirectory=php80-fpm", "PIDFile=/run/php80-fpm/php-fpm.pid",
-                     "ExecStart=/usr/local/php80/sbin/php-fpm --daemonize --fpm-config "
-                     "/usr/local/php80/etc/php-fpm.conf --pid /run/php80-fpm/php-fpm.pid",
-                     "ExecReload=/bin/kill -USR2 $MAINPID", "KillSignal=SIGQUIT", "Nice=-10",
-                     "Restart=on-failure", "WantedBy=multi-user.target"):
-            assert want in unit, want
-        assert not any("php-fpm.service" in l for l in unit)
+        for mode, detector_rc, setting in (("host", 1, "Nice=-10"), ("docker", 0, "LimitSTACK=2097152")):
+            r = slot_shell(f"php_slot_paths 80; slot_unitfile={tmp}/{mode}.service\n"
+                           f"php_slot_is_container() {{ return {detector_rc}; }}\n"
+                           'php_slot_render_unit 8.0.30 && cat "$slot_unitfile"\n')
+            assert r.returncode == 0, (mode, r.stderr)
+            unit = r.stdout.splitlines()
+            settings = [line for line in unit if line.startswith(("Nice=", "LimitSTACK="))]
+            assert settings == [setting], (mode, settings)
+            for want in ("Type=forking", "RuntimeDirectory=php80-fpm", "PIDFile=/run/php80-fpm/php-fpm.pid",
+                         "ExecStart=/usr/local/php80/sbin/php-fpm --daemonize --fpm-config "
+                         "/usr/local/php80/etc/php-fpm.conf --pid /run/php80-fpm/php-fpm.pid",
+                         "ExecReload=/bin/kill -USR2 $MAINPID", "KillSignal=SIGQUIT",
+                         "Restart=on-failure", "WantedBy=multi-user.target"):
+                assert want in unit, (mode, want)
+            assert not any("php-fpm.service" in l for l in unit), mode
         r = slot_shell(f"php_slot_paths 80; slot_logrotate={tmp}/lr; php_slot_render_logrotate && cat {tmp}/lr\n")
         assert "/var/log/php80-fpm/*.log {" in r.stdout and "$(cat /run/php80-fpm/php-fpm.pid" in r.stdout, r.stdout
     finally:
