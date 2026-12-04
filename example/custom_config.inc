@@ -5833,7 +5833,7 @@
 
 # Memcached Server Version
 # Git History: First added 2014-04-24 (c4b6d98a), Last modified 2016-02-15 (7240145c)
-#MEMCACHED_VERSION='1.6.45'  
+#MEMCACHED_VERSION='1.6.46'  
 
 # Memcached TLS Support
 # Enable TLS encryption for Memcached connections
