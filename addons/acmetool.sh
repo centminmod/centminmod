@@ -1298,7 +1298,7 @@ O = ${vhostname}
 OU = ${vhostname}
 CN = ${vhostname}
 [v3_req]
-keyUsage = keyEncipherment, dataEncipherment
+keyUsage = digitalSignature
 extendedKeyUsage = serverAuth
 subjectAltName = @alt_names
 [alt_names]
@@ -1309,7 +1309,7 @@ EOF
 cat > /tmp/v3extecc.cnf <<EOF
 authorityKeyIdentifier=keyid,issuer
 basicConstraints=CA:FALSE
-keyUsage = digitalSignature, nonRepudiation, keyEncipherment, dataEncipherment
+keyUsage = digitalSignature, nonRepudiation
 subjectAltName = @alt_names
 
 [alt_names]
