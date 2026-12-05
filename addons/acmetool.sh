@@ -1594,6 +1594,11 @@ echo
 echo "setup ssl_trusted_certificate dual cert version:"
 echo "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer"
 echo
+# reload so nginx serves the 2nd (ECDSA) ssl_certificate pair now: the last
+# acme.sh --installcert reloadCmd ran before this crt.key.conf was written
+if [ -f /usr/bin/ngxreload ]; then
+  /usr/bin/ngxreload
+fi
 }
 
 #####################
@@ -1615,6 +1620,11 @@ echo
 echo "setup ssl_trusted_certificate dual cert version:"
 echo "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer"
 echo
+# reload so nginx serves the 2nd (ECDSA) ssl_certificate pair now: the last
+# acme.sh --installcert reloadCmd ran before this crt.key.conf was written
+if [ -f /usr/bin/ngxreload ]; then
+  /usr/bin/ngxreload
+fi
 }
 
 #####################
