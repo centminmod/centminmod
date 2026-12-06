@@ -2136,11 +2136,15 @@ case "$1" in
     install_axel
     fileperm_fixes
     cminstall
+    # per-minute sar cron only during initial install
+    rm -f /etc/cron.d/cmsar
     ;;
   yumupdate)
     yumupdater
     install_axel
     cminstall
+    # per-minute sar cron only during initial install
+    rm -f /etc/cron.d/cmsar
     ;;
   *)
     if [[ "$DEF" = 'novalue' ]]; then

@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='562'
+SCRIPT_INCREMENTVER='563'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -2597,15 +2597,17 @@ if [ ! -f /usr/bin/sar ]; then
   fi
   if [[ "$CENTOS_SIX" = '6' ]]; then
     sed -i 's|10|5|g' /etc/cron.d/sysstat
-    if [ -d /etc/cron.d ]; then
-      echo '* * * * * root /usr/lib64/sa/sa1 1 1' > /etc/cron.d/cmsar
+    # per-minute sar cron only during initial install, installer removes it at the end
+    if [[ "$INITIALINSTALL" != [yY] && -f /etc/cron.d/cmsar ]]; then
+      rm -f /etc/cron.d/cmsar
     fi
     service sysstat restart
     chkconfig sysstat on
   elif [[ "$CENTOS_SEVEN" = '7' ]]; then
     sed -i 's|10|5|g' /etc/cron.d/sysstat
-    if [ -d /etc/cron.d ]; then
-      echo '* * * * * root /usr/lib64/sa/sa1 1 1' > /etc/cron.d/cmsar
+    # per-minute sar cron only during initial install, installer removes it at the end
+    if [[ "$INITIALINSTALL" != [yY] && -f /etc/cron.d/cmsar ]]; then
+      rm -f /etc/cron.d/cmsar
     fi
     systemctl restart sysstat.service
     systemctl enable sysstat.service
@@ -2642,15 +2644,17 @@ elif [ -f /usr/bin/sar ]; then
   fi
   if [[ "$CENTOS_SIX" = '6' ]]; then
     sed -i 's|10|5|g' /etc/cron.d/sysstat
-    if [ -d /etc/cron.d ]; then
-      echo '* * * * * root /usr/lib64/sa/sa1 1 1' > /etc/cron.d/cmsar
+    # per-minute sar cron only during initial install, installer removes it at the end
+    if [[ "$INITIALINSTALL" != [yY] && -f /etc/cron.d/cmsar ]]; then
+      rm -f /etc/cron.d/cmsar
     fi
     service sysstat restart
     chkconfig sysstat on
   elif [[ "$CENTOS_SEVEN" = '7' ]]; then
     sed -i 's|10|5|g' /etc/cron.d/sysstat
-    if [ -d /etc/cron.d ]; then
-      echo '* * * * * root /usr/lib64/sa/sa1 1 1' > /etc/cron.d/cmsar
+    # per-minute sar cron only during initial install, installer removes it at the end
+    if [[ "$INITIALINSTALL" != [yY] && -f /etc/cron.d/cmsar ]]; then
+      rm -f /etc/cron.d/cmsar
     fi
     systemctl restart sysstat.service
     systemctl enable sysstat.service
