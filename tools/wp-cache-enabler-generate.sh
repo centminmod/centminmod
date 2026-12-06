@@ -248,23 +248,12 @@ map \$http_user_agent \$cmwpcache_device {
     "~*Windows\ Phone"                          'mobile';
 }
 
+# 1 only when every query parameter is a tracking parameter, so nginx never serves the cached
+# page for a query such as ?s=refund or ?utm_source=x&page=2. Same list and case as the
+# Cache Enabler excluded_query_strings regex set by menu 22.
 map \$args \$q_ignorearg {
-  default               0;
-  "~*fbclid"            1;
-  "~*gclid"             1;
-  "~*utm"               1;
-  "~*fb_action_ids"     1;
-  "~*fb_action_types"   1;
-  "~*fb_source"         1;
-  "~*age-verified"      1;
-  "~*ao_noptimize"      1;
-  "~*usqp"              1;
-  "~*cn-reloaded"       1;
-  "~*_ga"               1;
-  "~*_ke"               1;
-  "~*mc_cid"            1;
-  "~*mc_eid"            1;
-  "~*ref"               1;
+  default 0;
+  "~^(?:(?:fbclid|ref|mc_(?:cid|eid)|utm_(?:source|medium|campaign|term|content|expid)|gclid|fb_(?:action_ids|action_types|source)|age-verified|usqp|cn-reloaded|_ga|_ke)(?:=[^&]*)?(?:&|\$))+\$" 1;
 }
 HFB
     if [ -f "/usr/local/nginx/conf/wpcacheenabler_map.conf${SUFFIX}" ]; then

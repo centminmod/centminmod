@@ -1475,23 +1475,12 @@ map \$http_user_agent \$cmwpcache_device {
     "~*Windows\ Phone"                          'mobile';
 }
 
+# 1 only when every query parameter is a tracking parameter, so nginx never serves the cached
+# page for a query such as ?s=refund or ?utm_source=x&page=2. Same list and case as the
+# Cache Enabler excluded_query_strings regex set by menu 22.
 map \$args \$q_ignorearg {
-  default               0;
-  "~*fbclid"            1;
-  "~*gclid"             1;
-  "~*utm"               1;
-  "~*fb_action_ids"     1;
-  "~*fb_action_types"   1;
-  "~*fb_source"         1;
-  "~*age-verified"      1;
-  "~*ao_noptimize"      1;
-  "~*usqp"              1;
-  "~*cn-reloaded"       1;
-  "~*_ga"               1;
-  "~*_ke"               1;
-  "~*mc_cid"            1;
-  "~*mc_eid"            1;
-  "~*ref"               1;
+  default 0;
+  "~^(?:(?:fbclid|ref|mc_(?:cid|eid)|utm_(?:source|medium|campaign|term|content|expid)|gclid|fb_(?:action_ids|action_types|source)|age-verified|usqp|cn-reloaded|_ga|_ke)(?:=[^&]*)?(?:&|\$))+\$" 1;
 }
 HFB
 
@@ -3513,6 +3502,11 @@ if [[ "$wpscache" = [nN] ]]; then
     \wp option patch update cache_enabler clear_complete_cache_on_new_comment '1' --allow-root
     \wp option patch update cache_enabler clear_complete_cache_on_changed_plugin '1' --allow-root
     \wp option patch update cache_enabler compress_cache '1' --allow-root
+    # an empty excluded_query_strings uses Cache Enabler's default regex, which checks only the
+    # start of the query, so /?utm_source=x&other=y was cached as /. Exclude any query with a
+    # parameter outside the tracking list (the same list as the q_ignorearg map in
+    # /usr/local/nginx/conf/wpcacheenabler_map.conf).
+    \wp option patch update cache_enabler excluded_query_strings '/(?:^|&)(?!(?:fbclid|ref|mc_(?:cid|eid)|utm_(?:source|medium|campaign|term|content|expid)|gclid|fb_(?:action_ids|action_types|source)|age-verified|usqp|cn-reloaded|_ga|_ke)(?:=|&|$))[^&]/' --allow-root
   fi
   if [[ "$WPCLI_CE_QUERYSTRING_INCLUDED" = [yY] ]]; then
     if [[ "$get_ce_version" -le '1004009' ]]; then
