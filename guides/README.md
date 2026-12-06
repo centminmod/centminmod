@@ -20,6 +20,7 @@ Practical guides for common Centmin Mod configurations and workflows.
 | [Post-Quantum TLS behind Cloudflare](cloudflare-post-quantum-origin.md) | SSL & Cloudflare | 2026-12-01 | 2026-12-04 |
 | [Read-only web origin audit](web-origin-audit.md) | Security & Nginx | 2026-12-04 | 2026-12-04 |
 | [XenForo search observer](xenforo-search-observer.md) | Security & Nginx | 2026-12-04 | 2026-12-04 |
+| [WordPress Full Page Cache with Cache Enabler](wordpress-cache-enabler.md) | WordPress & Nginx | 2026-12-07 | 2026-12-07 |
 
 ---
 
@@ -238,3 +239,24 @@ Use post-quantum (hybrid ML-KEM, `X25519MLKEM768`) key exchange between Cloudfla
 - Cloudflare's Automatic key exchange, the Post-quantum hybrid compliance option and zones with several origins
 - Checking the Cloudflare to origin key exchange with a temporary check page, the JSON access log or Logpush
 - Troubleshooting
+
+---
+
+### WordPress Full Page Cache with Cache Enabler
+
+**File:** [wordpress-cache-enabler.md](wordpress-cache-enabler.md)
+
+How centmin.sh menu 22 sets up Cache Enabler in 141.00beta01, so nginx sends cached WordPress pages without PHP, and how that differs from 140.00beta01 and 132.00stable.
+
+**Use cases covered:**
+- New WordPress sites with the latest Cache Enabler, from menu 22 or `nvwp`
+- Moving existing Cache Enabler 1.4.9 sites to the latest Cache Enabler with `centmin-cli.sh wpcache migrate`
+- Checking why a page was or wasn't served from the cache
+
+**Topics include:**
+- Latest Cache Enabler (default) versus 1.4.9 (`CACHE_ENABLER_LEGACY_CACHE='y'`, `nvwp -c cacheenabler-legacy`)
+- The settings, mu-plugin (no caching of pages that set a cookie, `.gz` copies) and nginx include menu 22 writes
+- Tracking-only query strings, mobile visitors and `open_file_cache`
+- The query map update existing servers get when centmin.sh starts
+- `wpcache migrate`, `--dry-run` and `wpcache restore`
+- A 141.00beta01 versus 140.00beta01 and 132.00stable comparison table, benchmarks and troubleshooting

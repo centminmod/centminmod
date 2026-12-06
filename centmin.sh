@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='567'
+SCRIPT_INCREMENTVER='568'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -1267,11 +1267,11 @@ SELFSIGNEDSSL_OU=''
 ###############################################################
 # centmin.sh menu option 22 specific options
 WPPLUGINS_ALL='n'           # do not install additional plugins
-WPCLI_CE_QUERYSTRING_INCLUDED='n' # https://community.centminmod.com/posts/85893/
+WPCLI_CE_QUERYSTRING_INCLUDED='n' # no longer used: tracking-only query strings are always cached
 WPCLI_SUPERCACHEPLUGIN='n'  # https://community.centminmod.com/threads/5102/
-# choose Cache Enabler 1.4.9 cache query string inclusion set to 'y'
-# choose Cache Enabler 1.5.1 cache query string exclusion set to 'n'
-CACHE_ENABLER_LEGACY_CACHE='y'
+# Cache Enabler version for menu 22 and nvwp sites that don't pick one (CMWP_CACHE / nvwp -c):
+# 'n' = latest Cache Enabler from WordPress.org, 'y' = Cache Enabler 1.4.9 (2020, unmaintained)
+CACHE_ENABLER_LEGACY_CACHE='n'
 ###############################################################
 # php configured --with-mysql-sock=${PHP_MYSQLSOCKPATH}/mysql.sock
 PHP_MYSQLSOCKPATH='/var/lib/mysql'

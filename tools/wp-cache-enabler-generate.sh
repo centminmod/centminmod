@@ -71,19 +71,14 @@ cat > "/usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}
 
     set \$cache_uri \$request_uri;
 
-    # exclude mobile devices from redis caching
-    if (\$cmwpcache_device = mobile) { set \$cache_uri 'nullcache'; }
-
-    # bypass cache if POST requests or URLs with a query string
-    if (\$request_method = POST) {
-        set \$cache_uri 'nullcache';
-    }
+    # bypass cache for URLs with a query string
     if (\$query_string != "") {
         set \$cache_uri 'nullcache';
     }
 
-    # include query strings fbclid, gclid, utm in cache via stripping them with
-    # 302 redirect via mapping in /usr/local/nginx/conf/wpcacheenabler_map.conf
+    # a query made only of tracking parameters such as fbclid, gclid or utm_source gets the
+    # cached page of its path: \$q_ignorearg map in /usr/local/nginx/conf/wpcacheenabler_map.conf
+    # uncomment the rewrite to 302 redirect such a query to the path instead
     if (\$q_ignorearg) {
       set \$check_qurl \$request_uri;
       set \$check_surl \$request_uri;
@@ -92,6 +87,14 @@ cat > "/usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}
     }
     add_header Check-Querystring-Uri "\$check_qurl";
     #add_header Q-Ignore-Arg "\$q_ignorearg";
+
+    # exclude mobile devices from redis caching
+    if (\$cmwpcache_device = mobile) { set \$cache_uri 'nullcache'; }
+
+    # bypass cache for POST requests
+    if (\$request_method = POST) {
+        set \$cache_uri 'nullcache';
+    }
 
     # bypass cache if URLs containing the following strings
     if (\$request_uri ~* "(\?add-to-cart=|\?wc-ajax=|\?wc-api=|/cart/|/my-account/|/checkout/|/shop/checkout/|/wp-json/|/store/checkout/|/customer-dashboard/|/addons/|/wp-admin/|/xmlrpc.php|/wp-(app|cron|login|register|mail).php|wp-.*.php|/feed/|index.php|wp-comments-popup.php|wp-links-opml.php|wp-locations.php|sitemap(_index)?.xml|[a-z0-9_-]+-sitemap([0-9]+)?.xml)") {
@@ -108,7 +111,7 @@ cat > "/usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}
     if (\$arg_wc-api != "") { set \$cache_uri 'nullcache'; }
 
     ## bypass cache for empty woocommerce carts
-    #if (\$cookie_woocommerce_items_in_cart != "0") { 
+    #if (\$cookie_woocommerce_items_in_cart != "0") {
     #  set \$cache_uri 'nullcache';
     #}
 
@@ -142,7 +145,7 @@ HFA
       diffcheck_map=$(diff -u /usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf "/usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf${SUFFIX}" >/dev/null 2>&1; echo $?)
       if [[ "$diffcheck_map" -ne '0' ]]; then
         echo
-        echo "differences between existing and newly generated wpcacheenabler_map file"
+        echo "differences between existing and newly generated wpcacheenabler include file"
         echo "/usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf"
         echo "versus"
         echo "/usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf${SUFFIX}"
@@ -167,7 +170,7 @@ gen_tryfiles() {
   if [[ "$is_ce_used" = [yY] ]]; then
     echo
     echo "=========================================================================="
-    echo "Generate try_files For location / {} Context:"
+    echo "Generate try_files and open_file_cache For location / {} Context:"
     echo "=========================================================================="
     echo "generating updated WP Cache Enabler try_files syntax for nginx vhost at:"
     echo "/usr/local/nginx/conf/wpincludes/${vhostname}/try_files${SUFFIX}"
@@ -176,6 +179,7 @@ gen_tryfiles() {
   - /usr/local/nginx/conf/conf.d/$vhostname.ssl.conf"
 cat > "/usr/local/nginx/conf/wpincludes/${vhostname}/try_files${SUFFIX}"<<EOF
   try_files \$cache_enabler_uri_webp \$cache_enabler_uri \$uri \$uri/ \$custom_subdir/index.php?\$args;
+  open_file_cache off;
 EOF
     if [ -f "/usr/local/nginx/conf/wpincludes/${vhostname}/try_files${SUFFIX}" ]; then
       echo "generated: /usr/local/nginx/conf/wpincludes/${vhostname}/try_files${SUFFIX}"
@@ -183,7 +187,7 @@ EOF
     if [ -f /usr/local/nginx/conf/conf.d/$vhostname.conf ]; then
       echo
       echo "checking /usr/local/nginx/conf/conf.d/$vhostname.conf"
-      check_tryfiles=$(grep try_files /usr/local/nginx/conf/conf.d/$vhostname.conf | grep -v '\#')
+      check_tryfiles=$(grep -E 'try_files|open_file_cache' /usr/local/nginx/conf/conf.d/$vhostname.conf | grep -v '\#')
       if [ "$check_tryfiles" ]; then
         echo
         echo "differences between existing and newly generated try_files"
@@ -202,7 +206,7 @@ EOF
     if [ -f /usr/local/nginx/conf/conf.d/$vhostname.ssl.conf ]; then
       echo
       echo "checking /usr/local/nginx/conf/conf.d/$vhostname.ssl.conf"
-      check_tryfiles_ssl=$(grep try_files /usr/local/nginx/conf/conf.d/$vhostname.ssl.conf | grep -v '\#')
+      check_tryfiles_ssl=$(grep -E 'try_files|open_file_cache' /usr/local/nginx/conf/conf.d/$vhostname.ssl.conf | grep -v '\#')
       if [ "$check_tryfiles_ssl" ]; then
         echo
         echo "differences between existing and newly generated try_files"

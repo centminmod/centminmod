@@ -4,6 +4,7 @@
 Checks templates and PHP preflight without installing or changing a site.
 Centmin Mod installation and auto-updates never invoke this test suite.
 """
+import json
 import os
 from pathlib import Path
 import re
@@ -35,6 +36,32 @@ def heredoc(source, filename, tag):
                       + r"\n(.*?)\n" + tag + r"(?:\n|$)", source, re.M | re.S)
     assert match, filename
     return match[1] + "\n"
+
+
+def shell_function(source, name):
+    # a top-level Bash function, from its name at column 0 to the first "}" at column 0
+    return re.search(r"^" + re.escape(name) + r"\(\) \{\n.*?^\}\n", source, re.M | re.S).group(0)
+
+
+def query_map(text, variable):
+    return re.search(r"^map \$args \$" + variable + r" \{\n.*?^\}\n", text, re.M | re.S).group(0)
+
+
+# tracking names in the stock menu 22 query maps: since 2020 (b7a4b2f5), from e9950e59, and
+# from then until 141.00beta01
+TRACKING_2020 = ("fbclid", "gclid", "utm")
+TRACKING_12 = TRACKING_2020 + ("fb_action_ids", "fb_action_types", "fb_source", "age-verified",
+                               "ao_noptimize", "usqp", "cn-reloaded", "_ga", "_ke")
+TRACKING_15 = TRACKING_12 + ("mc_cid", "mc_eid", "ref")
+
+
+def stock_query_map(variable, names, form, width, indent="  "):
+    # a query map as the menu 22 template of its time wrote it
+    rows = [("default", "0")] + [(form % name, "1") for name in names]
+    return "map $args $%s {\n%s}\n" % (variable, "".join(indent + key.ljust(width) + value + ";\n" for key, value in rows))
+
+
+OLD_FASTCGI_MAP = stock_query_map("wpfcgi_ignorearg", TRACKING_2020, "~*%s", 20, "    ")
 
 
 def render(body, prefix="", **variables):
@@ -265,9 +292,10 @@ def installer_sed(source, text, expected, **variables):
 
 def installer_cache_vhost(source, vhost, prefix, cache="redis"):
     # Run the actual HTTP-vhost sed expressions without running an installer.
-    marker = "if [[ \"$wpscache\" = '" + cache + "' ]]; then\n    if [ -f \"/usr/local/nginx/conf/conf.d/${vhostname}.conf\" ]; then\n"
+    condition = "[nN]" if cache == "enabler" else "'" + cache + "'"
+    marker = "if [[ \"$wpscache\" = " + condition + " ]]; then\n    if [ -f \"/usr/local/nginx/conf/conf.d/${vhostname}.conf\" ]; then\n"
     branch = source.split(marker, 1)[1].split("    fi\n", 1)[0]
-    return installer_sed(branch, vhost, 5 if cache == "fastcgicache" else 6, WPSUBDIR=prefix)
+    return installer_sed(branch, vhost, 6 if cache == "redis" else 5, WPSUBDIR=prefix)
 
 
 def check_migration():
@@ -313,6 +341,11 @@ def check_migration():
         ("FastCGI customized map include", "", "fastcgi-custom-map-include"),
         ("FastCGI legacy keepalive on", "", "fastcgi-legacy-keepconn"),
         ("FastCGI after Authorization update", "", "fastcgi-auth-done"),
+        ("FastCGI tracking map before 141.00beta01", "", "fastcgi-old-ignorearg"),
+        ("Cache Enabler root defaults", "", "enabler-default"), ("Cache Enabler subdirectory defaults", "/blog", "enabler-default"),
+        ("Cache Enabler site made before 141.00beta01", "/blog", "enabler-old"),
+        ("Cache Enabler mobile caching enabled", "", "enabler-nomobile"),
+        ("Cache Enabler customized include", "", "enabler-custom"),
         ("Redis root defaults", "", "redis-default"), ("Redis subdirectory defaults", "/blog", "redis-default"),
         ("Redis 6h TTL before OAuth rule", "", "redis-6h"), ("Redis 6h TTL with OAuth rule", "/blog", "redis-6h-oauth"),
         ("Redis 6h TTL in a dotted subdirectory", "/release.v2", "redis-6h"), ("dotted subdirectory defaults", "/v1.2/news", "ok"),
@@ -394,6 +427,30 @@ def check_migration():
                 elif mode == "fastcgi-custom-mobile":
                     cache_include = cache_include.replace("if ($wpfcgi_cache_mobile = 1)", "if ($wpfcgi_cache_mobile = 0)")
                 put("wpincludes/wp-test.invalid/wpfastcgicache_include_wp-test.invalid.conf", cache_include)
+            elif mode.startswith("enabler-"):
+                vhost = installer_cache_vhost(standard, vhost, prefix, "enabler")
+                assert re.search(r"^\s*try_files \$cache_enabler_uri_webp [^\n]*\n\s*open_file_cache off;$", vhost, re.M), label
+                ce_include = render(heredoc(standard, "/wpcacheenabler_", "HFA"), prefix)
+                if mode == "enabler-old":
+                    # sites made before 141.00beta01: no open_file_cache line, and the mobile and
+                    # POST checks came before the query string checks
+                    vhost = vhost.replace("  open_file_cache off;\n", "")
+                    moved = ""
+                    for check in (r"^[ \t]*if \(\$cmwpcache_device = mobile\)[^\n]*\n",
+                                  r"^[ \t]*if \(\$request_method = POST\) \{\n[^\n]*\n[ \t]*\}\n"):
+                        block = re.search(check, ce_include, re.M).group(0)
+                        ce_include = ce_include.replace(block, "", 1)
+                        moved += block
+                    ce_include = ce_include.replace("set $cache_uri $request_uri;\n", "set $cache_uri $request_uri;\n" + moved, 1)
+                elif mode == "enabler-nomobile":
+                    mobile_sed = "\n".join(line for line in standard.splitlines()
+                                            if 'sed -i "s|^    if (\\$cmwpcache_device = mobile)' in line
+                                            and "wpcacheenabler_${vhostname}.conf" in line)
+                    ce_include = installer_sed(mobile_sed, ce_include, 1)
+                    assert "#    if ($cmwpcache_device = mobile)" in ce_include
+                elif mode == "enabler-custom":
+                    ce_include = ce_include.replace("set $cache_uri $request_uri;\n", "set $cache_uri $request_uri;\n    set $my_policy 1;\n", 1)
+                put("wpincludes/wp-test.invalid/wpcacheenabler_wp-test.invalid.conf", ce_include)
             elif mode.startswith("ssl-"):
                 acme = (ROOT / "addons/acmetool.sh").read_text(encoding="utf-8")
                 conversion = acme.split("convert_crtkeyinc() {", 1)[1].split("\n}", 1)[0]
@@ -452,6 +509,9 @@ def check_migration():
             cache_map = render(heredoc(fastcgi, "wpfastcgi_cache_map.conf", "FCD"))
             old_map = re.sub(r"^\s+~\S*wp-json\S*\s+1;", "    ~^/wp-json                       1;", cache_map, flags=re.M)
             old_map = re.sub(r"^\s+~\S*well-known/oauth-\S*\s+1;\n", "", old_map, flags=re.M)
+            if mode == "fastcgi-old-ignorearg":
+                # update_wp_query_maps replaces this map, not the WordPress configuration update
+                old_map = old_map.replace(query_map(old_map, "wpfcgi_ignorearg"), OLD_FASTCGI_MAP)
             map_path = put("wpfastcgi_cache_map.conf", old_map)
             for name in re.findall(r"^\s*include /usr/local/nginx/conf/([^;]+);", cache_map, re.M):
                 put(name, "")
@@ -596,9 +656,13 @@ def check_migration():
                     expected -= {php_path}
                 if mode in ("ok", "redis-default", "redis-6h", "redis-6h-oauth", "comments", "include-comment", "include-text", "compat-tail", "custom-map", "custom-redis", "custom-php", "upstream-256k",
                             "ssl-default", "ssl-live", "tcp-wpsc", "tcp-all", "fastcgi-default", "fastcgi-mobile", "fastcgi-legacy-keepconn",
-                            "fastcgi-auth-done"):
+                            "fastcgi-auth-done", "fastcgi-old-ignorearg", "enabler-default", "enabler-old", "enabler-nomobile"):
                     expected.add(secure)
             assert updated == expected, (label, sorted(map(str, updated)), sorted(map(str, expected)), result.stdout, result.stderr)
+            if mode == "fastcgi-old-ignorearg":
+                migrated = map_path.read_text(encoding="utf-8")
+                assert OLD_FASTCGI_MAP in migrated, label
+                assert not re.search(r"^\s*~\^/wp-json\s+1;", migrated, re.M), label
             if mode == "fastcgi-legacy-keepconn":
                 migrated = php_path.read_text(encoding="utf-8")
                 assert re.search(r"^\s*fastcgi_keep_conn\s+on;", migrated, re.M), label
@@ -695,8 +759,262 @@ def check_migration():
     print("PASS: migration defaults, quiet output, private run logs, customizations, backups, rollback and service state")
 
 
+def check_cache_enabler():
+    source = (ROOT / "inc/wpsetup.inc").read_text(encoding="utf-8")
+    twin = (ROOT / "tools/wp-cache-enabler-generate.sh").read_text(encoding="utf-8")
+    # one include for menu 22, wpcache migrate and the generator: the query string checks come
+    # before the mobile and POST checks, so a tracking-only query can't undo them
+    for prefix in ("", "/blog", "/sites/news"):
+        include = render(heredoc(source, "/wpcacheenabler_", "HFA"), prefix)
+        assert include == render(heredoc(twin, "/wpcacheenabler_", "HFA"), prefix), prefix
+        order = [include.index(text) for text in ("set $cache_uri $request_uri;", 'if ($query_string != "")', "if ($q_ignorearg)",
+                                                  "if ($cmwpcache_device = mobile)", "if ($request_method = POST)",
+                                                  "set $cache_enabler_uri ")]
+        assert order == sorted(order), (prefix, order)
+        assert "set $custom_subdir '" + prefix + "';" in include, prefix
+
+    # one tracking list: the nginx maps, Cache Enabler 1.8's excluded_query_strings and 1.4.9's incl_parameters
+    tracking = re.search(r"^wp_ce_tracking='([^'\n]+)'$", source, re.M).group(1)
+    ce_maps = [query_map(render(heredoc(text, "wpcacheenabler_map.conf", "HFB")), "q_ignorearg") for text in (source, twin)]
+    assert ce_maps[0] == ce_maps[1], "Generators disagree about the Cache Enabler query map"
+    fc_map = query_map(render(heredoc(source, "wpfastcgi_cache_map.conf", "FCD")), "wpfcgi_ignorearg")
+    assert fc_map.replace("$wpfcgi_ignorearg", "$q_ignorearg") == ce_maps[0], fc_map
+    nginx = re.fullmatch(r'map \$args \$q_ignorearg \{\n  default 0;\n  "~(\S+)" 1;\n\}\n', ce_maps[0]).group(1)
+    assert nginx == "^(?:(?:" + tracking + ")(?:=[^&]*)?(?:&|$))+$", nginx
+    apply = "wp() { printf '%s\\n' \"$*\"; [[ \"$5\" != \"$FAIL_KEY\" ]]; }\nwp_ce_tracking=" + shlex.quote(tracking) + "\n" + shell_function(source, "wp_ce_settings_apply")
+    required = ["clear_site_cache_on_saved_post 1", "clear_site_cache_on_saved_comment 1", "clear_site_cache_on_changed_plugin 1",
+                "compress_cache 0", "mobile_cache 1"]
+    for scope, settings in (("all", required + ["cache_expires 1", "cache_expiry_time 6", "convert_image_urls_to_webp 0"]),
+                            ("required", required)):
+        for fail_key, status in (("", 0), ("compress_cache", 1)):
+            result = shell(apply + "wp_ce_settings_apply " + scope + "\n", FAIL_KEY=fail_key)
+            assert result.returncode == status and result.stderr == "", (scope, fail_key, result.stderr)
+            calls = result.stdout.splitlines()
+            assert calls[:-1] == ["option patch update cache_enabler " + kv + " --format=json --allow-root" for kv in settings], calls
+            php = re.fullmatch(r"option patch update cache_enabler excluded_query_strings (\S+) --allow-root", calls[-1]).group(1)
+    assert php == "/(?:^|&)(?!(?:" + tracking + ")(?:=|&|$))[^&]/", php
+    legacy = re.search(r'^\s*\\wp option update cache-enabler ("\{[^\n]*\}") --format=json --allow-root$', source, re.M).group(1)
+    legacy = shell('printf "%s" ' + legacy, wp_ce_tracking=tracking)
+    assert legacy.returncode == 0, legacy.stderr
+    legacy = json.loads(legacy.stdout)["incl_parameters"]
+    assert legacy == "/^(?:" + tracking + ")$/", legacy
+
+    def nginx_tracking(query):
+        return re.search(nginx, query) is not None
+
+    def ce_tracking(query):
+        # Cache Enabler 1.8 matches the whole query string: a match excludes the page
+        return re.search(php[1:-1], query) is None
+
+    def legacy_tracking(query):
+        # Cache Enabler 1.4.9 matches each parameter name
+        return all(re.search(legacy[1:-1], part.split("=", 1)[0]) for part in query.split("&") if part)
+
+    cases = {
+        "utm_source=x": True, "gclid=1&fbclid=2": True, "ref": True, "utm_source=x&": True, "fbclid=a=b": True,
+        "mc_cid=1&mc_eid=2&_ga=3&_ke=4": True, "fb_action_ids=1&fb_action_types=2&fb_source=3": True,
+        "age-verified=1&usqp=1&cn-reloaded=1&utm_expid=1": True,
+        "s=refund": False, "s=utm": False, "utm_source=x&page=2": False, "page=2&utm_source=x": False,
+        "fbclidx=1": False, "utm_sourcex=1": False, "UTM_SOURCE=x": False, "utm=1": False, "ao_noptimize=1": False,
+        "cmwp_ce_migrate=123": False,
+    }
+    for query, expected in cases.items():
+        assert nginx_tracking(query) == ce_tracking(query) == legacy_tracking(query) == expected, query
+
+    # CMWP_CACHE: empty follows CACHE_ENABLER_LEGACY_CACHE
+    check = shell_function(source, "wp_noninteractive_check")
+    answers = {"CMWP_DOMAIN": "wp-test.invalid", "CMWP_EMAIL": "admin@wp-test.invalid", "CMWP_SSL": "n", "PUREFTPD_DISABLED": "y"}
+    for cache, legacy_cache, expected in (("", "", "cacheenabler"), ("", "n", "cacheenabler"), ("", "y", "cacheenabler-legacy"),
+                                          ("cacheenabler", "y", "cacheenabler"), ("cacheenabler-legacy", "n", "cacheenabler-legacy"),
+                                          ("fastcgicache", "y", "fastcgicache"), ("cacheenabler-legacyx", "", None),
+                                          ("CacheEnabler", "", None), ("legacy", "y", None)):
+        result = shell(check + 'wp_noninteractive_check\necho "CMWP_CACHE=$CMWP_CACHE"\n',
+                       **answers, CMWP_CACHE=cache, CACHE_ENABLER_LEGACY_CACHE=legacy_cache)
+        if expected:
+            assert result.returncode == 0 and result.stdout == "CMWP_CACHE=" + expected + "\n", (cache, result.stdout, result.stderr)
+        else:
+            assert result.returncode == 1 and "CMWP_CACHE='" + cache + "' is not" in result.stdout, (cache, result.stdout)
+            assert "CMWP_CACHE=" + cache + "\n" not in result.stdout, cache
+    choose = re.search(r'^  case "\$CMWP_CACHE" in\n.*?^  esac\n', source, re.M | re.S).group(0)
+    for cache, expected in (("cacheenabler", "n n"), ("cacheenabler-legacy", "n y")):
+        result = shell(choose + 'echo "$wpscache $wp_ce_legacy"\n', CMWP_CACHE=cache)
+        assert result.returncode == 0 and result.stdout == expected + "\n", (cache, result.stdout, result.stderr)
+    version_ok = shell_function(source, "wp_ce_version_ok")
+    for version, allowed in (("1.8.0", True), ("1.8.17", True), ("1.10.0", True), ("2.0.1", True), ("1.7.9", False),
+                             ("1.4.9", False), ("", False), ("1.8.0-beta1", False), ("abc", False)):
+        result = shell(version_ok + 'wp_ce_version_ok "$V"\n', V=version)
+        assert (result.returncode == 0) == allowed, version
+
+    # menu 22 vhosts serve the cache files with open_file_cache off, and wpcache migrate makes an
+    # older vhost the same
+    assert source.count('sed -i "s|^  #open_file_cache off;|  open_file_cache off;|"') == 2
+    migrate_awk = re.search(r"awk '(pending && .*?)' \"\$f\" > \"\$f\.wpcache\"", source, re.S).group(1)
+
+    def migrate_vhost(text):
+        result = subprocess.run(["awk", migrate_awk], input=text, encoding="utf-8", stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=ENV)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    for prefix in ("", "/blog"):
+        for tag in ("ENSS", "ESS", "END"):
+            vhost = render(heredoc(source, "conf.d/", tag), prefix, DEDI_LISTEN="listen 80;", NGX_LOGFORMAT="main",
+                           wpsubdir_value=prefix.lstrip("/"), COMP_HEADER="#spdy_headers_comp 5", LISTENOPT="ssl",
+                           HTTPTWO_ON="http2 on;", SUBDIR_INCLUDE="", NONSUBDIR_INCLUDE="")
+            installed = installer_cache_vhost(source, vhost, prefix, "enabler")
+            active = [line.strip() for line in installed.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+            tries = [n for n, line in enumerate(active) if line.startswith("try_files $cache_enabler_uri_webp ")]
+            assert tries and [active[n + 1] for n in tries] == ["open_file_cache off;"] * len(tries), (tag, prefix)
+            assert active.count("open_file_cache off;") == len(tries), (tag, prefix)
+            assert "include /usr/local/nginx/conf/wpincludes/wp-test.invalid/wpcacheenabler_wp-test.invalid.conf;" in active, tag
+            assert not any(line.startswith("try_files /wp-content/cache/supercache/") for line in active), tag
+            for before in (installed, installed.replace("  open_file_cache off;\n", ""),
+                           installed.replace("  open_file_cache off;\n", "  #open_file_cache off;\n")):
+                assert migrate_vhost(before) == installed, (tag, prefix)
+
+    # the WordPress updater waits for a wpcache migrate run, and wpcache migrate adds the wait to
+    # an older updater
+    updater = heredoc(source, "/wp_updater_", "ENDA")
+    assert not re.search(r"(?<!\\)(?:\$\(|`)", updater)
+    rendered = shell("cat <<CMM_TEST_EOF\n" + updater + "CMM_TEST_EOF\n", vhostname="wp-test.invalid", WPSUBDIR="")
+    assert rendered.returncode == 0, rendered.stderr
+    rendered = rendered.stdout
+    wait = ("# wait for a centmin-cli.sh wpcache migrate run on this site\n"
+            "exec 98>/run/centminmod-wpcache-wp-test.invalid.lock\n"
+            'flock -w 600 98 || { echo "skipping updates: centmin-cli.sh wpcache migrate wp-test.invalid is still running"; exit 1; }\n')
+    assert rendered.count(wait) == 1 and rendered.index(wait) < rendered.index("/usr/bin/wp plugin update --all"), rendered
+    assert 'exec 97>"/run/centminmod-wpcache-$1.lock"' in shell_function(source, "wpcache_lock")
+    lock = 'wpcache_msg() { echo "$*"; }\n' + shell_function(source, "wpcache_updater_lock")
+    with tempfile.TemporaryDirectory(prefix="cmm-wp-updater-") as directory:
+        script = Path(directory) / "wp_updater_wp-test.invalid.sh"
+        script.write_text(rendered.replace(wait, ""), encoding="utf-8")
+        for _ in range(2):
+            result = shell(lock + 'wpcache_updater_lock "$UPDATER" wp-test.invalid\n', UPDATER=str(script))
+            assert result.returncode == 0 and result.stdout == result.stderr == "", (result.stdout, result.stderr)
+            assert script.read_text(encoding="utf-8") == rendered
+        assert sorted(p.name for p in Path(directory).iterdir()) == [script.name]
+
+    # wpcache runs WP-CLI as root on files nginx owns: every call adds WP-CLI's direct filesystem
+    # filter before WordPress loads, and the files it made go back to nginx
+    wpcache = source[source.index("wpcache_detect() {"):source.index("fastcgicache_zonesetup() {")]
+    assert "\\wp " not in wpcache and wpcache.count("wpcache_wp ") >= 20
+    exec_code = 'WP_CLI::add_wp_hook("filesystem_method", static function () { return "direct"; }, 99);'
+    result = shell("wp() { printf '%s\\n' \"$@\"; }\n" + shell_function(source, "wpcache_wp") + "wpcache_wp plugin get cache-enabler\n")
+    assert result.returncode == 0 and result.stdout == "--exec=" + exec_code + "\nplugin\nget\ncache-enabler\n", result
+    if shutil.which("php"):
+        result = subprocess.run(["php", "-l"], input="<?php " + exec_code + "\n", encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+    for name in ("wpcache_rollback", "wpcache_migrate"):
+        assert shell_function(source, name).count('wpcache_chown "$wc"\n') == 1, name
+
+    # the mu-plugin runs on every PHP version menu 22 supports (no ?? before PHP 7)
+    muplugin = re.search(r"<<'CMWPCE'\n(.*?\n)CMWPCE\n", source, re.S).group(1)
+    assert "??" not in muplugin and "cache_enabler_bypass_cache" in muplugin and "cache_enabler_page_cache_created" in muplugin
+    linted = "php -l skipped: no php"
+    if shutil.which("php"):
+        with tempfile.TemporaryDirectory(prefix="cmm-wp-muplugin-") as directory:
+            plugin = Path(directory) / "cmwp-cache-enabler.php"
+            plugin.write_text(muplugin, encoding="utf-8")
+            result = subprocess.run(["php", "-l", str(plugin)], encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            assert result.returncode == 0, (result.stdout, result.stderr)
+        linted = "php -l"
+    print("PASS: Cache Enabler include twins and guard order, one tracking list in nginx and both Cache Enabler versions, "
+          "CMWP_CACHE, settings, open_file_cache, updater wait, mu-plugin (" + linted + ")")
+
+
+def check_query_maps():
+    source = (ROOT / "inc/cpcheck.inc").read_text(encoding="utf-8")
+    assert re.search(r"^  update_wp_query_maps$", source, re.M)
+    start = source.index("update_wp_query_maps() {\n")
+    fixer = source[start:source.index("\n}\n", source.index("\nCM_WP_QUERY_MAP\n", start)) + 3]
+    wpsetup = (ROOT / "inc/wpsetup.inc").read_text(encoding="utf-8")
+    ce_file = render(heredoc(wpsetup, "wpcacheenabler_map.conf", "HFB"))
+    fc_file = render(heredoc(wpsetup, "wpfastcgi_cache_map.conf", "FCD"))
+    ce_new, fc_new = query_map(ce_file, "q_ignorearg"), query_map(fc_file, "wpfcgi_ignorearg")
+    first = stock_query_map("q_ignorearg", TRACKING_2020, "~*%s", 20)
+    escaped = stock_query_map("q_ignorearg", TRACKING_12, '\\"~*%s\\"', 24)
+    quoted = stock_query_map("q_ignorearg", TRACKING_15, '"~*%s"', 22)
+    cases = (
+        # label, Cache Enabler map, FastCGI map, mode, Cache Enabler map replaced, FastCGI map replaced
+        ("first stock maps", first, OLD_FASTCGI_MAP, "ok", True, True),
+        ("escaped quote stock map", escaped, fc_new, "ok", True, False),
+        ("quoted stock map", quoted, fc_new, "ok", True, False),
+        ("current maps", ce_new, fc_new, "ok", False, False),
+        ("customised entry", quoted.replace("}\n", '  "~*mycampaign"          1;\n}\n'), OLD_FASTCGI_MAP, "ok", False, True),
+        ("customised value", re.sub(r'("~\*ref"\s+)1;', r"\g<1>0;", quoted), fc_new, "ok", False, False),
+        ("two maps", first + "\n" + first, fc_new, "ok", False, False),
+        ("no Cache Enabler map", None, OLD_FASTCGI_MAP, "ok", False, True),
+        ("symlinked map", first, fc_new, "symlink", False, False),
+        ("stopped nginx", first, OLD_FASTCGI_MAP, "stopped", True, True),
+        ("new map fails nginx -t", first, OLD_FASTCGI_MAP, "invalid-new", False, False),
+        ("running configuration fails nginx -t", first, OLD_FASTCGI_MAP, "invalid-old", False, False),
+    )
+    for label, ce_block, fc_block, mode, ce_replaced, fc_replaced in cases:
+        with tempfile.TemporaryDirectory(prefix="cmm-wp-maps-") as directory:
+            base = Path(directory).resolve()
+            conf, logs, etc = base / "nginx", base / "logs", base / "etc"
+            for path in (conf, logs, etc, base / "tmp"):
+                path.mkdir()
+            ce_path, fc_path = conf / "wpcacheenabler_map.conf", conf / "wpfastcgi_cache_map.conf"
+            ce_text = ce_file.replace(ce_new, ce_block) if ce_block else None
+            fc_text = fc_file.replace(fc_new, fc_block)
+            fc_path.write_text(fc_text, encoding="utf-8")
+            if mode == "symlink":
+                (base / "shared-map.conf").write_text(ce_text, encoding="utf-8")
+                ce_path.symlink_to(base / "shared-map.conf")
+            elif ce_text:
+                ce_path.write_text(ce_text, encoding="utf-8")
+            executable(base / "bin/nginx", 'if [[ "$1" = -t ]]; then n=$(( $(cat "$TEST_BASE/nginx-t" 2>/dev/null || echo 0) + 1 )); '
+                       'echo "$n" > "$TEST_BASE/nginx-t"; [[ "$TEST_MODE" != invalid-old ]] || exit 1; '
+                       '[[ "$TEST_MODE" != invalid-new || "$n" -eq 1 ]]; else exit 2; fi')
+            executable(base / "bin/pgrep", '[[ "$TEST_MODE" != stopped ]]')
+            if shutil.which("gmktemp"):
+                (base / "bin/mktemp").symlink_to(shutil.which("gmktemp"))
+            local_fixer = fixer.replace("/usr/local/nginx/conf", str(conf)).replace("/etc/centminmod", str(etc))
+            setup = "\n".join(("SCRIPT_DIR=" + shlex.quote(str(ROOT)), "CENTMINLOGDIR=" + shlex.quote(str(logs)),
+                               'cmservice_if_enabled() { echo "$*" >> "$TEST_BASE/reloads"; }', local_fixer))
+            env = dict(PATH=str(base / "bin") + os.pathsep + ENV["PATH"], TEST_MODE=mode, TEST_BASE=str(base), TMPDIR=str(base / "tmp"))
+            result = shell(setup + "update_wp_query_maps\n", **env)
+            assert result.returncode == 0 and result.stderr == "", (label, result.stdout, result.stderr)
+            if ce_text:
+                target = base / "shared-map.conf" if mode == "symlink" else ce_path
+                assert target.read_text(encoding="utf-8") == (ce_text.replace(ce_block, ce_new) if ce_replaced else ce_text), label
+            assert fc_path.read_text(encoding="utf-8") == (fc_text.replace(fc_block, fc_new) if fc_replaced else fc_text), label
+            reloads = (base / "reloads").read_text(encoding="utf-8").splitlines() if (base / "reloads").exists() else []
+            changed = ce_replaced or fc_replaced
+            assert reloads == (["nginx reload"] if changed and mode != "stopped" else []), (label, reloads)
+            backups = list(logs.iterdir())
+            assert len(backups) == (1 if changed or mode == "invalid-new" else 0), (label, backups)
+            expected = []
+            for path, replaced, variable in ((ce_path, ce_replaced, "q_ignorearg"), (fc_path, fc_replaced, "wpfcgi_ignorearg")):
+                if replaced:
+                    expected.append("updated the $%s map in %s, backup in %s" % (variable, path, backups[0]))
+                    assert (backups[0] / path.name).read_text(encoding="utf-8") == (ce_text if path == ce_path else fc_text), label
+            if mode == "invalid-new":
+                expected = ["%s: the new $%s map failed nginx -t, original restored" % (path, variable)
+                            for path, variable in ((ce_path, "q_ignorearg"), (fc_path, "wpfcgi_ignorearg"))]
+            custom = label in ("customised entry", "customised value", "two maps")
+            if custom:
+                expected.insert(0, "%s: customised $q_ignorearg map left unchanged, see the map menu 22 writes in %s/inc/wpsetup.inc" % (ce_path, ROOT))
+            assert result.stdout.splitlines() == expected, (label, result.stdout)
+            assert (etc / ".wp-query-map-custom-q_ignorearg").exists() == custom, label
+            assert not list((base / "tmp").iterdir()), (label, "Temporary files left behind")
+            if mode.startswith("invalid-"):
+                continue
+            # a second run: maps current or customised, nothing to do or say
+            before = {path: path.read_bytes() for path in (ce_path, fc_path) if path.exists()}
+            again = shell(setup + "update_wp_query_maps\n", **env)
+            assert again.returncode == 0 and again.stdout == again.stderr == "", (label, again.stdout, again.stderr)
+            assert all(path.read_bytes() == text for path, text in before.items()), label
+            assert len(list(logs.iterdir())) == len(backups), label
+            assert ((base / "reloads").read_text(encoding="utf-8").splitlines() if (base / "reloads").exists() else []) == reloads, label
+    print("PASS: query map update replaces stock maps from every release, keeps customised maps, validates and reloads once")
+
+
 if __name__ == "__main__":
     check_launcher()
     check_templates()
+    check_cache_enabler()
+    check_query_maps()
     check_php_preflight()
     check_migration()

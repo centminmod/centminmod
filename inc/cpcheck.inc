@@ -953,15 +953,74 @@ jetpack_ip_whitelist_cronsetup() {
   fi
 }
 
-update_wpce_map() {
-  if [ -f /usr/local/nginx/conf/wpcacheenabler_map.conf ]; then
-    # fix improper escapped entries
-    if [[ "$(grep '"' /usr/local/nginx/conf/wpcacheenabler_map.conf)" ]]; then
-      sed -i 's|\\"|"|g' /usr/local/nginx/conf/wpcacheenabler_map.conf
-      if [[ "$(ps aufx | grep nginx | grep -v grep | grep nginx  >/dev/null 2>&1; echo $?)" -eq '0' ]]; then
-        cmservice_if_enabled nginx reload >/dev/null 2>&1
+# Menu 22 query maps made before 141.00beta01 match a tracking parameter name anywhere in the
+# query: Cache Enabler sites served the cached page, and fastcgi_cache sites a 302 redirect that
+# dropped the query, for ?s=utm or ?utm_source=x&page=2. A map holding only stock entries gets the
+# current map from inc/wpsetup.inc; a customised map is left unchanged. nginx reloads only when
+# a map changed
+update_wp_query_maps() {
+  local spec f name tag rc tmp bakdir='' changed=n
+  [ -f "${SCRIPT_DIR}/inc/wpsetup.inc" ] || return 0
+  command -v perl >/dev/null 2>&1 || return 0
+  for spec in wpcacheenabler_map.conf:q_ignorearg:HFB wpfastcgi_cache_map.conf:wpfcgi_ignorearg:FCD; do
+    IFS=: read -r f name tag <<< "$spec"
+    f="/usr/local/nginx/conf/$f"
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    tmp=$(mktemp) || return 0
+    # exit 0: the updated file is on stdout, 2: map is current, 3: customised map, 1: error
+    perl - "$f" "$name" "$tag" "${SCRIPT_DIR}/inc/wpsetup.inc" > "$tmp" <<'CM_WP_QUERY_MAP'
+use strict;
+use warnings;
+my ($file, $name, $tag, $source) = @ARGV;
+sub slurp { my $p = shift; open my $fh, '<', $p or exit 1; local $/; my $s = <$fh>; return $s // ''; }
+sub norm { join "\n", grep { length && !/^#/ } map { (my $l = $_) =~ s/^\s+|\s+$//g; $l } split /\n/, shift; }
+my ($live, $src) = (slurp($file), slurp($source));
+(my $target = $file) =~ s{.*/}{};
+my ($body) = $src =~ /^\s*cat\s+>[^\n]*\Q$target\E[^\n]*<<\s*\Q$tag\E\s*\n(.*?)^\Q$tag\E\s*$/ms or exit 1;
+my ($new) = $body =~ /^(map \\\$args \\\$\Q$name\E \{\n.*?^\}\n)/ms or exit 1;
+$new =~ s/\\([\$`\\])/$1/g;
+my @blocks = $live =~ /(^[ \t]*map[ \t]+\$args[ \t]+\$\Q$name\E[ \t]*\{[ \t]*\n.*?^[ \t]*\}[ \t]*(?:\n|\z))/msg;
+exit 3 unless @blocks == 1;
+my $old = $blocks[0];
+exit 2 if norm($old) eq norm($new);
+# every tracking name the stock maps have listed since 2020, unquoted, quoted or \" escaped
+my $names = qr/(?:fbclid|gclid|utm|fb_action_ids|fb_action_types|fb_source|age-verified|ao_noptimize|usqp|cn-reloaded|_ga|_ke|mc_cid|mc_eid|ref)/;
+my @lines = split /\n/, norm($old);
+shift @lines; pop @lines;
+for (@lines) {
+    next if /^default\s+0;$/;
+    next if /^(?:~\*$names|~\*"$names"|\\?"~\*$names\\?")\s+1;$/;
+    exit 3;
+}
+$live =~ s/\Q$old\E/$new/ or exit 1;
+print $live;
+exit 0;
+CM_WP_QUERY_MAP
+    rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+      if [[ -z "$bakdir" ]]; then
+        # never change a map while the running configuration fails its test
+        command nginx -t >/dev/null 2>&1 || { rm -f "$tmp"; return 0; }
+        bakdir="${CENTMINLOGDIR:-/root/centminlogs}/wp-query-maps-$(date +"%d%m%y-%H%M%S")"
+        mkdir -p "$bakdir" || { rm -f "$tmp"; return 0; }
       fi
+      if cp -a "$f" "$bakdir/" && cat "$tmp" > "$f"; then
+        if command nginx -t >/dev/null 2>&1; then
+          changed=y
+          echo "updated the \$$name map in $f, backup in $bakdir"
+        else
+          cat "$bakdir/${f##*/}" > "$f"
+          echo "$f: the new \$$name map failed nginx -t, original restored"
+        fi
+      fi
+    elif [[ "$rc" -eq 3 && -d /etc/centminmod && ! -f "/etc/centminmod/.wp-query-map-custom-$name" ]]; then
+      echo "$f: customised \$$name map left unchanged, see the map menu 22 writes in ${SCRIPT_DIR}/inc/wpsetup.inc"
+      touch "/etc/centminmod/.wp-query-map-custom-$name"
     fi
+    rm -f "$tmp"
+  done
+  if [[ "$changed" = y ]] && pgrep -x nginx >/dev/null 2>&1; then
+    cmservice_if_enabled nginx reload >/dev/null 2>&1
   fi
 }
 
@@ -4396,13 +4455,21 @@ my $map_new = render(heredoc('inc/wpsetup.inc', 'wpfastcgi_cache_map.conf', 'FCD
 my $map_old = $map_new;
 $map_old =~ s/^\s*~\^\/\(\?:\[\^\/\?\]\+\/\)\*wp-json[^\n]*$/    ~^\/wp-json                       1;/m;
 $map_old =~ s/^\s*~\^\/\(\?:\[\^\/\?\]\+\/\)\*\[\.\]well-known[^\n]*\n//m;
+# maps made before the tracking map matched whole queries; update_wp_query_maps replaces that map
+sub old_ignorearg {
+    my $s = shift;
+    $s =~ s/^map \$args \$wpfcgi_ignorearg \{\n.*?^\}\n/map \$args \$wpfcgi_ignorearg {\n    default             0;\n    ~*fbclid            1;\n    ~*gclid             1;\n    ~*utm               1;\n}\n/ms;
+    return $s;
+}
+my @map_old = ($map_old, old_ignorearg($map_old));
+my @map_new = ($map_new, old_ignorearg($map_new));
 my $map_live = live($map_path);
 if (defined $map_live) {
     my $empty_includes = 1;
     for my $p (includes($map_new)) { my $s = live($p); $empty_includes = 0 if !defined $s || length norm($s); }
-    if ($empty_includes && matches($map_live, $map_old, $map_new)) {
+    if ($empty_includes && matches($map_live, @map_old, @map_new)) {
         $safe_cache{$map_path} = 1;
-        if (matches($map_live, $map_old)) {
+        if (matches($map_live, @map_old)) {
             my @rules = grep { /wp-json|well-known\/oauth-/ } split /\n/, $map_new;
             my $new = $map_live;
             my $n = $new =~ s/^\s*~\^\/wp-json\s+1;\s*$/join("\n", @rules)/me;
@@ -4587,10 +4654,15 @@ sub vhost_match {
                         }
                     }
                 }
-                for my $login (0,1) {
-                    my $candidate = $t;
-                    $candidate =~ s/^\s*auth_basic(?:_user_file)?[^\n]*\n//mg unless $login;
-                    return 1 if $actual eq vhost_norm($candidate);
+                my @t = ($t);
+                # Cache Enabler sites made since 141.00beta01 turn off open_file_cache in location /
+                if ($cache eq 'enabler') { (my $o = $t) =~ s/^(\s*)#(open_file_cache off;)/$1$2/m; push @t, $o; }
+                for my $u (@t) {
+                    for my $login (0,1) {
+                        my $candidate = $u;
+                        $candidate =~ s/^\s*auth_basic(?:_user_file)?[^\n]*\n//mg unless $login;
+                        return 1 if $actual eq vhost_norm($candidate);
+                    }
                 }
             }
         }
@@ -4651,9 +4723,17 @@ sub dependency_ok {
         my $expected_path = $base eq 'php-rediscache.conf' ? "$conf/$base" : "$conf/wpincludes/$vars->{vhostname}/$base";
         if ($p eq $expected_path && (my $spec = $templates{$base})) {
             my $stock = render(heredoc(@$spec), $vars);
-            my $nomobile = $stock; $nomobile =~ s/^\s*if \(\$cmwpcache_device = mobile\)[^\n]*\n//m;
-            $nomobile =~ s/^if \(\$wpfcgi_cache_mobile = 1\) \{ set \$no_wpfastcgicache 1; \}\n//m;
-            $ok = length($stock) && matches($s, variants($stock), variants($nomobile));
+            my @stock = ($stock);
+            if ($base =~ /^wpcacheenabler_/) {
+                # sites made before the query string checks moved above the mobile and POST checks
+                my ($old, $moved) = ($stock, '');
+                $moved .= $1 if $old =~ s/^([ \t]*if \(\$cmwpcache_device = mobile\)[^\n]*\n)//m;
+                $moved .= $1 if $old =~ s/^([ \t]*if \(\$request_method = POST\) \{\n[^\n]*\n[ \t]*\}\n)//m;
+                push @stock, $old if $old =~ s/^([ \t]*set \$cache_uri \$request_uri;\n)/$1$moved/m;
+            }
+            my @nomobile = map { (my $n = $_) =~ s/^\s*if \(\$cmwpcache_device = mobile\)[^\n]*\n//m;
+                $n =~ s/^if \(\$wpfcgi_cache_mobile = 1\) \{ set \$no_wpfastcgicache 1; \}\n//m; $n } @stock;
+            $ok = length($stock) && matches($s, map { variants($_) } @stock, @nomobile);
         }
     }
     return 0 unless $ok;
@@ -5509,7 +5589,7 @@ if [[ "$INITIALINSTALL" != [yY] ]]; then
   imagemagick_heif || return $?
   fix_nasm
   update_cache_enabler_schemefix
-  update_wpce_map
+  update_wp_query_maps
   jetpack_ip_whitelist_cronsetup
   lets_dst_root_ca_fix
   check_php_cainfo_file

@@ -116,8 +116,10 @@ wp_php_preflight() {
 #   CMWP_SSL              y = self-signed SSL (default), n = no SSL, or a Letsencrypt
 #                         certificate (needs LETSENCRYPT_DETECT='y'): le or led staging,
 #                         lelive or lelived live; led and lelived make HTTPS the default
-#   CMWP_CACHE            cacheenabler (default), supercache, redis or fastcgicache
-#                         (fastcgicache needs WP_FASTCGI_CACHE='y')
+#   CMWP_CACHE            cacheenabler (latest Cache Enabler), cacheenabler-legacy (Cache
+#                         Enabler 1.4.9), supercache, redis or fastcgicache (needs
+#                         WP_FASTCGI_CACHE='y'); empty = cacheenabler, or cacheenabler-legacy
+#                         when CACHE_ENABLER_LEGACY_CACHE='y'
 #   CMWP_FTPUSER          FTP username (required when PUREFTPD_DISABLED='n')
 #   CMWP_FTPPASS          FTP password, empty = auto generated
 #   CMWP_ADMINUSER        WordPress admin username and password, both empty = auto generated
@@ -178,7 +180,10 @@ wp_noninteractive_check() {
   if [[ "$CMWP_SSL" = le* ]] && [[ "$LETSENCRYPT_DETECT" != [yY] || ! -f "${SCRIPT_DIR}/addons/acmetool.sh" ]]; then
     err+=("CMWP_SSL='$CMWP_SSL' needs LETSENCRYPT_DETECT='y'")
   fi
-  [[ "${CMWP_CACHE:=cacheenabler}" =~ ^(cacheenabler|supercache|redis|fastcgicache)$ ]] || err+=("CMWP_CACHE='$CMWP_CACHE' is not cacheenabler, supercache, redis or fastcgicache")
+  if [[ -z "$CMWP_CACHE" ]]; then
+    if [[ "$CACHE_ENABLER_LEGACY_CACHE" = [yY] ]]; then CMWP_CACHE=cacheenabler-legacy; else CMWP_CACHE=cacheenabler; fi
+  fi
+  [[ "$CMWP_CACHE" =~ ^(cacheenabler|cacheenabler-legacy|supercache|redis|fastcgicache)$ ]] || err+=("CMWP_CACHE='$CMWP_CACHE' is not cacheenabler, cacheenabler-legacy, supercache, redis or fastcgicache")
   if [[ "$PUREFTPD_DISABLED" = [nN] && -z "$CMWP_FTPUSER" ]]; then
     err+=("CMWP_FTPUSER is empty")
   fi
@@ -195,6 +200,606 @@ wp_noninteractive_check() {
   printf 'Error: %s\n' "${err[@]}"
   echo "aborting WordPress vhost creation: nothing was changed"
   exit 1
+}
+
+# Cache Enabler tracking parameters: a query made only of these is served the cached page.
+# The same list is in the $q_ignorearg map (wpcacheenabler_map.conf), the $wpfcgi_ignorearg map
+# (wpfastcgi_cache_map.conf) and tools/wp-cache-enabler-generate.sh
+wp_ce_tracking='fbclid|ref|mc_(?:cid|eid)|utm_(?:source|medium|campaign|term|content|expid)|gclid|fb_(?:action_ids|action_types|source)|age-verified|usqp|cn-reloaded|_ga|_ke'
+
+# 0 when Cache Enabler version $1 is 1.8.0 or newer
+wp_ce_version_ok() {
+  [[ "$1" =~ ^[0-9]+(\.[0-9]+)+$ ]] && [[ "$(printf '%s\n' 1.8.0 "$1" | sort -V | head -n1)" = 1.8.0 ]]
+}
+
+# Cache Enabler 1.8+ settings for menu 22, run in the WordPress directory. $1 = all for a new
+# site, required to keep a site's own expiry and WebP settings. Non-zero when a setting fails,
+# such as one that Cache Enabler renamed
+wp_ce_settings_apply() {
+  local kv rc=0
+  local settings=(clear_site_cache_on_saved_post=1 clear_site_cache_on_saved_comment=1
+    clear_site_cache_on_changed_plugin=1 compress_cache=0 mobile_cache=1)
+  [[ "$1" = all ]] && settings+=(cache_expires=1 cache_expiry_time=6 convert_image_urls_to_webp=0)
+  for kv in "${settings[@]}"; do
+    \wp option patch update cache_enabler "${kv%%=*}" "${kv#*=}" --format=json --allow-root || rc=1
+  done
+  # exclude any query with a parameter outside the tracking list: an empty setting uses Cache
+  # Enabler's own regex, which checks only the start of the query
+  \wp option patch update cache_enabler excluded_query_strings "/(?:^|&)(?!(?:${wp_ce_tracking})(?:=|&|\$))[^&]/" --allow-root || rc=1
+  return "$rc"
+}
+
+# the mu-plugin Cache Enabler 1.8+ sites need; $1 = the site's wp-content directory
+wp_ce_muplugin_write() {
+  mkdir -p "$1/mu-plugins" || return 1
+  cat > "$1/mu-plugins/cmwp-cache-enabler.php" <<'CMWPCE'
+<?php
+/*
+ * Plugin Name: Centmin Mod Cache Enabler support
+ * Description: Added by Centmin Mod menu 22. Cache Enabler skips pages that set a cookie, and each new cached page gets a .gz copy that nginx serves.
+ * Version: 1.0
+ */
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+// Don't cache a page whose response sets a cookie: the cached copy would be served to every
+// later visitor. Return false from the cmwp_ce_set_cookie_bypass filter for a cookie that is
+// the same for every visitor.
+add_filter( 'cache_enabler_bypass_cache', function ( $bypass ) {
+	if ( $bypass ) {
+		return $bypass;
+	}
+	foreach ( headers_list() as $header ) {
+		if ( 0 === stripos( $header, 'set-cookie:' ) && apply_filters( 'cmwp_ce_set_cookie_bypass', true, $header ) ) {
+			return true;
+		}
+	}
+	return $bypass;
+} );
+
+// Menu 22 sets compress_cache 0, so Cache Enabler writes only the .html file. Write a gzip copy
+// beside each new .html file for nginx gzip_static.
+add_action( 'cache_enabler_page_cache_created', function ( $url, $id, $index ) {
+	foreach ( (array) $index as $dir => $info ) {
+		if ( empty( $info['versions'] ) || ! is_array( $info['versions'] ) ) {
+			continue;
+		}
+		foreach ( $info['versions'] as $name => $size ) {
+			if ( '.html' !== substr( $name, -5 ) ) {
+				continue;
+			}
+			$file = $dir . '/' . $name;
+			$fh   = @fopen( $file, 'rb' );
+			if ( false === $fh ) {
+				continue;
+			}
+			// Cache Enabler writes the file under LOCK_EX
+			$html = false;
+			if ( flock( $fh, LOCK_SH ) ) {
+				$html = stream_get_contents( $fh );
+				flock( $fh, LOCK_UN );
+			}
+			fclose( $fh );
+			// skip a file that another request has replaced since
+			if ( ! is_string( $html ) || strlen( $html ) !== (int) $size ) {
+				continue;
+			}
+			$gz = gzencode( $html, 9 );
+			if ( false === $gz ) {
+				continue;
+			}
+			$tmp = $file . '.gz.' . getmypid() . '.tmp';
+			if ( false === @file_put_contents( $tmp, $gz ) || ! @rename( $tmp, $file . '.gz' ) ) {
+				@unlink( $tmp );
+				continue;
+			}
+			// a cache clear that ran meanwhile deleted the .html: delete its copy too
+			clearstatcache( true, $file );
+			if ( ! is_file( $file ) ) {
+				@unlink( $file . '.gz' );
+			}
+		}
+	}
+}, 10, 3 );
+CMWPCE
+}
+
+# the Cache Enabler nginx include for site $vhostname with WordPress in $WPSUBDIR. The query
+# string checks come before the mobile and POST checks, so a tracking-only query can't undo them
+wp_ce_include_write() {
+cat > "/usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf"<<HFA
+    # Block nginx-help log from public viewing
+    location ~* /wp-content/uploads/nginx-helper/ { deny all; }
+
+    set \$cache_uri \$request_uri;
+
+    # bypass cache for URLs with a query string
+    if (\$query_string != "") {
+        set \$cache_uri 'nullcache';
+    }
+
+    # a query made only of tracking parameters such as fbclid, gclid or utm_source gets the
+    # cached page of its path: \$q_ignorearg map in /usr/local/nginx/conf/wpcacheenabler_map.conf
+    # uncomment the rewrite to 302 redirect such a query to the path instead
+    if (\$q_ignorearg) {
+      set \$check_qurl \$request_uri;
+      set \$check_surl \$request_uri;
+      set \$cache_uri \$uri;
+      #rewrite ^ \$uri? redirect;
+    }
+    add_header Check-Querystring-Uri "\$check_qurl";
+    #add_header Q-Ignore-Arg "\$q_ignorearg";
+
+    # exclude mobile devices from redis caching
+    if (\$cmwpcache_device = mobile) { set \$cache_uri 'nullcache'; }
+
+    # bypass cache for POST requests
+    if (\$request_method = POST) {
+        set \$cache_uri 'nullcache';
+    }
+
+    # bypass cache if URLs containing the following strings
+    if (\$request_uri ~* "(\?add-to-cart=|\?wc-ajax=|\?wc-api=|/cart/|/my-account/|/checkout/|/shop/checkout/|/wp-json/|/store/checkout/|/customer-dashboard/|/addons/|/wp-admin/|/xmlrpc.php|/wp-(app|cron|login|register|mail).php|wp-.*.php|/feed/|index.php|wp-comments-popup.php|wp-links-opml.php|wp-locations.php|sitemap(_index)?.xml|[a-z0-9_-]+-sitemap([0-9]+)?.xml)") {
+        set \$cache_uri 'nullcache';
+    }
+
+    # bypass cache if the cookies containing the following strings
+    if (\$http_cookie ~* "comment_author|wordpress_[a-f0-9]+|wp-postpass|wordpress_logged_in|wc-api|edd_items_in_cart|woocommerce_items_in_cart|woocommerce_cart_hash|woocommerce_recently_viewed|wc_session_cookie_HASH|wp_woocommerce_session_|wptouch_switch_toggle") {
+        set \$cache_uri 'nullcache';
+    }
+
+    # bypass cache for woocommerce
+    if (\$arg_add-to-cart != "") { set \$cache_uri 'nullcache'; }
+    if (\$arg_wc-api != "") { set \$cache_uri 'nullcache'; }
+
+    ## bypass cache for empty woocommerce carts
+    #if (\$cookie_woocommerce_items_in_cart != "0") {
+    #  set \$cache_uri 'nullcache';
+    #}
+
+    # custom sub directory e.g. /blog
+    set \$custom_subdir '${WPSUBDIR}';
+    #if (\$args ~* s=(.*)) {
+    #  set \$cache_uri \$request_uri;
+    #  set \$check_surl \$cache_uri;
+    #  set \$cache_uri /search/\$1;
+    #}
+    #add_header Check-Uri "\$check_surl";
+    #add_header Set-Uri "\$cache_uri";
+
+    # default html file
+    set \$cache_enabler_uri '\${custom_subdir}/wp-content/cache/cache-enabler/\${http_host}\${cache_uri}\${scheme}-index.html';
+
+    # webp html file
+    if (\$http_accept ~* "image/webp") {
+        set \$cache_enabler_uri_webp '\${custom_subdir}/wp-content/cache/cache-enabler/\${http_host}\${cache_uri}\${scheme}-index-webp.html';
+    }
+
+    #if (-f \$document_root\$cache_enabler_uri) {
+    #set \$cttls "120s";
+    #}
+    #expires \$cttls;
+HFA
+}
+
+################################################################################
+# centmin-cli.sh wpcache: move a menu 22 Cache Enabler site to the latest Cache Enabler
+wpcache_usage() {
+  cat <<'EOF'
+Usage: centmin-cli.sh wpcache migrate domain.com [--dry-run]
+       centmin-cli.sh wpcache restore domain.com backupdir
+
+  migrate  update a menu 22 Cache Enabler site to the latest Cache Enabler, with the
+           settings, mu-plugin and nginx include that new menu 22 sites get. The site keeps
+           its own exclusions, expiry, minify and WebP settings. It also repairs a site
+           already on Cache Enabler 1.5+ that has the old menu 22 settings, or one whose
+           menu 22 install left Cache Enabler deactivated. --dry-run shows what it found
+           and would change, and changes nothing
+  restore  put back the files, settings and plugin states that a migrate run saved in
+           backupdir (/root/centminlogs/wpcache/domain.com-DATE)
+EOF
+}
+
+wpcache_msg() { echo "wpcache: $*"; }
+wpcache_fail() { echo "wpcache error: $*"; }
+
+# WP-CLI runs as root on files nginx owns, so WordPress picks the FTP filesystem method until
+# WP-CLI adds its 'direct' filter, after wp-settings.php. Cache Enabler 1.8 converts its settings
+# during init on the first load after an update, and that fails with "FTP hostname is required".
+# --exec adds WP-CLI's filter before WordPress loads
+wpcache_wp() {
+  \wp --exec='WP_CLI::add_wp_hook("filesystem_method", static function () { return "direct"; }, 99);' "$@"
+}
+
+# give the files WP-CLI made as root under wp-content $1 back to nginx: a root-owned
+# wp-content/upgrade-temp-backup stops WordPress updating plugins from the dashboard
+wpcache_chown() {
+  find "$1" -xdev -user root -exec chown -h nginx:nginx {} +
+}
+
+wpcache_main() {
+  local cmd=${1:-}
+  shift
+  case "$cmd" in
+    migrate) wpcache_migrate "$@" ;;
+    restore) wpcache_restore "$@" ;;
+    *) wpcache_usage; return 1 ;;
+  esac
+}
+
+# one wpcache run per site; the site's wp_updater script waits on the same lock
+wpcache_lock() {
+  exec 97>"/run/centminmod-wpcache-$1.lock" || return 1
+  flock -n 97 && return 0
+  wpcache_fail "another wpcache run or the $1 WordPress updater holds /run/centminmod-wpcache-$1.lock"
+  return 1
+}
+
+# check that $1 is a menu 22 Cache Enabler site and set the wpc_* variables; runs in its
+# WordPress directory from here on
+wpcache_detect() {
+  local d=$1 d_re f slot
+  wpc_vhosts=() wpc_unit=php-fpm wpc_mobile=y
+  for f in "/usr/local/nginx/conf/conf.d/$d.conf" "/usr/local/nginx/conf/conf.d/$d.ssl.conf"; do
+    [[ -f "$f" ]] && wpc_vhosts+=("$f")
+  done
+  wpc_inc="/usr/local/nginx/conf/wpincludes/$d/wpcacheenabler_$d.conf"
+  if (( ${#wpc_vhosts[@]} == 0 )) || [[ ! -f "$wpc_inc" ]]; then
+    wpcache_fail "$d is not a menu 22 Cache Enabler site: no nginx vhost for it or no $wpc_inc"
+    return 1
+  fi
+  d_re=${d//./\\.}
+  for f in "${wpc_vhosts[@]}"; do
+    if ! grep -qE "^[[:space:]]*include[[:space:]]+/usr/local/nginx/conf/wpincludes/$d_re/wpcacheenabler_$d_re\.conf[[:space:]]*;" "$f" ||
+       ! grep -qE '^[[:space:]]*try_files[[:space:]]+\$cache_enabler_uri_webp[[:space:]]' "$f"; then
+      wpcache_fail "$f does not serve Cache Enabler files: its Cache Enabler include or try_files line is commented out or changed"
+      return 1
+    fi
+  done
+  wpc_subdir=$(sed -n "s/^[[:space:]]*set \$custom_subdir '\([^']*\)';.*/\1/p" "$wpc_inc" | head -n1)
+  if ! grep -q "^[[:space:]]*set \$custom_subdir '" "$wpc_inc" ||
+     [[ -n "$wpc_subdir" && ! "$wpc_subdir" =~ ^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$ ]]; then
+    wpcache_fail "cannot read the WordPress directory from set \$custom_subdir in $wpc_inc"
+    return 1
+  fi
+  wpc_wpdir="/home/nginx/domains/$d/public$wpc_subdir"
+  if [[ ! -f "$wpc_wpdir/wp-config.php" || ! -d "$wpc_wpdir/wp-content/plugins/cache-enabler" ]]; then
+    wpcache_fail "no WordPress with Cache Enabler in $wpc_wpdir"
+    return 1
+  fi
+  if grep -Eq "^[[:space:]]*define[[:space:]]*\([[:space:]]*['\"]MULTISITE['\"][[:space:]]*,[[:space:]]*true" "$wpc_wpdir/wp-config.php"; then
+    wpcache_fail "$d is a WordPress multisite: wpcache migrate handles single sites only"
+    return 1
+  fi
+  if pgrep -f "wp_updater_${d_re}\.sh" >/dev/null 2>&1; then
+    wpcache_fail "/root/tools/wp_updater_$d.sh is running: try again when it finishes"
+    return 1
+  fi
+  # a site on a PHP-FPM slot includes phpXY.conf or phpXY-wpsc.conf (inc/php_slot.inc)
+  slot=$(grep -hoE '^[^#]*include[[:space:]]+/usr/local/nginx/conf/php[0-9]{2}(-wpsc|-rediscache)?\.conf' "${wpc_vhosts[@]}" | grep -oE 'php[0-9]{2}' | sort -u)
+  if [[ "$slot" = *$'\n'* ]]; then
+    wpcache_fail "the $d vhost files include more than one PHP slot: $(echo $slot)"
+    return 1
+  fi
+  [[ -z "$slot" ]] || wpc_unit="${slot}-fpm"
+  grep -q "^[[:space:]]*if (\$cmwpcache_device = mobile)" "$wpc_inc" || wpc_mobile=n
+  cd "$wpc_wpdir" || return 1
+  wpc_ver=$(wpcache_wp plugin get cache-enabler --field=version --allow-root 2>/dev/null)
+  if [[ -z "$wpc_ver" ]]; then
+    wpcache_fail "WP-CLI could not read the Cache Enabler version in $wpc_wpdir"
+    return 1
+  fi
+  wpc_active=n wpc_bpu=n wpc_bpu_active=n
+  wpcache_wp plugin is-active cache-enabler --allow-root >/dev/null 2>&1 && wpc_active=y
+  wpcache_wp plugin is-installed block-specific-plugin-updates --allow-root >/dev/null 2>&1 && wpc_bpu=y
+  wpcache_wp plugin is-active block-specific-plugin-updates --allow-root >/dev/null 2>&1 && wpc_bpu_active=y
+  wpc_home=$(wpcache_wp option get home --allow-root 2>/dev/null)
+  if [[ ! "$wpc_home" =~ ^(https?)://([A-Za-z0-9.-]+)(:([0-9]+))?(/[^?#]*)?$ ]]; then
+    wpcache_fail "cannot use the WordPress home URL '$wpc_home'"
+    return 1
+  fi
+  wpc_scheme=${BASH_REMATCH[1]} wpc_host=${BASH_REMATCH[2]} wpc_port=${BASH_REMATCH[4]} wpc_path=${BASH_REMATCH[5]%/}
+  if [[ -z "$wpc_port" ]]; then
+    if [[ "$wpc_scheme" = https ]]; then wpc_port=443; else wpc_port=80; fi
+  fi
+  wpc_curl=(curl -sS --max-time 60 -H 'Accept: text/html' --resolve "$wpc_host:$wpc_port:127.0.0.1")
+  [[ "$wpc_scheme" = http ]] || wpc_curl+=(-k)
+}
+
+# put back what a migrate run saved in backup dir $1 (wpcache migrate's failure path and
+# wpcache restore). Non-zero when a step failed
+wpcache_rollback() {
+  local bak=$1 line k v d='' wpdir='' unit='' ce_active='' bpu='' bpu_active='' absent=() p opt rc=0 wc
+  while IFS= read -r line; do
+    k=${line%%=*} v=${line#*=}
+    case "$k" in
+      domain) d=$v ;; wpdir) wpdir=$v ;; unit) unit=$v ;; ce_active) ce_active=$v ;;
+      bpu) bpu=$v ;; bpu_active) bpu_active=$v ;; absent) absent+=("$v") ;;
+    esac
+  done < "$bak/meta"
+  if [[ ! "$wpdir" =~ ^/home/nginx/domains/${d//./\\.}/public(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$ || ! -d "$wpdir" ||
+        ! "$unit" =~ ^php([0-9]{2})?-fpm$ || ! -f "$bak/files.tar.gz" ]]; then
+    wpcache_fail "$bak does not hold a usable wpcache backup"
+    return 1
+  fi
+  wc="$wpdir/wp-content"
+  wpcache_msg "restoring $d from $bak"
+  # migrate creates only files under wp-content: remove those that did not exist before
+  for p in "${absent[@]}"; do
+    [[ "$p" = "$wc/"* && "$p" != *..* ]] && rm -rf -- "$p"
+  done
+  rm -rf -- "$wc/plugins/cache-enabler" "$wc/settings/cache-enabler"
+  tar xzpf "$bak/files.tar.gz" -C / 2>/dev/null || rc=1
+  cd "$wpdir" || return 1
+  if [[ "$ce_active" = y ]]; then
+    wpcache_wp plugin activate cache-enabler --allow-root || rc=1
+  else
+    wpcache_wp plugin deactivate cache-enabler --allow-root >/dev/null 2>&1
+  fi
+  if [[ "$bpu" = y && "$bpu_active" = y ]]; then
+    wpcache_wp plugin activate block-specific-plugin-updates --allow-root || rc=1
+  elif [[ "$bpu" = y ]]; then
+    wpcache_wp plugin deactivate block-specific-plugin-updates --allow-root >/dev/null 2>&1
+  fi
+  for opt in cache-enabler cache_enabler bpu_update_blocked_plugins; do
+    if [[ -f "$bak/option-$opt.json" ]]; then
+      wpcache_wp option update "$opt" --format=json --allow-root < "$bak/option-$opt.json" || rc=1
+    else
+      wpcache_wp option delete "$opt" --allow-root >/dev/null 2>&1
+    fi
+  done
+  # plugin activation can rewrite the drop-in and wp-config.php: put the saved files back again
+  for p in "${absent[@]}"; do
+    [[ "$p" = "$wc/"* && "$p" != *..* ]] && rm -rf -- "$p"
+  done
+  tar xzpf "$bak/files.tar.gz" -C / 2>/dev/null || rc=1
+  wpcache_chown "$wc"
+  cmservice "$unit" reload || rc=1
+  rm -rf "$wc/cache/cache-enabler/"*
+  if nginx -t >/dev/null 2>&1; then
+    cmservice nginx reload || rc=1
+  else
+    nginx -t
+    rc=1
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    wpcache_msg "$d restored from $bak"
+  else
+    wpcache_fail "a restore step failed for $d: compare the site with $bak/files.tar.gz and the option-*.json files in $bak"
+  fi
+  return "$rc"
+}
+
+wpcache_undo() {
+  trap - INT TERM HUP
+  wpcache_fail "$1"
+  wpcache_rollback "$wpc_bak"
+  wpcache_fail "nothing was migrated: $wpc_domain is back on its previous Cache Enabler setup"
+  return 1
+}
+
+# put the per-site lock lines into a wp_updater script that predates them
+wpcache_updater_lock() {
+  local u=$1 d=$2
+  [[ -f "$u" ]] || return 0
+  grep -q 'centminmod-wpcache-' "$u" && return 0
+  if ! grep -q '^#/usr/bin/wp cli update --allow-root$' "$u"; then
+    wpcache_msg "WARN: $u has no '#/usr/bin/wp cli update --allow-root' line to put the wpcache lock lines before: add them by hand from a new menu 22 site's updater"
+    return 0
+  fi
+  awk -v d="$d" '/^#\/usr\/bin\/wp cli update --allow-root$/ && !done {
+      print "# wait for a centmin-cli.sh wpcache migrate run on this site"
+      print "exec 98>/run/centminmod-wpcache-" d ".lock"
+      print "flock -w 600 98 || { echo \"skipping updates: centmin-cli.sh wpcache migrate " d " is still running\"; exit 1; }"
+      done = 1
+    } { print }' "$u" > "$u.wpcache" && cat "$u.wpcache" > "$u"
+  rm -f "$u.wpcache"
+}
+
+wpcache_migrate() {
+  local d=${1:-} dry=n f p opt ver optver incl code wc list new_list e kept=() files=() absent=()
+  local vhostname WPSUBDIR html url
+  case "${2:-}" in
+    '') ;;
+    --dry-run) dry=y ;;
+    *) wpcache_usage; return 1 ;;
+  esac
+  if [[ ! "$d" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+    wpcache_usage
+    return 1
+  fi
+  wpc_domain=$d
+  if [[ "$dry" = n ]]; then
+    wpcache_lock "$d" || return 1
+  fi
+  wpcache_detect "$d" || return 1
+  wc="$wpc_wpdir/wp-content"
+  wpcache_msg "site: $d, WordPress in $wpc_wpdir, home $wpc_home"
+  wpcache_msg "Cache Enabler $wpc_ver ($( [[ "$wpc_active" = y ]] && echo active || echo inactive )), PHP-FPM $wpc_unit, mobile visitors $( [[ "$wpc_mobile" = y ]] && echo 'skip the page cache' || echo 'get the cached desktop page' )"
+  if [[ "$dry" = y ]]; then
+    wpcache_msg "would back up the site's Cache Enabler files, wp-config.php, vhosts, include and options to ${CENTMINLOGDIR:-/root/centminlogs}/wpcache/$d-DATE"
+    wpcache_msg "would rewrite $wpc_inc (query string checks before the mobile and POST checks) and turn off open_file_cache in location / of ${wpc_vhosts[*]}"
+    [[ "$wpc_bpu" = n ]] || wpcache_msg "would remove Cache Enabler from the Block Specific Plugin Updates list"
+    if wp_ce_version_ok "$wpc_ver"; then
+      wpcache_msg "would keep Cache Enabler $wpc_ver (1.8.0 or newer)"
+    else
+      wpcache_msg "would update Cache Enabler $wpc_ver to the latest version from WordPress.org"
+    fi
+    [[ "$wpc_active" = y ]] || wpcache_msg "would activate Cache Enabler"
+    wpcache_msg "would set compress_cache 0, mobile_cache 1, the clear_site_cache_on_* settings and excluded_query_strings, add wp-content/mu-plugins/cmwp-cache-enabler.php, reload $wpc_unit and nginx, and clear the page cache"
+    wpcache_msg "dry run: nothing was changed"
+    return 0
+  fi
+
+  # 3. backup: 0700, it holds wp-config.php
+  wpc_bak="${CENTMINLOGDIR:-/root/centminlogs}/wpcache/$d-$(date +"%Y%m%d-%H%M%S")"
+  if ! ( umask 077 && mkdir -p "$wpc_bak" ) || ! chmod 700 "$wpc_bak"; then
+    wpcache_fail "could not create $wpc_bak"
+    return 1
+  fi
+  for p in "$wc/plugins/cache-enabler" "$wc/advanced-cache.php" "$wc/settings/cache-enabler" \
+    "$wc/mu-plugins/cmwp-cache-enabler.php" "$wpc_wpdir/wp-config.php" "${wpc_vhosts[@]}" \
+    "$wpc_inc" "/root/tools/wp_updater_$d.sh"; do
+    if [[ -e "$p" || -L "$p" ]]; then files+=("$p"); else absent+=("$p"); fi
+  done
+  if [[ -L "$wc/advanced-cache.php" ]]; then
+    p=$(readlink -f "$wc/advanced-cache.php")
+    [[ -f "$p" ]] && files+=("$p")
+  fi
+  if ! tar czpf "$wpc_bak/files.tar.gz" "${files[@]}" 2>/dev/null; then
+    wpcache_fail "could not back up the $d files to $wpc_bak: nothing was changed"
+    return 1
+  fi
+  for opt in cache-enabler cache_enabler bpu_update_blocked_plugins; do
+    wpcache_wp option get "$opt" --format=json --allow-root > "$wpc_bak/option-$opt.json" 2>/dev/null || rm -f "$wpc_bak/option-$opt.json"
+  done
+  {
+    echo "domain=$d"
+    echo "wpdir=$wpc_wpdir"
+    echo "unit=$wpc_unit"
+    echo "ce_active=$wpc_active"
+    echo "bpu=$wpc_bpu"
+    echo "bpu_active=$wpc_bpu_active"
+    for p in "${absent[@]}"; do echo "absent=$p"; done
+  } > "$wpc_bak/meta"
+  cp -a "$wpc_inc" "$wpc_bak/include.old"
+  wpcache_msg "backup: $wpc_bak"
+  trap 'wpcache_undo "interrupted"; exit 130' INT TERM HUP
+
+  # 4. nginx: the current include, open_file_cache off where nginx serves the cache files
+  vhostname=$d WPSUBDIR=$wpc_subdir
+  wp_ce_include_write || { wpcache_undo "could not write $wpc_inc"; return 1; }
+  if [[ "$wpc_mobile" = n ]]; then
+    sed -i "s|^    if (\$cmwpcache_device = mobile) { set \$cache_uri 'nullcache'; }|#    if (\$cmwpcache_device = mobile) { set \$cache_uri 'nullcache'; }|" "$wpc_inc"
+  fi
+  if ! diff -u "$wpc_bak/include.old" "$wpc_inc" > "$wpc_bak/include.diff"; then
+    wpcache_msg "rewrote $wpc_inc: re-apply any edits of your own to it, see $wpc_bak/include.diff"
+  fi
+  for f in "${wpc_vhosts[@]}"; do
+    awk 'pending && /^[[:space:]]*#?open_file_cache[[:space:]]+off;/ { sub(/#open_file_cache/, "open_file_cache"); print; pending = 0; next }
+      pending { print "  open_file_cache off;"; pending = 0 }
+      { print }
+      /^[[:space:]]*try_files[[:space:]]+\$cache_enabler_uri_webp[[:space:]]/ { pending = 1 }
+      END { if (pending) print "  open_file_cache off;" }' "$f" > "$f.wpcache" && cat "$f.wpcache" > "$f"
+    rm -f "$f.wpcache"
+  done
+  if ! nginx -t >/dev/null 2>&1; then
+    nginx -t
+    wpcache_undo "nginx -t failed with the new Cache Enabler include"
+    return 1
+  fi
+
+  # 5. Block Specific Plugin Updates: let Cache Enabler update, keep the site's other entries
+  if [[ "$wpc_bpu" = y ]]; then
+    list=$(wpcache_wp option get bpu_update_blocked_plugins --allow-root 2>/dev/null)
+    while IFS= read -r e; do
+      [[ -n "$e" && "$e" != cache-enabler/cache-enabler.php ]] && kept+=("$e")
+    done < <(sed 's/###/\n/g' <<< "$list")
+    printf -v new_list '%s###' "${kept[@]}"
+    new_list=${new_list%###}
+    if [[ "$new_list" != "$list" ]]; then
+      wpcache_wp option update bpu_update_blocked_plugins "$new_list" --allow-root || { wpcache_undo "could not update bpu_update_blocked_plugins"; return 1; }
+    fi
+    if [[ -z "$new_list" && "$wpc_bpu_active" = y ]]; then
+      wpcache_wp plugin deactivate block-specific-plugin-updates --allow-root || { wpcache_undo "could not deactivate Block Specific Plugin Updates"; return 1; }
+    fi
+  fi
+
+  # 6. Cache Enabler 1.8+, active
+  if ! wp_ce_version_ok "$wpc_ver"; then
+    wpcache_msg "updating Cache Enabler $wpc_ver to the latest version"
+    wpcache_wp transient delete update_plugins --network --allow-root >/dev/null 2>&1
+    wpcache_wp plugin update cache-enabler --allow-root || { wpcache_undo "the Cache Enabler update failed"; return 1; }
+  fi
+  if [[ "$wpc_active" = n ]]; then
+    wpcache_wp plugin activate cache-enabler --allow-root || { wpcache_undo "could not activate Cache Enabler"; return 1; }
+  fi
+  ver=$(wpcache_wp plugin get cache-enabler --field=version --allow-root 2>/dev/null)
+  wp_ce_version_ok "$ver" || { wpcache_undo "Cache Enabler is '$ver' after the update: menu 22 needs 1.8.0 or newer"; return 1; }
+
+  # 7. one request through the site converts the 1.4.9 settings and writes the new drop-in;
+  # the query string keeps nginx from serving a cached page instead
+  code=$("${wpc_curl[@]}" -o /dev/null -w '%{http_code}' "${wpc_home%/}/?cmwp_ce_migrate=$RANDOM$RANDOM")
+  optver=$(wpcache_wp option pluck cache_enabler version --allow-root 2>/dev/null)
+  if [[ "$optver" != "$ver" ]]; then
+    wpcache_undo "Cache Enabler did not convert its settings (settings version '$optver', plugin $ver, HTTP $code from ${wpc_home%/}/)"
+    return 1
+  fi
+  if ! grep -q 'constants.php' "$wc/advanced-cache.php" 2>/dev/null ||
+     ! grep -Eq "^[[:space:]]*define[[:space:]]*\([[:space:]]*['\"]WP_CACHE['\"][[:space:]]*,[[:space:]]*true[[:space:]]*\)" "$wpc_wpdir/wp-config.php" ||
+     ! compgen -G "$wc/settings/cache-enabler/*.php" >/dev/null; then
+    wpcache_undo "Cache Enabler $ver did not write its drop-in, settings file or WP_CACHE line"
+    return 1
+  fi
+
+  # 8. menu 22's required settings; the site's own exclusions, expiry and minify settings stay
+  if [[ -f "$wpc_bak/option-cache-enabler.json" ]]; then
+    incl=$(php -r '$o = json_decode(file_get_contents($argv[1]), true); echo is_array($o) && isset($o["incl_parameters"]) && is_string($o["incl_parameters"]) ? $o["incl_parameters"] : "";' "$wpc_bak/option-cache-enabler.json" 2>/dev/null)
+    if [[ -n "$incl" ]]; then
+      wpcache_msg "Cache Enabler 1.8 has no incl_parameters setting: '$incl' is replaced by menu 22's excluded_query_strings, which caches a query made only of tracking parameters"
+    fi
+  fi
+  wp_ce_settings_apply required || { wpcache_undo "could not apply the menu 22 Cache Enabler settings"; return 1; }
+
+  # 9. files
+  wp_ce_muplugin_write "$wc" || { wpcache_undo "could not write $wc/mu-plugins/cmwp-cache-enabler.php"; return 1; }
+  rm -f "$wc"/plugins/cache-enabler/settings/cache-enabler-advcache-*.json
+  wpcache_chown "$wc"
+  wpcache_updater_lock "/root/tools/wp_updater_$d.sh" "$d"
+
+  # 10. PHP-FPM drops its cached copies of the old plugin, then the page cache, then nginx
+  cmservice "$wpc_unit" reload || { wpcache_undo "could not reload $wpc_unit"; return 1; }
+  rm -rf "$wc/cache/cache-enabler/"*
+  if ! nginx -t >/dev/null 2>&1 || ! cmservice nginx reload; then
+    wpcache_undo "nginx did not reload"
+    return 1
+  fi
+  trap - INT TERM HUP
+  wpcache_msg "$d now runs Cache Enabler $ver"
+
+  # 11. checks: a WARN leaves the migration in place
+  url="${wpc_home%/}/"
+  html="$wc/cache/cache-enabler/$wpc_host$wpc_path/$wpc_scheme-index.html"
+  "${wpc_curl[@]}" --compressed -D "$wpc_bak/check1.headers" -o /dev/null "$url"
+  if grep -qi '^set-cookie:' "$wpc_bak/check1.headers"; then
+    wpcache_msg "WARN: the home page sets a cookie for visitors, so Cache Enabler does not cache it (see $wpc_bak/check1.headers)"
+  fi
+  sleep 1
+  "${wpc_curl[@]}" --compressed -D "$wpc_bak/check2.headers" -o "$wpc_bak/check2.body" "$url"
+  if grep -q 'Cache Enabler by KeyCDN' "$wpc_bak/check2.body" && ! grep -qi '^x-cache-handler:' "$wpc_bak/check2.headers"; then
+    wpcache_msg "PASS: nginx serves the cached home page"
+  else
+    wpcache_msg "WARN: the second home page request was not served from the nginx page cache"
+  fi
+  if [[ -f "$html.gz" ]] && gzip -dc "$html.gz" | cmp -s - "$html"; then
+    wpcache_msg "PASS: $html.gz matches $html"
+  else
+    wpcache_msg "WARN: no matching .gz copy of $html"
+  fi
+  if "${wpc_curl[@]}" --compressed "${url}?s=cmwp$RANDOM" | grep -q 'Cache Enabler by KeyCDN'; then
+    wpcache_msg "WARN: a search request was served from the page cache"
+  else
+    wpcache_msg "PASS: a search request goes to PHP"
+  fi
+  rm -f "$wpc_bak/check2.body"
+  wpcache_msg "to undo: centmin-cli.sh wpcache restore $d $wpc_bak"
+}
+
+wpcache_restore() {
+  local d=${1:-} bak=${2:-} base
+  if [[ ! "$d" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ || -z "$bak" ]]; then
+    wpcache_usage
+    return 1
+  fi
+  base=$(readlink -f "${CENTMINLOGDIR:-/root/centminlogs}")/wpcache
+  bak=$(readlink -f -- "$bak")
+  if [[ "$bak" != "$base/$d-"* || ! -f "$bak/meta" ]] || ! grep -qxF "domain=$d" "$bak/meta"; then
+    wpcache_fail "$2 is not a wpcache migrate backup of $d in $base"
+    return 1
+  fi
+  wpcache_lock "$d" || return 1
+  wpcache_rollback "$bak"
 }
 
 fastcgicache_zonesetup() {
@@ -924,7 +1529,8 @@ PS3="--------------------------------------------------------
 Enter option [ 1 - ${#select_wpcache_opts[@]} ] "
 if wp_noninteractive; then
   case "$CMWP_CACHE" in
-    cacheenabler) wpscache='n' ;;
+    cacheenabler) wpscache='n'; wp_ce_legacy='n' ;;
+    cacheenabler-legacy) wpscache='n'; wp_ce_legacy='y' ;;
     supercache) wpscache='y' ;;
     redis)
       [[ "$redis_ngx_exists" = [yY] ]] || wp_ask_fail "CMWP_CACHE=redis needs the redis nginx modules"
@@ -943,9 +1549,15 @@ select optwp in "${select_wpcache_opts[@]}"; do
 case $optwp in
   "KeyCDN Cache Enabler" )
     wpscache='n'
+    # CACHE_ENABLER_LEGACY_CACHE='y' picks Cache Enabler 1.4.9
+    if [[ "$CACHE_ENABLER_LEGACY_CACHE" = [yY] ]]; then wp_ce_legacy='y'; else wp_ce_legacy='n'; fi
     wpcache_option=$REPLY
     echo
-    echo "you selected option $wpcache_option (KeyCDN Cache Enabler) [wpscache=$wpscache]"
+    if [[ "$wp_ce_legacy" = [yY] ]]; then
+      echo "you selected option $wpcache_option (KeyCDN Cache Enabler 1.4.9 legacy) [wpscache=$wpscache]"
+    else
+      echo "you selected option $wpcache_option (KeyCDN Cache Enabler latest) [wpscache=$wpscache]"
+    fi
     echo
     break
     ;;
@@ -1187,8 +1799,9 @@ if (\$arg_wc-api != "") { set \$no_wpfastcgicache 1; set \$skip_reason "\${skip_
 # Add trailing slash to */wp-admin requests.
 rewrite /wp-admin\$ \$scheme://\$host\$uri/ permanent;
 
-# strip gclid/fbclid query strings from urls via a
-# 302 redirect to url without the query strings
+# a query made only of tracking parameters such as fbclid, gclid or utm_source gets a 302
+# redirect to the url without its query string: \$wpfcgi_ignorearg map in
+# /usr/local/nginx/conf/wpfastcgi_cache_map.conf
 if (\$wpfcgi_ignorearg) {
   rewrite ^ \$uri? redirect;
 }
@@ -1328,11 +1941,12 @@ map \$request_uri \$wpfcgi_nocacheuri {
     ~^/xmlrpc.php                    1;
 }
 
+# 1 only when every query parameter is a tracking parameter: such a query gets a 302 redirect
+# to the url without its query string. Same list as the \$q_ignorearg map in
+# /usr/local/nginx/conf/wpcacheenabler_map.conf
 map \$args \$wpfcgi_ignorearg {
-    default             0;
-    ~*fbclid            1;
-    ~*gclid             1;
-    ~*utm               1;
+  default 0;
+  "~^(?:(?:fbclid|ref|mc_(?:cid|eid)|utm_(?:source|medium|campaign|term|content|expid)|gclid|fb_(?:action_ids|action_types|source)|age-verified|usqp|cn-reloaded|_ga|_ke)(?:=[^&]*)?(?:&|\$))+\$" 1;
 }
 
 map \$remote_addr \$fastcgi_debug {
@@ -1390,76 +2004,7 @@ fi # wpscache=fastcgicache
 ################################################################################
 # create wp enable enabler included files https://community.centminmod.com/posts/21220/
 
-cat > "/usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf"<<HFA
-    # Block nginx-help log from public viewing
-    location ~* /wp-content/uploads/nginx-helper/ { deny all; }
-
-    set \$cache_uri \$request_uri;
-
-    # exclude mobile devices from redis caching
-    if (\$cmwpcache_device = mobile) { set \$cache_uri 'nullcache'; }
-
-    # bypass cache if POST requests or URLs with a query string
-    if (\$request_method = POST) {
-        set \$cache_uri 'nullcache';
-    }
-    if (\$query_string != "") {
-        set \$cache_uri 'nullcache';
-    }
-
-    # include query strings fbclid, gclid, utm in cache via stripping them with
-    # 302 redirect via mapping in /usr/local/nginx/conf/wpcacheenabler_map.conf
-    if (\$q_ignorearg) {
-      set \$check_qurl \$request_uri;
-      set \$check_surl \$request_uri;
-      set \$cache_uri \$uri;
-      #rewrite ^ \$uri? redirect;
-    }
-    add_header Check-Querystring-Uri "\$check_qurl";
-    #add_header Q-Ignore-Arg "\$q_ignorearg";
-
-    # bypass cache if URLs containing the following strings
-    if (\$request_uri ~* "(\?add-to-cart=|\?wc-ajax=|\?wc-api=|/cart/|/my-account/|/checkout/|/shop/checkout/|/wp-json/|/store/checkout/|/customer-dashboard/|/addons/|/wp-admin/|/xmlrpc.php|/wp-(app|cron|login|register|mail).php|wp-.*.php|/feed/|index.php|wp-comments-popup.php|wp-links-opml.php|wp-locations.php|sitemap(_index)?.xml|[a-z0-9_-]+-sitemap([0-9]+)?.xml)") {
-        set \$cache_uri 'nullcache';
-    }
-
-    # bypass cache if the cookies containing the following strings
-    if (\$http_cookie ~* "comment_author|wordpress_[a-f0-9]+|wp-postpass|wordpress_logged_in|wc-api|edd_items_in_cart|woocommerce_items_in_cart|woocommerce_cart_hash|woocommerce_recently_viewed|wc_session_cookie_HASH|wp_woocommerce_session_|wptouch_switch_toggle") {
-        set \$cache_uri 'nullcache';
-    }
-
-    # bypass cache for woocommerce
-    if (\$arg_add-to-cart != "") { set \$cache_uri 'nullcache'; }
-    if (\$arg_wc-api != "") { set \$cache_uri 'nullcache'; }
-
-    ## bypass cache for empty woocommerce carts
-    #if (\$cookie_woocommerce_items_in_cart != "0") { 
-    #  set \$cache_uri 'nullcache';
-    #}
-
-    # custom sub directory e.g. /blog
-    set \$custom_subdir '${WPSUBDIR}';
-    #if (\$args ~* s=(.*)) {
-    #  set \$cache_uri \$request_uri;
-    #  set \$check_surl \$cache_uri;
-    #  set \$cache_uri /search/\$1;
-    #}
-    #add_header Check-Uri "\$check_surl";
-    #add_header Set-Uri "\$cache_uri";
-
-    # default html file
-    set \$cache_enabler_uri '\${custom_subdir}/wp-content/cache/cache-enabler/\${http_host}\${cache_uri}\${scheme}-index.html';
-
-    # webp html file
-    if (\$http_accept ~* "image/webp") {
-        set \$cache_enabler_uri_webp '\${custom_subdir}/wp-content/cache/cache-enabler/\${http_host}\${cache_uri}\${scheme}-index-webp.html';
-    }
-
-    #if (-f \$document_root\$cache_enabler_uri) {
-    #set \$cttls "120s";
-    #}
-    #expires \$cttls;
-HFA
+wp_ce_include_write
 
 cat > "/usr/local/nginx/conf/wpcacheenabler_map.conf"<<HFB
 map \$http_user_agent \$cmwpcache_device {
@@ -2152,6 +2697,7 @@ server {
 
   # for wp cache enabler plugin
   #try_files \$cache_enabler_uri_webp \$cache_enabler_uri \$uri \$uri/ \$custom_subdir/index.php?\$args;
+  #open_file_cache off;
 
   # Wordpress Permalinks
   #try_files \$uri \$uri/ ${WPSUBDIR}/index.php?q=\$uri&\$args;  
@@ -2302,6 +2848,7 @@ server {
 
   # for wp cache enabler plugin
   #try_files \$cache_enabler_uri_webp \$cache_enabler_uri \$uri \$uri/ \$custom_subdir/index.php?\$args;  
+  #open_file_cache off;
 
   # Wordpress Permalinks
   #try_files \$uri \$uri/ ${WPSUBDIR}/index.php?q=\$uri&\$args; 
@@ -2428,6 +2975,7 @@ server {
 
   # for wp cache enabler plugin
   #try_files \$cache_enabler_uri_webp \$cache_enabler_uri \$uri \$uri/ \$custom_subdir/index.php?\$args;   
+  #open_file_cache off;
 
   # Wordpress Permalinks
   #try_files \$uri \$uri/ ${WPSUBDIR}/index.php?q=\$uri&\$args; 
@@ -3472,69 +4020,62 @@ if [[ "$wpscache" = [yY] ]]; then
 fi
 
 # wp cache enabler
+wp_ce_failed='n'
 if [[ "$wpscache" = [nN] ]]; then
   cecho "------------------------------------------------------------" $boldgreen
-  if [[ "$CACHE_ENABLER_LEGACY_CACHE" = [yY] ]]; then
+  if [[ "$wp_ce_legacy" = [yY] ]]; then
+    # Cache Enabler 1.4.9 (2020), kept from updates by Block Specific Plugin Updates
+    wp_ce_option=cache-enabler
     \wp plugin install cache-enabler --version=1.4.9 --force --activate --allow-root
     \wp plugin install block-specific-plugin-updates --activate --allow-root
-    if [ "$(\wp option get bpu_update_blocked_plugins --allow-root >/dev/null 2>&1; echo $?)" -ne '0' ]; then
-      \wp option update bpu_update_blocked_plugins cache-enabler/cache-enabler.php --allow-root;
-    else
-      \wp option add bpu_update_blocked_plugins cache-enabler/cache-enabler.php --allow-root;
-    fi
-  else
-    \wp plugin install cache-enabler --activate --allow-root
-  fi
-  chown nginx:nginx  wp-content/advanced-cache.php
-  chown -R nginx:nginx wp-content/plugins/cache-enabler
-  cecho "------------------------------------------------------------" $boldgreen 
-  # \wp plugin install optimus --activate --allow-root
-
-  # get cache enabler version
-  get_ce_version=$(wp plugin get cache-enabler --format=json --allow-root | jq -r '.version' | sed -e 's|\.|00|g')
-  if [[ "$get_ce_version" -le '1004009' ]]; then
+    \wp option update bpu_update_blocked_plugins cache-enabler/cache-enabler.php --allow-root
+    chown nginx:nginx wp-content/advanced-cache.php
+    chown -R nginx:nginx wp-content/plugins/cache-enabler
+    cecho "------------------------------------------------------------" $boldgreen
     echo "configure cache-enabler 1.4.9"
-    \wp option update cache-enabler '{"expires":6,"clear_on_upgrade":1,"new_post":1,"new_comment":1,"update_product_stock":0,"webp":0,"compress":1,"excl_ids":"","excl_paths":"","excl_cookies":"","incl_parameters":"","minify_html":0}' --format=json --allow-root
+    # incl_parameters: a query made only of these parameters is cached, the same list as the
+    # $q_ignorearg nginx map. 1.4.9 matches the regex against each parameter name
+    \wp option update cache-enabler "{\"expires\":6,\"clear_on_upgrade\":1,\"new_post\":1,\"new_comment\":1,\"update_product_stock\":0,\"webp\":0,\"compress\":1,\"excl_ids\":\"\",\"excl_paths\":\"\",\"excl_cookies\":\"\",\"incl_parameters\":\"/^(?:${wp_ce_tracking})\$/\",\"minify_html\":0}" --format=json --allow-root
+    cecho "Cache Enabler 1.4.9 is unmaintained: it caches pages that set a cookie and lacks the CVE-2026-19253 fix" $boldyellow
+    cecho "to update the site to the latest Cache Enabler later, run: centmin-cli.sh wpcache migrate ${vhostname}" $boldyellow
   else
-    echo "configure cache-enabler 1.5.1+ or higher"
-    \wp option patch update cache_enabler cache_expiry_time '7' --allow-root
-    \wp option patch update cache_enabler clear_complete_cache_on_saved_post '1' --allow-root
-    \wp option patch update cache_enabler clear_complete_cache_on_new_comment '1' --allow-root
-    \wp option patch update cache_enabler clear_complete_cache_on_changed_plugin '1' --allow-root
-    \wp option patch update cache_enabler compress_cache '1' --allow-root
-    # an empty excluded_query_strings uses Cache Enabler's default regex, which checks only the
-    # start of the query, so /?utm_source=x&other=y was cached as /. Exclude any query with a
-    # parameter outside the tracking list (the same list as the q_ignorearg map in
-    # /usr/local/nginx/conf/wpcacheenabler_map.conf).
-    \wp option patch update cache_enabler excluded_query_strings '/(?:^|&)(?!(?:fbclid|ref|mc_(?:cid|eid)|utm_(?:source|medium|campaign|term|content|expid)|gclid|fb_(?:action_ids|action_types|source)|age-verified|usqp|cn-reloaded|_ga|_ke)(?:=|&|$))[^&]/' --allow-root
+    # latest Cache Enabler: menu 22 needs 1.8.0 or newer for its setting names
+    wp_ce_option=cache_enabler
+    wp_ce_ver=''
+    if \wp plugin install cache-enabler --activate --allow-root; then
+      wp_ce_ver=$(\wp plugin get cache-enabler --field=version --allow-root)
+    fi
+    cecho "------------------------------------------------------------" $boldgreen
+    echo "configure cache-enabler ${wp_ce_ver}"
+    if wp_ce_version_ok "$wp_ce_ver" && wp_ce_settings_apply all && wp_ce_muplugin_write wp-content; then
+      chown nginx:nginx wp-content/advanced-cache.php
+      chown -R nginx:nginx wp-content/plugins/cache-enabler wp-content/mu-plugins
+      if [ -d wp-content/settings ]; then
+        chown -R nginx:nginx wp-content/settings
+      fi
+    else
+      # without its settings Cache Enabler would cache what menu 22 excludes: run uncached instead
+      wp_ce_failed='y'
+      \wp plugin deactivate cache-enabler --allow-root
+      cecho "Error: Cache Enabler ${wp_ce_ver:-install} setup failed, the site runs without the page cache" $boldyellow
+      cecho "fix the cause, then run: centmin-cli.sh wpcache migrate ${vhostname}" $boldyellow
+    fi
   fi
   if [[ "$WPCLI_CE_QUERYSTRING_INCLUDED" = [yY] ]]; then
-    if [[ "$get_ce_version" -le '1004009' ]]; then
-      \wp option patch update cache-enabler incl_parameters '/^fbclid|epik|klaviyo|ref|mc_(cid|eid)|utm_(source|medium|campaign|term|content|expid)|gclid|fb_(action_ids|action_types|source)|age-verified|ao_noptimize|usqp|cn-reloaded|_ga|_ke$/' --allow-root
-      \wp option pluck cache-enabler incl_parameters --format=json --allow-root
-    else
-      \wp option patch update cache_enabler excluded_query_strings '/^s=.+$/' --allow-root
-      \wp option pluck cache_enabler excluded_query_strings --format=json --allow-root
-    fi
+    echo "WPCLI_CE_QUERYSTRING_INCLUDED='y' is no longer used: a query made only of tracking parameters is always cached"
   fi
-  if [ -f /usr/bin/jq ]; then
-    if [[ "$get_ce_version" -le '1004009' ]]; then
-      \wp option get cache-enabler --format=json --allow-root | jq
+  if [[ "$wp_ce_failed" != [yY] ]]; then
+    if [ -f /usr/bin/jq ]; then
+      \wp option get "$wp_ce_option" --format=json --allow-root | jq
     else
-      \wp option get cache_enabler --format=json --allow-root | jq
+      \wp option get "$wp_ce_option" --format=json --allow-root
     fi
-  else
-    if [[ "$get_ce_version" -le '1004009' ]]; then
-      \wp option get cache-enabler --format=json --allow-root
-    else
-      \wp option get cache_enabler --format=json --allow-root
-    fi
-  fi
-  # add define('WP_CACHE', true); to wp-config.php
-  if [ ! "$(grep -w 'WP_CACHE' wp-config.php)" ]; then
-  sed -i "/define( 'DB_HOST', 'localhost' );/ a\
+    # add define('WP_CACHE', true); to wp-config.php
+    if [ ! "$(grep -w 'WP_CACHE' wp-config.php)" ]; then
+    sed -i "/define( 'DB_HOST', 'localhost' );/ a\
 define('WP_CACHE', true);\
 " wp-config.php
+    fi
   fi
   cecho "------------------------------------------------------------" $boldgreen
   \wp plugin install autoptimize --activate --allow-root
@@ -3763,12 +4304,16 @@ if [[ "$wpscache" = [nN] ]]; then
         sed -i "s|^  include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsupercache_${vhostname}.conf|  #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsupercache_${vhostname}.conf|" /usr/local/nginx/conf/conf.d/${vhostname}.conf
         sed -i "s|try_files /wp-content/cache/supercache/\$http_host|#try_files /wp-content/cache/supercache/\$http_host|" /usr/local/nginx/conf/conf.d/${vhostname}.conf
         sed -i "s|#try_files \$cache_enabler_uri_webp \$cache_enabler_uri|try_files \$cache_enabler_uri_webp \$cache_enabler_uri|" /usr/local/nginx/conf/conf.d/${vhostname}.conf
+        # nginx open_file_cache would serve a cleared cache file for up to open_file_cache_valid
+        sed -i "s|^  #open_file_cache off;|  open_file_cache off;|" /usr/local/nginx/conf/conf.d/${vhostname}.conf
     fi
     if [ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]; then
         sed -i "s|^  #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf|  include /usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf|" /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
         sed -i "s|^  include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsupercache_${vhostname}.conf|  #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsupercache_${vhostname}.conf|" /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
         sed -i "s|try_files /wp-content/cache/supercache/\$http_host|#try_files /wp-content/cache/supercache/\$http_host|" /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
         sed -i "s|#try_files \$cache_enabler_uri_webp \$cache_enabler_uri|try_files \$cache_enabler_uri_webp \$cache_enabler_uri|" /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
+        # nginx open_file_cache would serve a cleared cache file for up to open_file_cache_valid
+        sed -i "s|^  #open_file_cache off;|  open_file_cache off;|" /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
     fi
 fi
 
@@ -3940,6 +4485,9 @@ export LC_CTYPE=en_US.UTF-8
 {
 cd /home/nginx/domains/${vhostname}/public${WPSUBDIR}
 echo "/home/nginx/domains/${vhostname}/public${WPSUBDIR}"
+# wait for a centmin-cli.sh wpcache migrate run on this site
+exec 98>/run/centminmod-wpcache-${vhostname}.lock
+flock -w 600 98 || { echo "skipping updates: centmin-cli.sh wpcache migrate ${vhostname} is still running"; exit 1; }
 #/usr/bin/wp cli update --allow-root
 echo "update wp-cli"
 rm -rf /usr/bin/wp
@@ -4085,6 +4633,10 @@ if systemctl is-active fail2ban >/dev/null 2>&1; then
 fi
 
 cmservice "$wp_fpm_unit" restart
+# Cache Enabler: drop any page cached before PHP-FPM reloaded the new settings
+if [[ "$wpscache" = [nN] && "$wp_ce_legacy" != [yY] && "$wp_ce_failed" != [yY] ]]; then
+  rm -rf "/home/nginx/domains/${vhostname}/public${WPSUBDIR}/wp-content/cache/cache-enabler/"*
+fi
 if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
   cmservice pure-ftpd restart
 fi
@@ -4505,6 +5057,11 @@ fi
     fi
     echo
   fi
+fi
+if [[ "$wp_ce_failed" = [yY] ]]; then
+  cecho "Error: Cache Enabler setup failed, $vhostname runs without the page cache" $boldyellow
+  cecho "fix the cause, then run: centmin-cli.sh wpcache migrate $vhostname" $boldyellow
+  wp_noninteractive && return 1
 fi
 
 else

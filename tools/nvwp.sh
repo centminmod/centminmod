@@ -12,7 +12,8 @@ me=${0##*/}
 usage() {
   cat <<EOF
 Usage: $me -d yourdomain.com -e admin@yourdomain.com [-s y|n|le|led|lelive|lelived]
-       [-u ftpusername] [-c cacheenabler|supercache|redis|fastcgicache] [-p phpslot]
+       [-u ftpusername] [-c cacheenabler|cacheenabler-legacy|supercache|redis|fastcgicache]
+       [-p phpslot]
 
   -d  domain name without www. (required)
   -e  WordPress admin email address (required)
@@ -20,8 +21,9 @@ Usage: $me -d yourdomain.com -e admin@yourdomain.com [-s y|n|le|led|lelive|leliv
       staging cert, lelive or lelived = Letsencrypt live cert; led and
       lelived make HTTPS the default (Letsencrypt needs LETSENCRYPT_DETECT='y')
   -u  FTP username, required when Pure-FTPd is enabled (password auto generated)
-  -c  cache: cacheenabler (default), supercache, redis or fastcgicache
-      (fastcgicache needs WP_FASTCGI_CACHE='y')
+  -c  cache: cacheenabler (latest Cache Enabler, default), cacheenabler-legacy
+      (Cache Enabler 1.4.9, default when CACHE_ENABLER_LEGACY_CACHE='y'),
+      supercache, redis or fastcgicache (needs WP_FASTCGI_CACHE='y')
   -p  PHP-FPM slot for the site i.e. 74 or 7.4, default the primary PHP
 
   other settings come from variables:

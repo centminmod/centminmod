@@ -6172,10 +6172,12 @@
 #WP_PHPSLOT='74'
 
 # WordPress Cache Enabler Query String
-# Cache Enabler plugin cache query string inclusion/exclusion
+# No longer used: menu 22 Cache Enabler sites always cache a query made only of
+# tracking parameters (utm_*, fbclid, gclid...) as the page without them, and send
+# any other query to PHP. 'y' only prints a notice.
 # Reference: https://community.centminmod.com/posts/85893/
 # Git History: Added 2020-09-01 (428b3b72)
-#WPCLI_CE_QUERYSTRING_INCLUDED='n'  
+#WPCLI_CE_QUERYSTRING_INCLUDED='n'
 
 # WordPress Super Cache Plugin
 # Install WordPress Super Cache plugin
@@ -6184,11 +6186,13 @@
 #WPCLI_SUPERCACHEPLUGIN='n'  
 
 # Cache Enabler Legacy Cache
-# Cache Enabler 1.4.9 includes query strings, 1.5.1 excludes them
-# 'y' = version 1.4.9 (includes query strings)
-# 'n' = version 1.5.1 (excludes query strings)
-# Git History: Added 2020-10-14 (9f7c82a4)
-#CACHE_ENABLER_LEGACY_CACHE='y'
+# Cache Enabler version for menu 22 and nvwp sites that don't pick one with
+# CMWP_CACHE=cacheenabler|cacheenabler-legacy or nvwp -c:
+# 'n' = latest Cache Enabler from WordPress.org (default)
+# 'y' = Cache Enabler 1.4.9 (2020, unmaintained), blocked from plugin updates
+# Move a 1.4.9 site to the latest version with: centmin-cli.sh wpcache migrate domain.com
+# Git History: Added 2020-10-14 (9f7c82a4), default 'n' since 141.00beta01
+#CACHE_ENABLER_LEGACY_CACHE='n'
 
 ################################################################################
 # 46. LET'S ENCRYPT SETTINGS
