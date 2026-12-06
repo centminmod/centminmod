@@ -28,7 +28,13 @@ webroot_checks() {
   # Acme.sh configuration file
   ACME_CONF_FILE="/root/.acme.sh/${WEBROOT_DOMAIN}/${WEBROOT_DOMAIN}.conf"
   ACME_CONF_FILE_ECC="/root/.acme.sh/${WEBROOT_DOMAIN}_ecc/${WEBROOT_DOMAIN}.conf"
-  
+  # an ECDSA only cert has no RSA conf: check its ECC conf instead, else this
+  # hook fails and acme.sh aborts the ECDSA cert issue or renewal
+  if [[ ! -f "$ACME_CONF_FILE" && -f "$ACME_CONF_FILE_ECC" ]]; then
+    ACME_CONF_FILE="$ACME_CONF_FILE_ECC"
+    ACME_CONF_FILE_ECC=""
+  fi
+
   # Nginx configuration file
   NGINX_CONF_FILE="/usr/local/nginx/conf/conf.d/${WEBROOT_DOMAIN}.ssl.conf"
 
@@ -57,7 +63,7 @@ webroot_checks() {
     fi
   
     # Check if the paths match
-    if [[ "$LE_WEBROOT" != "$NGINX_ROOT_PATH" ]] && [[ "$LE_WEBROOT" != 'dns_cf' ]]; then
+    if [[ "$LE_WEBROOT" != "$NGINX_ROOT_PATH" ]] && [[ "$LE_WEBROOT" != dns_* ]]; then
       echo "Error: The root paths in the acme.sh and nginx configurations do not match. Updating the acme.sh configuration..."
       # Make a backup of the original acme.sh configuration
       if [[ "$CHECK_MODE" = 'liverun' ]]; then
