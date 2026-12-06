@@ -174,7 +174,7 @@ nginx_deprecate_httptwo_param_fix() {
 # (menu 2, menu 22) drop it from LISTENOPT and DEDI_LISTEN_HTTPS_V6 and get
 # "http2 on;" ($HTTPTWO_ON) instead. Safe to call more than once. Existing vhosts
 # are migrated by nginx_deprecate_httptwo_param() during nginx upgrades.
-# Same function in tools/nv.sh, tools/nvwp.sh and addons/acmetool.sh.
+# Same function in tools/nv.sh and addons/acmetool.sh.
 nginx_httptwo_directive() {
   if [[ "$(nginx -v 2>&1 | awk -F '/' '{print $2}' | awk '{print $1}' | awk -F '.' '{printf "%d%03d%03d\n", $1, $2, $3}')" -ge '1025001' ]]; then
     if [[ "$LISTENOPT" = *http2* ]]; then

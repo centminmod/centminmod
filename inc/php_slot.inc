@@ -333,7 +333,8 @@ wp_php_select() {
   choice=${WP_PHPSLOT:-}
   # 7.4 means slot 74, as for phpslot switch and remove
   [[ "$choice" =~ ^([78])\.([0-9])$ ]] && choice=${BASH_REMATCH[1]}${BASH_REMATCH[2]}
-  if [[ -z "$choice" && -n "$list" && -t 0 ]]; then
+  # menu 22 without prompts (WP_NONINTERACTIVE='y') takes the slot from WP_PHPSLOT only
+  if [[ -z "$choice" && -n "$list" && -t 0 && "$WP_NONINTERACTIVE" != [yY] ]]; then
     echo "PHP-FPM slots:$list"
     read -ep "PHP for this WordPress site - enter a slot number, or press Enter for the primary PHP: " choice
   fi

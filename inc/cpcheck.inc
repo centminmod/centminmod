@@ -3369,6 +3369,12 @@ nvcheck() {
     ln -s "${SCRIPT_DIR}/tools/nv.sh" /usr/bin/nv
     chmod +x /usr/bin/nv
   fi
+  # nvwp: centmin.sh menu 22 WordPress vhost without prompts
+  if [[ ! -h /usr/bin/nvwp && -f "${SCRIPT_DIR}/tools/nvwp.sh" ]]; then
+    rm -rf /usr/bin/nvwp
+    ln -s "${SCRIPT_DIR}/tools/nvwp.sh" /usr/bin/nvwp
+    chmod +x /usr/bin/nvwp
+  fi
 }
 
 brotli_rpm_notice() {
@@ -4349,7 +4355,7 @@ for my $p (keys %active) {
     }
 }
 open $manifest, '>', "$work/changes" or die "cannot create manifest\n";
-my @sources = qw(inc/wpsetup.inc inc/wpsetup-fastcgi-cache.inc tools/regen_wpsecure.sh tools/nvwp.sh tools/wp-cache-enabler-generate.sh);
+my @sources = qw(inc/wpsetup.inc tools/regen_wpsecure.sh tools/wp-cache-enabler-generate.sh);
 my %source = map { $_ => readfile("$repo/$_") // '' } @sources;
 sub heredoc {
     my ($file, $target, $delimiter) = @_;
@@ -4386,7 +4392,7 @@ sub unslot {
     return $s;
 }
 my $map_path = "$conf/wpfastcgi_cache_map.conf";
-my $map_new = render(heredoc('inc/wpsetup-fastcgi-cache.inc', 'wpfastcgi_cache_map.conf', 'FCD'), {});
+my $map_new = render(heredoc('inc/wpsetup.inc', 'wpfastcgi_cache_map.conf', 'FCD'), {});
 my $map_old = $map_new;
 $map_old =~ s/^\s*~\^\/\(\?:\[\^\/\?\]\+\/\)\*wp-json[^\n]*$/    ~^\/wp-json                       1;/m;
 $map_old =~ s/^\s*~\^\/\(\?:\[\^\/\?\]\+\/\)\*\[\.\]well-known[^\n]*\n//m;
@@ -4404,7 +4410,7 @@ if (defined $map_live) {
         }
     } else { note("skip $map_path: customized map or map include"); }
 }
-my $php_template = heredoc('inc/wpsetup-fastcgi-cache.inc', '/php-fastcgicache.conf', 'HFF');
+my $php_template = heredoc('inc/wpsetup.inc', '/php-fastcgicache.conf', 'HFF');
 for my $p (sort keys %active) {
     next unless $p =~ m{^\Q$conf\E/wpincludes/([a-zA-Z0-9.-]+)/php-fastcgicache\.conf$};
     my $s = live($p); next unless defined $s;
@@ -4559,11 +4565,10 @@ sub vhost_match {
     my $actual = vhost_norm($s);
     my $redirect = "server {\nreturn 302 https://$vars->{vhostname}\$request_uri;\nroot /home/nginx/domains/$vars->{vhostname}/public;\ninclude $conf/staticfiles.conf;\n}";
     $actual =~ s/^\Q$redirect\E\n//;
-    for my $file (@sources[0,1]) {
+    for my $file ($sources[0]) {
         for my $delimiter (qw(ENSS ESS END)) {
             my $body = heredoc($file, 'conf.d/', $delimiter); next unless length $body;
             for my $cache (qw(supercache enabler redis fastcgi)) {
-                next if $cache eq 'fastcgi' && $file ne $sources[1];
                 my $t = render($body, $vars);
                 if ($cache ne 'supercache') {
                     $t =~ s/^(\s*)include ([^\n]*\/wpsupercache_[^\n]*;)/$1#$2/m;
@@ -4642,7 +4647,7 @@ sub dependency_ok {
             'php-rediscache.conf' => ['inc/wpsetup.inc', 'php-rediscache.conf', 'HFF'],
             "wpsupercache_$vars->{vhostname}.conf" => ['inc/wpsetup.inc', '/wpsupercache_', 'EFF'],
             "wpcacheenabler_$vars->{vhostname}.conf" => ['inc/wpsetup.inc', '/wpcacheenabler_', 'HFA'],
-            "wpfastcgicache_include_$vars->{vhostname}.conf" => ['inc/wpsetup-fastcgi-cache.inc', '/wpfastcgicache_include_', 'FCC']);
+            "wpfastcgicache_include_$vars->{vhostname}.conf" => ['inc/wpsetup.inc', '/wpfastcgicache_include_', 'FCC']);
         my $expected_path = $base eq 'php-rediscache.conf' ? "$conf/$base" : "$conf/wpincludes/$vars->{vhostname}/$base";
         if ($p eq $expected_path && (my $spec = $templates{$base})) {
             my $stock = render(heredoc(@$spec), $vars);

@@ -109,6 +109,157 @@ wp_php_preflight() {
   return 1
 }
 
+# menu 22 without prompts (centmin-cli.sh addwpvhost, tools/nvwp.sh): with
+# WP_NONINTERACTIVE='y' each answer comes from a variable instead of a prompt
+#   CMWP_DOMAIN           domain name without www. (required)
+#   CMWP_EMAIL            WordPress admin email address (required)
+#   CMWP_SSL              y = self-signed SSL (default), n = no SSL, or a Letsencrypt
+#                         certificate (needs LETSENCRYPT_DETECT='y'): le or led staging,
+#                         lelive or lelived live; led and lelived make HTTPS the default
+#   CMWP_CACHE            cacheenabler (default), supercache, redis or fastcgicache
+#                         (fastcgicache needs WP_FASTCGI_CACHE='y')
+#   CMWP_FTPUSER          FTP username (required when PUREFTPD_DISABLED='n')
+#   CMWP_FTPPASS          FTP password, empty = auto generated
+#   CMWP_ADMINUSER        WordPress admin username and password, both empty = auto generated
+#   CMWP_ADMINPASS
+#   CMWP_DISPLAYNAME      WordPress admin display name, empty = none
+#   CMWP_SUBDIR           install WordPress in this subdirectory i.e. blog, empty = none
+#   CMWP_WPLOGIN_PROTECT  y = wp-login.php password protection (default), n = none
+#   CMWP_EXCLUDE_MOBILE   y = mobile and tablet visitors skip the page cache (default), n = cached
+#   CMWP_THEME_RESPONSIVE n (default), CMWP_CLASSIC_EDITOR y (default),
+#   CMWP_AUTOPTIMIZE_GZIP y (default), CMWP_LAZYLOAD y (default)
+#   WP_PHPSLOT            PHP-FPM slot for the site (inc/php_slot.inc), empty = primary PHP
+wp_noninteractive() {
+  [[ "$WP_NONINTERACTIVE" = [yY] ]]
+}
+
+# wp_ask <variable> <prompt> <answer without prompts> [prompt default] [hide]
+wp_ask() {
+  if wp_noninteractive; then
+    printf -v "$1" '%s' "$3"
+    if [[ -n "${5:-}" ]]; then echo "${2}(hidden)"; else echo "$2$3"; fi
+  elif [[ -n "${4:-}" ]]; then
+    read -ep "$2" -i "$4" "$1"
+  else
+    read -ep "$2" "$1"
+  fi
+}
+
+# y when the value is set, n when empty
+wp_yn() {
+  if [[ -n "$1" ]]; then echo y; else echo n; fi
+}
+
+# an answer that a prompt would ask for again is fatal without prompts
+wp_ask_fail() {
+  wp_noninteractive || return 0
+  echo "Error: $1"
+  echo "aborting WordPress vhost creation"
+  exit 1
+}
+
+# check the answers before menu 22 changes anything
+wp_noninteractive_check() {
+  local v err=()
+  [[ -n "$CMWP_DOMAIN" && "$CMWP_DOMAIN" != *[[:space:]/]* ]] || err+=("CMWP_DOMAIN='$CMWP_DOMAIN' is not a domain name")
+  [[ ! -d "/home/nginx/domains/$CMWP_DOMAIN" ]] || err+=("/home/nginx/domains/$CMWP_DOMAIN already exists")
+  [[ -n "$CMWP_EMAIL" ]] || err+=("CMWP_EMAIL is empty")
+  case "${CMWP_SSL:=y}" in
+    n|y) cmwp_leopt='' ;;
+    le) cmwp_leopt=1 ;;
+    led) cmwp_leopt=2 ;;
+    lelive) cmwp_leopt=3 ;;
+    lelived) cmwp_leopt=4 ;;
+    *) err+=("CMWP_SSL='$CMWP_SSL' is not y, n, le, led, lelive or lelived") ;;
+  esac
+  if [[ "$CMWP_SSL" != n && "$NGINX_VHOSTSSL" != [yY] ]]; then
+    err+=("CMWP_SSL='$CMWP_SSL' needs NGINX_VHOSTSSL='y'")
+  fi
+  if [[ "$CMWP_SSL" = le* ]] && [[ "$LETSENCRYPT_DETECT" != [yY] || ! -f "${SCRIPT_DIR}/addons/acmetool.sh" ]]; then
+    err+=("CMWP_SSL='$CMWP_SSL' needs LETSENCRYPT_DETECT='y'")
+  fi
+  [[ "${CMWP_CACHE:=cacheenabler}" =~ ^(cacheenabler|supercache|redis|fastcgicache)$ ]] || err+=("CMWP_CACHE='$CMWP_CACHE' is not cacheenabler, supercache, redis or fastcgicache")
+  if [[ "$PUREFTPD_DISABLED" = [nN] && -z "$CMWP_FTPUSER" ]]; then
+    err+=("CMWP_FTPUSER is empty")
+  fi
+  if [[ -n "$CMWP_ADMINUSER" && -z "$CMWP_ADMINPASS" ]] || [[ -z "$CMWP_ADMINUSER" && -n "$CMWP_ADMINPASS" ]]; then
+    err+=("set both CMWP_ADMINUSER and CMWP_ADMINPASS, or neither")
+  fi
+  if [[ -n "$CMWP_SUBDIR" && ! "${CMWP_SUBDIR#/}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+    err+=("CMWP_SUBDIR='$CMWP_SUBDIR' is not a single directory name")
+  fi
+  for v in CMWP_WPLOGIN_PROTECT CMWP_EXCLUDE_MOBILE CMWP_THEME_RESPONSIVE CMWP_CLASSIC_EDITOR CMWP_AUTOPTIMIZE_GZIP CMWP_LAZYLOAD; do
+    [[ -z "${!v}" || "${!v}" = [yYnN] ]] || err+=("$v='${!v}' is not y or n")
+  done
+  (( ${#err[@]} == 0 )) && return 0
+  printf 'Error: %s\n' "${err[@]}"
+  echo "aborting WordPress vhost creation: nothing was changed"
+  exit 1
+}
+
+fastcgicache_zonesetup() {
+  FASTCGICACHE_TOTALMEM=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+  if [[ "$FASTCGICACHE_TOTALMEM" -le '1048576' ]]; then
+    FASTCGICACHE_MEMSIZE=20
+    FASTCGICACHE_MAXSIZE=30
+    FASTCGICACHE_LOADERFILES=500
+    FASTCGICACHE_LOADERTHRESHOLD=1000
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '1048576' && "$FASTCGICACHE_TOTALMEM" -le '2097152' ]]; then
+    FASTCGICACHE_MEMSIZE=30
+    FASTCGICACHE_MAXSIZE=60
+    FASTCGICACHE_LOADERFILES=1000
+    FASTCGICACHE_LOADERTHRESHOLD=2000
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '2097152' && "$FASTCGICACHE_TOTALMEM" -le '3145728' ]]; then
+    FASTCGICACHE_MEMSIZE=45
+    FASTCGICACHE_MAXSIZE=90
+    FASTCGICACHE_LOADERFILES=1000
+    FASTCGICACHE_LOADERTHRESHOLD=2000
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '3145728' && "$FASTCGICACHE_TOTALMEM" -le '4194304' ]]; then
+    FASTCGICACHE_MEMSIZE=60
+    FASTCGICACHE_MAXSIZE=120
+    FASTCGICACHE_LOADERFILES=1000
+    FASTCGICACHE_LOADERTHRESHOLD=2000
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '4194304' && "$FASTCGICACHE_TOTALMEM" -le '8388608' ]]; then
+    FASTCGICACHE_MEMSIZE=90
+    FASTCGICACHE_MAXSIZE=180
+    FASTCGICACHE_LOADERFILES=1000
+    FASTCGICACHE_LOADERTHRESHOLD=2000
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '8388608' && "$FASTCGICACHE_TOTALMEM" -le '16777216' ]]; then
+    FASTCGICACHE_MEMSIZE=120
+    FASTCGICACHE_MAXSIZE=240
+    FASTCGICACHE_LOADERFILES=1000
+    FASTCGICACHE_LOADERTHRESHOLD=2000
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '16777216' && "$FASTCGICACHE_TOTALMEM" -le '33554432' ]]; then
+    FASTCGICACHE_MEMSIZE=180
+    FASTCGICACHE_MAXSIZE=360
+    FASTCGICACHE_LOADERFILES=1000
+    FASTCGICACHE_LOADERTHRESHOLD=2000
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '33554432' && "$FASTCGICACHE_TOTALMEM" -le '67108864' ]]; then
+    FASTCGICACHE_MEMSIZE=240
+    FASTCGICACHE_MAXSIZE=480
+    FASTCGICACHE_LOADERFILES=1000
+    FASTCGICACHE_LOADERTHRESHOLD=2000
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '67108864' && "$FASTCGICACHE_TOTALMEM" -le '134217728' ]]; then
+    FASTCGICACHE_MEMSIZE=300
+    FASTCGICACHE_MAXSIZE=600
+    FASTCGICACHE_LOADERFILES=1000
+    FASTCGICACHE_LOADERTHRESHOLD=2000
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '134217728' && "$FASTCGICACHE_TOTALMEM" -le '268435456' ]]; then
+    FASTCGICACHE_MEMSIZE=450
+    FASTCGICACHE_MAXSIZE=900
+    FASTCGICACHE_LOADERFILES=1000
+    FASTCGICACHE_LOADERTHRESHOLD=2000
+  elif [[ "$FASTCGICACHE_TOTALMEM" -gt '268435456' ]]; then
+    FASTCGICACHE_MEMSIZE=600
+    FASTCGICACHE_MAXSIZE=1200
+    FASTCGICACHE_LOADERFILES=1000
+    FASTCGICACHE_LOADERTHRESHOLD=2000
+  fi
+cat >> "/usr/local/nginx/conf/wpfastcgi_cache_path_includes.conf"<<FCD
+fastcgi_cache_path  /home/fastcgicache_wp/${fastcgicache_name} levels=1:2 keys_zone=$fastcgicache_name:${FASTCGICACHE_MEMSIZE}m inactive=1h max_size=${FASTCGICACHE_MAXSIZE}m loader_files=${FASTCGICACHE_LOADERFILES} loader_threshold=${FASTCGICACHE_LOADERTHRESHOLD};
+FCD
+}
+
 wpinstall() {
     if [ ! -f /usr/bin/wp ]; then
       cecho "------------------------------------------------------------" $boldgreen
@@ -225,10 +376,10 @@ if [[ "$CHECKMYSQL_PING" -ne '0' ]]; then
   echo "!!  Error: MariaDB MySQL Server is not running  !!"
   echo "Please make sure MariaDB MySQL Server is running first"
   echo "aborting centmin.sh menu option 22 run..."
-  exit
+  exit 1
 fi
 echo
-read -ep "Do you want to continue with Nginx vhost site creation ? [y/n] " dovhost_continue
+wp_ask dovhost_continue "Do you want to continue with Nginx vhost site creation ? [y/n] " y
 echo
 
 if [[ "$dovhost_continue" != [yY] ]]; then
@@ -446,6 +597,9 @@ fi
 }
 
 wpacctsetup() {
+if wp_noninteractive; then
+  wp_noninteractive_check
+fi
 # PHP-FPM slots (inc/php_slot.inc): pick the PHP for this site before the preflight checks it
 declare -F wp_php_select >/dev/null && { wp_php_select || return 1; }
 wp_php_preflight || return 1
@@ -555,7 +709,7 @@ echo
 
 wpinfo_notice
 
-read -ep "Enter vhost domain name you want to add (without www. prefix): " vhostname
+wp_ask vhostname "Enter vhost domain name you want to add (without www. prefix): " "$CMWP_DOMAIN"
 
    # if checkidn_vhost = 0 then internationalized domain name
    checkidn_vhost=$(echo $vhostname | idn | grep '^xn--' >/dev/null 2>&1; echo $?)
@@ -588,6 +742,7 @@ TESTVHOST=$(echo $vhostname | grep '/')
 while [[ "$TESTVHOST" ]]; do
   echo "!! only domain.com or subdomain.domain.com supported !!"
   echo "   subdirectory is not supported right now"
+  wp_ask_fail "CMWP_DOMAIN='$vhostname' is not a domain name"
   read -ep "re-enter vhost domain name you want to add (without www. prefix): " vhostname
   TESTVHOST=$(echo $vhostname | grep '/')
   echo
@@ -596,9 +751,9 @@ done
 
 if [[ "$NGINX_VHOSTSSL" = [yY] ]]; then
   echo
-  read -ep "Create a self-signed SSL certificate Nginx vhost? [y/n]: " vhostssl
+  wp_ask vhostssl "Create a self-signed SSL certificate Nginx vhost? [y/n]: " "$([[ "$CMWP_SSL" = n ]] && echo n || echo y)"
   if [[ -f "${SCRIPT_DIR}/addons/acmetool.sh" && "$LETSENCRYPT_DETECT" = [yY] ]]; then
-    read -ep "Get Letsencrypt SSL certificate Nginx vhost? [y/n]: " vhostssl_le
+    wp_ask vhostssl_le "Get Letsencrypt SSL certificate Nginx vhost? [y/n]: " "$(wp_yn "$cmwp_leopt")"
     if [[ "$vhostssl_le" = [yY] ]]; then
       echo
       echo "You have 4 options: "
@@ -606,7 +761,7 @@ if [[ "$NGINX_VHOSTSSL" = [yY] ]]; then
       echo "2. issue staging test cert with HTTPS default (untrusted)"
       echo "3. issue live cert with HTTP + HTTPS (trusted)"
       echo "4. issue live cert with HTTPS default (trusted)"
-      read -ep "Enter option number 1-4: " vhostssl_opt
+      wp_ask vhostssl_opt "Enter option number 1-4: " "$cmwp_leopt"
       if [[ "$vhostssl_opt" = '1' ]]; then
         vhostssl='le'
       elif [[ "$vhostssl_opt" = '2' ]]; then
@@ -644,7 +799,7 @@ if [[ "$vhostssl" = 'invalidopt' ]]; then
 fi
 
 echo "Theme Setup: "
-read -ep "Install CyberChimps Responsive Theme (cyberchimps.com/responsive-theme/) [y/n]: " -i n responsivetheme
+wp_ask responsivetheme "Install CyberChimps Responsive Theme (cyberchimps.com/responsive-theme/) [y/n]: " "${CMWP_THEME_RESPONSIVE:-n}" n
 
 echo
 echo "Wordpress Setup: "
@@ -652,13 +807,13 @@ echo
 echo "Not a fan of Gutenberg Editor ? You can switch to Classic Editor"
 echo "If you run into Gutenberg Editor issues, you can later switch to"
 echo "the Classic Editor https://wordpress.org/plugins/classic-editor/"
-read -ep "Install Classic Editor Wordpress Plugin ? [y/n]: " -i y wpclassic_editor
+wp_ask wpclassic_editor "Install Classic Editor Wordpress Plugin ? [y/n]: " "${CMWP_CLASSIC_EDITOR:-y}" y
 
 echo
 echo "Autoptimize WP Plugin is installed by default. Do you want to install"
 echo "companion Autoptimize Gzip Plugin to precompresses js/css optimized files"
 echo "details at https://community.centminmod.com/threads/15314/"
-read -ep "Install Autoptimize Gzip Companion Wordpress Plugin ? [y/n]: " -i y wpautoptimize_gzip
+wp_ask wpautoptimize_gzip "Install Autoptimize Gzip Companion Wordpress Plugin ? [y/n]: " "${CMWP_AUTOPTIMIZE_GZIP:-y}" y
 
 if [[ "$wpautoptimize_gzip" = [yY] ]]; then
   WP_AUTOPTIMIZE_GZIP='y'
@@ -666,19 +821,19 @@ fi
 
 echo
 echo "Google Native LazyLoad Plugin https://wordpress.org/plugins/native-lazyload/"
-read -ep "Install Google Native LazyLoad Plugin ? [y/n]: " -i y wp_google_lazyload
+wp_ask wp_google_lazyload "Install Google Native LazyLoad Plugin ? [y/n]: " "${CMWP_LAZYLOAD:-y}" y
 
 echo
-read -ep "Set custom WP Admin Display Name ? [y/n]: " setdisplayname
+wp_ask setdisplayname "Set custom WP Admin Display Name ? [y/n]: " "$(wp_yn "$CMWP_DISPLAYNAME")"
 if [[ "$setdisplayname" = [yY] ]]; then
-  read -ep "Enter Custom WP Admin Display Name: " displayname
+  wp_ask displayname "Enter Custom WP Admin Display Name: " "$CMWP_DISPLAYNAME"
   WPADMIN_DISPLAYNAME=$displayname
 fi
-read -ep "Install Wordpress in subdirectory /blog ? [y/n]: " wpsubdirinstall
+wp_ask wpsubdirinstall "Install Wordpress in subdirectory /blog ? [y/n]: " "$(wp_yn "$CMWP_SUBDIR")"
 
 if [[ "$wpsubdirinstall" = [yY] ]]; then
   SUBDIR_INSTALL=y
-  read -ep "Enter subdirectory name i.e. /blog enter = blog ? : " wpsubdir_value
+  wp_ask wpsubdir_value "Enter subdirectory name i.e. /blog enter = blog ? : " "${CMWP_SUBDIR#/}"
   WPSUBDIR="/$wpsubdir_value"
   SUBDIR_INCLUDE="include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsecure_${vhostname}.conf;"
   NONSUBDIR_INCLUDE=""
@@ -689,8 +844,8 @@ elif [[ "$wpsubdirinstall" != [yY] ]]; then
   NONSUBDIR_INCLUDE="include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsecure_${vhostname}.conf;"
 fi
 
-read -ep "Disable Auto Generated WP Admin Username / Password ? [y/n]: " disableautogen
-read -ep "Disable wp-login.php password protection ? (less security) [y/n]: " disablepwdprotect
+wp_ask disableautogen "Disable Auto Generated WP Admin Username / Password ? [y/n]: " "$(wp_yn "$CMWP_ADMINUSER")"
+wp_ask disablepwdprotect "Disable wp-login.php password protection ? (less security) [y/n]: " "$([[ "$CMWP_WPLOGIN_PROTECT" = [nN] ]] && echo y || echo n)"
 
 if [[ "$disableautogen" = [yY] ]]; then
   if [ ! -f /usr/sbin/cracklib-check ]; then
@@ -702,8 +857,8 @@ if [[ "$disableautogen" = [yY] ]]; then
   cecho "--------------------------" $boldgreen
   cecho "Please choose a stronger Username/Password Combination" $boldyellow
   echo
-  read -ep "Enter desired WP Admin Username: " WPADMINUSER
-  read -ep "Enter desired WP Admin Password: " WPADMINPASS
+  wp_ask WPADMINUSER "Enter desired WP Admin Username: " "$CMWP_ADMINUSER"
+  wp_ask WPADMINPASS "Enter desired WP Admin Password: " "$CMWP_ADMINPASS" '' hide
 
   CHECKWPADMINPASSWD="$(cracklib-check <<<"$WPADMINPASS")"
   okay="$(awk -F': ' '{ print $2}' <<<"$CHECKWPADMINPASSWD")"
@@ -713,13 +868,14 @@ if [[ "$disableautogen" = [yY] ]]; then
     cecho "!! do not use short passwords !! " $boldyellow
     cecho "!! do not use simplistic passwords !! " $boldyellow
     echo
+    wp_ask_fail "CMWP_ADMINPASS failed the cracklib-check password strength check"
     read -ep "Re-Enter desired WP Admin Password: " WPADMINPASS
     CHECKWPADMINPASSWD="$(cracklib-check <<<"$WPADMINPASS")"
     okay="$(awk -F': ' '{ print $2}' <<<"$CHECKWPADMINPASSWD")"
   done
 fi
 
-read -ep "Enter email address for Admin User for Wordpress Installation: " WPADMINEMAIL
+wp_ask WPADMINEMAIL "Enter email address for Admin User for Wordpress Installation: " "$CMWP_EMAIL"
 
 # check if nginx server is compiled with default redis nginx modules, 
 # otherwise hide redis cache option if nginx server is missing 
@@ -730,6 +886,12 @@ if [[ "$(echo $CHECKFOR_REDISMODULES | grep -o 'ngx_cache_purge')" = 'ngx_cache_
 else
   redis_ngx_exists='n'
 fi
+# fastcgi_cache is opt-in (WP_FASTCGI_CACHE='y'), and its purge location needs ngx_cache_purge
+if [[ "$WP_FASTCGI_CACHE" = [yY] && "$(echo $CHECKFOR_REDISMODULES | grep -o 'ngx_cache_purge')" = 'ngx_cache_purge' ]]; then
+  fastcgi_ngx_exists='y'
+else
+  fastcgi_ngx_exists='n'
+fi
 
 echo
 cecho "Default is to install KeyCDN WP Cache Enabler Plugin" $boldyellow
@@ -739,31 +901,44 @@ if [[ "$redis_ngx_exists" = [yY] ]]; then
 else
   cecho "!! Redis cache not available - no redis nginx modules detected !!" $boldyellow
 fi
+if [[ "$fastcgi_ngx_exists" = [yY] ]]; then
+  cecho "Fastcgi_cache (PHP-FPM) will have best performance" $boldyellow
+elif [[ "$WP_FASTCGI_CACHE" = [yY] ]]; then
+  cecho "!! Fastcgi_cache (PHP-FPM) not available - no ngx_cache_purge nginx module detected !!" $boldyellow
+fi
 cecho "You can select which caching method to use below:" $boldyellow
 echo
 
 cecho "--------------------------------------------------------" $boldyellow
 cecho "        Wordpress Caching               " $boldgreen
 cecho "--------------------------------------------------------" $boldyellow
-if [[ "$WP_FASTCGI_CACHE" = [yY] ]]; then
-  if [[ "$redis_ngx_exists" = [yY] ]]; then
-PS3='--------------------------------------------------------
-Enter option [ 1 - 4 ] '
-select_wpcache_opts=("KeyCDN Cache Enabler" "Redis Nginx Level Caching" "Wordpress Super Cache" "Fastcgi_cache (PHP-FPM)")
-  else
-PS3='--------------------------------------------------------
-Enter option [ 1 - 3 ] '
-select_wpcache_opts=("KeyCDN Cache Enabler" "Wordpress Super Cache" "Fastcgi_cache (PHP-FPM)")
-  fi
-elif [[ "$redis_ngx_exists" = [yY] ]]; then
-PS3='--------------------------------------------------------
-Enter option [ 1 - 3 ] '
-select_wpcache_opts=("KeyCDN Cache Enabler" "Redis Nginx Level Caching" "Wordpress Super Cache")
-else
-PS3='--------------------------------------------------------
-Enter option [ 1 - 2 ] '
-select_wpcache_opts=("KeyCDN Cache Enabler" "Wordpress Super Cache")
+select_wpcache_opts=("KeyCDN Cache Enabler")
+if [[ "$redis_ngx_exists" = [yY] ]]; then
+  select_wpcache_opts+=("Redis Nginx Level Caching")
 fi
+select_wpcache_opts+=("Wordpress Super Cache")
+if [[ "$fastcgi_ngx_exists" = [yY] ]]; then
+  select_wpcache_opts+=("Fastcgi_cache (PHP-FPM)")
+fi
+PS3="--------------------------------------------------------
+Enter option [ 1 - ${#select_wpcache_opts[@]} ] "
+if wp_noninteractive; then
+  case "$CMWP_CACHE" in
+    cacheenabler) wpscache='n' ;;
+    supercache) wpscache='y' ;;
+    redis)
+      [[ "$redis_ngx_exists" = [yY] ]] || wp_ask_fail "CMWP_CACHE=redis needs the redis nginx modules"
+      wpscache='redis'
+      ;;
+    fastcgicache)
+      [[ "$fastcgi_ngx_exists" = [yY] ]] || wp_ask_fail "CMWP_CACHE=fastcgicache needs WP_FASTCGI_CACHE='y' and the ngx_cache_purge nginx module"
+      wpscache='fastcgicache'
+      ;;
+  esac
+  echo
+  echo "cache: $CMWP_CACHE [wpscache=$wpscache]"
+  echo
+else
 select optwp in "${select_wpcache_opts[@]}"; do
 case $optwp in
   "KeyCDN Cache Enabler" )
@@ -791,13 +966,7 @@ case $optwp in
     break
     ;;
   "Fastcgi_cache (PHP-FPM)" )
-    if [[ "$redis_ngx_exists" = [yY] && "$WP_FASTCGI_CACHE" = [yY] ]]; then
-      wpscache='fastcgicache'
-    elif [[ "$redis_ngx_exists" = [nN] && "$WP_FASTCGI_CACHE" = [yY] ]]; then
-      wpscache='fastcgicache'
-    else
-      wpscache='n'  
-    fi
+    wpscache='fastcgicache'
     wpcache_option=$REPLY
     echo
     echo "you selected option $wpcache_option (Fastcgi_cache PHP-FPM) [wpscache=$wpscache]"
@@ -806,27 +975,19 @@ case $optwp in
     ;;
   * )
     echo
-    if [[ "$WP_FASTCGI_CACHE" = [yY] ]]; then
-      if [[ "$redis_ngx_exists" = [yY] ]]; then
-        echo "Valid options are 1 - 4"
-      else
-        echo "Valid options are 1 - 3"
-      fi
-    elif [[ "$redis_ngx_exists" = [yY] ]]; then
-      echo "Valid options are 1 - 3"
-    else
-      echo "Valid options are 1 - 2"
-    fi
+    echo "Valid options are 1 - ${#select_wpcache_opts[@]}"
     echo
     ;;
 esac
 done
+fi
 
 TESTEMAIL=$(echo "${WPADMINEMAIL}" |  grep '^[a-zA-Z0-9._%+-]*@[a-zA-Z0-9-]*[\.[a-zA-Z0-9]*]*[a-zA-Z0-9]$')
 # echo "$TESTEMAIL"
 while [[ "$TESTEMAIL" = "" ]]; do
   echo
   echo "!! make sure email address is valid and typed correctly !!"
+  wp_ask_fail "CMWP_EMAIL='$WPADMINEMAIL' is not a valid email address"
   read -ep "Enter email address for Wordpress Installation: " WPADMINEMAIL
   TESTEMAIL=$(echo "${WPADMINEMAIL}" |  grep '^[a-zA-Z0-9._%+-]*@[a-zA-Z0-9-]*[\.[a-zA-Z0-9]*]*[a-zA-Z0-9]$')
   echo
@@ -839,13 +1000,13 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
   if [ ! -f /usr/bin/pwgen ]; then
     yum -y -q install pwgen
   fi  
-  read -ep "Create FTP username for vhost domain (enter username): " ftpuser
-  read -ep "Do you want to auto generate FTP password (recommended) [y/n]: " autogenpass
+  wp_ask ftpuser "Create FTP username for vhost domain (enter username): " "$CMWP_FTPUSER"
+  wp_ask autogenpass "Do you want to auto generate FTP password (recommended) [y/n]: " "$([[ -n "$CMWP_FTPPASS" ]] && echo n || echo y)"
 
   if [[ "$autogenpass" = [yY] ]]; then
     ftppass=$(pwgen -1cnys 27)
   else
-    read -ep "Create FTP password for $ftpuser (enter password): " ftppass
+    wp_ask ftppass "Create FTP password for $ftpuser (enter password): " "$CMWP_FTPPASS" '' hide
   
     # simple password strength check
     # utilise http://cracklib.sourceforge.net/ too
@@ -857,6 +1018,7 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
       echo "!! do not use short passwords !! "
       echo "!! do not use simplistic passwords !! "
       echo
+      wp_ask_fail "CMWP_FTPPASS failed the cracklib-check password strength check"
       read -ep "re-enter FTP password for $ftpuser (enter password): " ftppass
       CHECKPASSWD="$(cracklib-check <<<"$ftppass")"
       okay="$(awk -F': ' '{ print $2}' <<<"$CHECKPASSWD")"
@@ -963,6 +1125,267 @@ fi
 # create wp super cache's included php config file php-wpsc.conf
 \cp -f /usr/local/nginx/conf/php.conf /usr/local/nginx/conf/php-wpsc.conf
 sed -i "s|fastcgi_param  SERVER_NAME        \$server_name;|fastcgi_param  SERVER_NAME        \$http_host;|" /usr/local/nginx/conf/php-wpsc.conf
+
+if [[ "$wpscache" = 'fastcgicache' ]]; then
+################################################################################
+# create fastcgi_cache included files
+
+# create separate fastcgi_cache storage directories per nginx vhostname
+fastcgicache_name=$(echo $vhostname | sed -e 's|\.||g' -e 's|\-||g')
+mkdir -p /home/fastcgicache_wp/${fastcgicache_name}
+chown -R nginx: /home/fastcgicache_wp/${fastcgicache_name}
+chmod 1777 /home/fastcgicache_wp/${fastcgicache_name}
+
+cat > "/usr/local/nginx/conf/wpincludes/${vhostname}/wpfastcgicache_include_${vhostname}.conf"<<FCC
+# Block nginx-help log from public viewing
+location ~* /wp-content/uploads/nginx-helper/ { deny all; }
+
+# fastcgi_cache
+set \$no_wpfastcgicache 0;
+
+# POST requests and urls with a query string should always go to PHP
+if (\$request_method = POST) {
+  set \$no_wpfastcgicache 1;
+  set \$skip_reason "\${skip_reason}-POST";
+}
+
+if (\$query_string != "") {
+  set \$no_wpfastcgicache 1;
+  set \$skip_reason "\${skip_reason}-QueryString";
+}
+
+if (\$wpfcgi_request_nocache) {
+  set \$skip_reason "\${skip_reason}-XMLHttpRequest";
+}
+
+if (\$wpfcgi_nocachecookie) {
+  set \$skip_reason "\${skip_reason}-Cookie";
+}
+
+if (\$wpfcgi_nocacheuri) {
+  set \$skip_reason "\${skip_reason}-URI";
+}
+
+if (\$arg_preview) {   
+  set \$no_wpfastcgicache 1;
+  set \$skip_reason "\${skip_reason}-Preview";
+}  
+
+# exclude mobile devices from redis caching
+if (\$wpfcgi_cache_mobile = 1) { set \$no_wpfastcgicache 1; }
+
+# bypass cache for woocommerce
+if (\$arg_add-to-cart != "") { set \$no_wpfastcgicache 1; set \$skip_reason "\${skip_reason}-Woocommerce"; }
+if (\$arg_wc-api != "") { set \$no_wpfastcgicache 1; set \$skip_reason "\${skip_reason}-Woocommerce"; }
+
+## bypass cache for empty woocommerce carts
+#if (\$cookie_woocommerce_items_in_cart != "0") { 
+#  set \$no_wpfastcgicache 1;
+#  set \$skip_reason "\${skip_reason}-Woocommerce";
+#}
+
+# Add trailing slash to */wp-admin requests.
+rewrite /wp-admin\$ \$scheme://\$host\$uri/ permanent;
+
+# strip gclid/fbclid query strings from urls via a
+# 302 redirect to url without the query strings
+if (\$wpfcgi_ignorearg) {
+  rewrite ^ \$uri? redirect;
+}
+
+# Centmin Mod Nginx has nginx_cache_purge module
+# added https://centminmod.com/nginx.html
+    location ~ /purge(/.*) {
+    fastcgi_cache_purge $fastcgicache_name "\$scheme\$request_method\$host\$1";
+    return 200;
+    allow 127.0.0.1;
+    deny all;
+}
+FCC
+
+fastcgicache_zonesetup
+# cat >> "/usr/local/nginx/conf/wpfastcgi_cache_path_includes.conf"<<FCD
+# fastcgi_cache_path  /home/fastcgicache_wp/${fastcgicache_name} levels=1:2 keys_zone=$fastcgicache_name:30m inactive=1h max_size=60m loader_files=1000 loader_threshold=2000;
+# FCD
+
+cat > "/usr/local/nginx/conf/wpfastcgi_cache_map.conf"<<FCD
+upstream wpfcgi_cache_php {
+  zone upstream_wpfcgicache 64k;
+  keepalive 4;
+  #least_conn;
+  server 127.0.0.1:9000;
+}
+
+map \$http_x_requested_with \$wpfcgi_request_nocache {
+    default        0;
+    XMLHttpRequest 1;
+}
+
+map \$http_user_agent \$wpfcgi_cache_mobile {
+    default                                      0;
+    include /usr/local/nginx/conf/wpfastcgi_cache_map_include_mobile.conf;
+    ~*(iPad|iPhone|Android|IEMobile|Blackberry)  1;
+    "~*Firefox.*Mobile"                          1;
+    "~*ipod.*mobile"                             1;
+    "~*Opera\ Mini"                              1;
+    "~*Opera\ Mobile"                            1;
+    "~*Mobile"                                   1;
+    "~*Tablet"                                   1;
+    "~*Kindle"                                   1;
+    "~*Windows\ Phone"                           1;
+}
+
+map \$http_cookie \$wpfcgi_nocachecookie {
+     default                                0;
+     include /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocachecookie.conf;
+    ~*[a-z0-9]+_items_in_cart                1;
+    ~*amazon_Login_state_cache               1;
+    ~*comment_author                         1;
+    ~*comment_author_email_                  1;
+    ~*edd_items_in_cart                      1;
+    ~*ips4_IPSSessionFront                   1;
+    ~*ips4_member_id                         1;
+    ~*joomla_                                1;
+    ~*joomla_[a-zA-Z0-9_]+                   1;
+    ~*member_id                              1;
+    ~*no_cache                               1;
+    ~*nocache                                1;
+    ~*PHPSESSID                              1;
+    ~*PrestaShop-[a-zA-Z0-9]+                1;
+    ~*sid_admin_                             1;
+    ~*sid_admin_                             1;
+    ~*sid_customer_                          1;
+    ~*sid_customer_                          1;
+    ~*wc_session_cookie_HASH                 1;
+    ~*woocommerce_                           1;
+    ~*wordpress_                             1;
+    ~*wp-postpass                            1;
+    ~*wp_woocommerce_                        1;
+    ~*wp_woocommerce_session_[a-zA-Z0-9]+    1;
+    ~*wptouch_switch_toggle                  1;
+    ~*xf_dbtech_security_session             1;
+    ~*xf_fbUid                               1;
+    ~*xf_logged_in                           1;
+    ~*xf_style_id                            1;
+    ~*xf_tfa_trust                           1;
+    ~*xf_user                                1;
+    ~*wc-api                                 1;
+}
+
+map \$request_uri \$wpfcgi_nocacheuri {
+    default                          0;
+    include /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocacheuri.conf;
+    ~*magento_admin                  1;
+    ~*magento_login                  1;
+    ~^(.*sitemap.*\.xml)             1;
+    ~^/(admin.php)\$                 1;
+    ~^/(cron.php)\$                  1;
+    ~^/(deferred.php)\$              1;
+    ~^/(pstat.php)\$                 1;
+    ~^/add-to-cart=                  1;
+    ~^/addons                        1;
+    ~^/admin                         1;
+    ~^/administrator                 1;
+    ~^/backend                       1;
+    ~^/captcha                       1;
+    ~^/cart/                         1;
+    ~^/checkout/                     1;
+    ~^/component/banners             1;
+    ~^/component/contact             1;
+    ~^/component/mailto              1;
+    ~^/component/socialconnect       1;
+    ~^/component/user                1;
+    ~^/component/users               1;
+    ~^/customer                      1;
+    ~^/customer-dashboard/           1;
+    ~^/dispatch=checkout.cart        1;
+    ~^/dispatch=checkout.checkout    1;
+    ~^/feed/                         1;
+    ~^/login                         1;
+    ~^/login.php                     1;
+    ~^/lost-password                 1;
+    ~^/munin                         1;
+    ~^/my-account/                   1;
+    ~^/ngx_pagespeed_beacon          1;
+    ~^/register                      1;
+    ~^/shop/checkout/                1;
+    ~^/signin                        1;
+    ~^/signup                        1;
+    ~^/store/checkout/               1;
+    ~^/two-step                      1;
+    ~^/ucp.php                       1;
+    ~^/validate-field                1;
+    ~^/wc-api=                       1;
+    ~^/wp-admin/                     1;
+    ~^/wp-comments-popup.php         1;
+    ~^/(?:[^/?]+/)*wp-json(?:/|[?]|\$) 1;
+    ~^/(?:[^/?]+/)*[.]well-known/oauth-(?:protected-resource|authorization-server)(?:[?]|\$) 1;
+    ~^/wp-links-opml.php             1;
+    ~^/wp-locations.php              1;
+    ~^/wp-login.php                  1;
+    ~^/wp-mail.php                   1;
+    ~^/wp-register.php               1;
+    ~^/xmlrpc.php                    1;
+}
+
+map \$args \$wpfcgi_ignorearg {
+    default             0;
+    ~*fbclid            1;
+    ~*gclid             1;
+    ~*utm               1;
+}
+
+map \$remote_addr \$fastcgi_debug {
+  default 0;
+  include /usr/local/nginx/conf/wpfastcgi_cache_map_debug.conf;
+  # YOUR_ISP_IP_ADDR 1;
+}
+FCD
+
+echo "touch /usr/local/nginx/conf/wpfastcgi_cache_map_debug.conf"
+touch /usr/local/nginx/conf/wpfastcgi_cache_map_debug.conf
+if [ -s /usr/local/nginx/conf/wpfastcgi_cache_map_debug.conf ]; then
+  echo "# example format for allowing specific IPs to view fastcgi_cache related headers" >> /usr/local/nginx/conf/wpfastcgi_cache_map_debug.conf
+  echo "#YOURISP_IPADDRESS   1;" >> /usr/local/nginx/conf/wpfastcgi_cache_map_debug.conf
+  echo "#YOURSERVER_IPADDRESS 1;" >> /usr/local/nginx/conf/wpfastcgi_cache_map_debug.conf
+fi
+
+echo "touch /usr/local/nginx/conf/wpfastcgi_cache_map_include_mobile.conf"
+touch /usr/local/nginx/conf/wpfastcgi_cache_map_include_mobile.conf
+if [ -s /usr/local/nginx/conf/wpfastcgi_cache_map_include_mobile.conf ]; then
+  echo "# example format to specify HTTP User Agents which bypass fastcgi_cache" >> /usr/local/nginx/conf/wpfastcgi_cache_map_include_mobile.conf
+  echo "# "~*Opera\ Mobile"    1;" >> /usr/local/nginx/conf/wpfastcgi_cache_map_include_mobile.conf
+fi
+
+echo "touch /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocachecookie.conf"
+touch /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocachecookie.conf
+if [ -s /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocachecookie.conf ]; then
+  echo "# example format to specify cookie names which bypass fastcgi_cache" >> /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocachecookie.conf
+  echo "# ~*cookiename    1;" >> /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocachecookie.conf
+fi
+
+echo "touch /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocacheuri.conf"
+touch /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocacheuri.conf
+if [ -s /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocacheuri.conf ]; then
+  echo "# example format to specify which urls bypass fastcgi_cache" >> /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocacheuri.conf
+  echo "# ~^/privatedir     1;" >> /usr/local/nginx/conf/wpfastcgi_cache_map_include_nocacheuri.conf
+fi
+
+WPFASTCGICACHEPATH_INCLUDECHECK=$(grep '/usr/local/nginx/conf/wpfastcgi_cache_path_includes.conf' /usr/local/nginx/conf/nginx.conf)
+  if [[ -z "$WPFASTCGICACHEPATH_INCLUDECHECK" ]]; then
+    echo
+    echo "include file /usr/local/nginx/conf/wpfastcgi_cache_path_includes.conf add to nginx.conf"
+      sed -i 's|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;\ninclude \/usr\/local\/nginx\/conf\/wpfastcgi_cache_path_includes.conf;|g' /usr/local/nginx/conf/nginx.conf
+  fi
+
+WPFASTCGICACHEMAP_INCLUDECHECK=$(grep '/usr/local/nginx/conf/wpfastcgi_cache_map.conf' /usr/local/nginx/conf/nginx.conf)
+  if [[ -z "$WPFASTCGICACHEMAP_INCLUDECHECK" ]]; then
+    echo
+    echo "include file /usr/local/nginx/conf/wpfastcgi_cache_map.conf add to nginx.conf"
+      sed -i 's|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;\ninclude \/usr\/local\/nginx\/conf\/wpfastcgi_cache_map.conf;|g' /usr/local/nginx/conf/nginx.conf
+  fi
+
+fi # wpscache=fastcgicache
 
 ################################################################################
 # create wp enable enabler included files https://community.centminmod.com/posts/21220/
@@ -1078,6 +1501,150 @@ WPCACHEENABLERMAP_INCLUDECHECK=$(grep '/usr/local/nginx/conf/wpcacheenabler_map.
     echo "include file /usr/local/nginx/conf/wpcacheenabler_map.conf add to nginx.conf"
       sed -i 's|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;|\/usr\/local\/nginx\/conf\/fastcgi_param_https_map.conf;\ninclude \/usr\/local\/nginx\/conf\/wpcacheenabler_map.conf;|g' /usr/local/nginx/conf/nginx.conf
   fi
+
+if [[ "$wpscache" = 'fastcgicache' ]]; then
+################################################################################
+# create nginx level fastcgi_cache included php config file php-fastcgicache.conf
+
+cat > "/usr/local/nginx/conf/wpincludes/${vhostname}/php-fastcgicache.conf"<<HFF
+location ~ [^/]\.php(/|\$) {
+  include /usr/local/nginx/conf/503include-only.conf;
+    fastcgi_split_path_info ^(.+?\.php)(/.*)\$;
+    if (!-f \$document_root\$fastcgi_script_name) {
+        return 404;
+    }
+
+    fastcgi_pass    wpfcgi_cache_php;
+    keepalive_requests 200;
+    #fastcgi_pass   127.0.0.1:9000;
+    #fastcgi_pass   unix:${PHP_PID_PATHDIR}/php-fpm.sock;
+    fastcgi_index  index.php;
+    #fastcgi_param  SCRIPT_FILENAME  \$document_root\$fastcgi_script_name;
+    fastcgi_param  SCRIPT_FILENAME    \$request_filename;
+    #fastcgi_param PHP_ADMIN_VALUE open_basedir=\$document_root/:/usr/local/lib/php/:/tmp/;
+
+### fastcgi_cache start ###
+
+    #set \$wpfcgi_wosession "";
+    #if (\$http_cookie ~* "wp_woocommerce_session_[^=]*=([^%]+)%7C") {
+    #  set \$wpfcgi_wosession wp_woocommerce_session_\$1;
+    #}
+    #if (\$no_wpfastcgicache = 0 ) {
+    #  more_clear_headers "Set-Cookie*";
+    #  set \$wpfcgi_wosession "";
+    #}
+
+fastcgi_cache_methods GET;
+fastcgi_cache_key       "\$scheme\$request_method\$host\$request_uri\$normalized_encoding";
+#fastcgi_cache_key       "\$scheme\$request_method\$host\$request_uri\$normalized_encoding\$wpfcgi_wosession";
+fastcgi_cache_lock         on;
+# off by default: TCP PHP-FPM stalled ~45 ms per request with it on, and it is
+# the precondition for PHP CVE-2026-129289 (PHP-FPM request smuggling)
+#fastcgi_keep_conn          on;
+fastcgi_cache_lock_age     5s;
+fastcgi_cache_lock_timeout 5s;
+fastcgi_cache_use_stale    error timeout invalid_header updating http_500;
+# Set-Cookie is not ignored: a response that sets a cookie is never cached,
+# so one visitor's cookie (a plugin session, for example) can't be replayed
+# to others from the cache
+fastcgi_ignore_headers     Cache-Control Expires;
+fastcgi_cache              $fastcgicache_name;
+fastcgi_no_cache           \$no_wpfastcgicache \$wpfcgi_nocachecookie \$wpfcgi_nocacheuri \$wpfcgi_request_nocache \$http_authorization;
+fastcgi_cache_bypass       \$no_wpfastcgicache \$wpfcgi_nocachecookie \$wpfcgi_nocacheuri \$wpfcgi_request_nocache \$http_authorization;
+fastcgi_cache_valid        200 15m;
+fastcgi_cache_valid        301 302 15m;
+fastcgi_cache_valid        303 304 15m;
+fastcgi_cache_valid        404 1m;
+#add_header X-Fpm-Cache    \$upstream_cache_status;
+if (\$fastcgi_debug) {
+ # https://nginx.org/en/docs/http/ngx_http_upstream_module.html#variables
+ add_header X-Processing-Time \$request_time always;
+ add_header X-Request-ID      \$request_id always;
+ add_header X-FpmCache        \$upstream_cache_status;
+ add_header X-FpmCache-Skip   \$skip_reason;
+ add_header X-FpmCache-Upstream-Connect  \$upstream_connect_time;
+  add_header X-FpmCache-Upstream-Response \$upstream_response_time;
+}
+### fastcgi_cache end ###
+
+# might shave 200+ ms off PHP requests
+# which don't pass on a content length header
+# slightly faster page response time at the
+# expense of throughput / scalability
+#sendfile on;
+#tcp_nopush off;
+#keepalive_requests 0;
+
+fastcgi_connect_timeout 360s;
+fastcgi_send_timeout 360s;
+fastcgi_read_timeout 360s;
+fastcgi_buffer_size 32k;
+fastcgi_buffers 512 32k;
+fastcgi_busy_buffers_size 1m;
+fastcgi_temp_file_write_size 4m;
+fastcgi_max_temp_file_size 4m;
+fastcgi_intercept_errors off;
+
+# next 3 lines when uncommented / enabled
+# allow Nginx to handle uploads which then 
+# passes back the completed upload to PHP
+#fastcgi_pass_request_body off;
+#client_body_in_file_only clean;
+#fastcgi_param  REQUEST_BODY_FILE  \$request_body_file;
+
+#new .04+ map method
+fastcgi_param HTTPS \$server_https;
+
+# comment out PATH_TRANSLATED line if /usr/local/lib/php.ini sets following:
+# cgi.fix_pathinfo=0 
+# as of centminmod v1.2.3-eva2000.01 default is set to cgi.fix_pathinfo=1
+
+fastcgi_param  PATH_INFO          \$fastcgi_path_info;
+fastcgi_param  PATH_TRANSLATED    \$document_root\$fastcgi_path_info;
+
+fastcgi_param  QUERY_STRING       \$query_string;
+fastcgi_param  REQUEST_METHOD     \$request_method;
+fastcgi_param  CONTENT_TYPE       \$content_type;
+fastcgi_param  CONTENT_LENGTH     \$content_length;
+
+fastcgi_param  SCRIPT_NAME        \$fastcgi_script_name;
+fastcgi_param  REQUEST_URI        \$request_uri;
+fastcgi_param  DOCUMENT_URI       \$document_uri;
+fastcgi_param  DOCUMENT_ROOT      \$document_root;
+fastcgi_param  SERVER_PROTOCOL    \$server_protocol;
+fastcgi_param  REQUEST_SCHEME     \$scheme;
+fastcgi_param  HTTPS              \$https if_not_empty;
+fastcgi_param  HTTP_PROXY         "";
+
+fastcgi_param  GATEWAY_INTERFACE  CGI/1.1;
+fastcgi_param  SERVER_SOFTWARE    nginx/\$nginx_version;
+
+fastcgi_param  REMOTE_ADDR        \$remote_addr;
+fastcgi_param  REMOTE_PORT        \$remote_port;
+fastcgi_param  SERVER_ADDR        \$server_addr;
+fastcgi_param  SERVER_PORT        \$server_port;
+fastcgi_param  SERVER_NAME        \$server_name;
+
+# Set php-fpm geoip variables
+fastcgi_param GEOIP_COUNTRY_CODE \$geoip_country_code;
+fastcgi_param GEOIP_COUNTRY_CODE3 \$geoip_country_code3;
+fastcgi_param GEOIP_COUNTRY_NAME \$geoip_country_name;
+fastcgi_param GEOIP_CITY_COUNTRY_CODE \$geoip_city_country_code;
+fastcgi_param GEOIP_CITY_COUNTRY_CODE3 \$geoip_city_country_code3;
+fastcgi_param GEOIP_CITY_COUNTRY_NAME \$geoip_city_country_name;
+fastcgi_param GEOIP_REGION \$geoip_region;
+fastcgi_param GEOIP_CITY \$geoip_city;
+fastcgi_param GEOIP_POSTAL_CODE \$geoip_postal_code;
+fastcgi_param GEOIP_CITY_CONTINENT_CODE \$geoip_city_continent_code;
+fastcgi_param GEOIP_LATITUDE \$geoip_latitude;
+fastcgi_param GEOIP_LONGITUDE \$geoip_longitude;
+
+# PHP only, required if PHP was built with --enable-force-cgi-redirect
+fastcgi_param  REDIRECT_STATUS    200;
+
+                   }
+HFF
+fi # wpscache=fastcgicache
 
 ################################################################################
 # create nginx level redis cache included php config file php-rediscache.conf
@@ -1578,6 +2145,7 @@ server {
   #include /usr/local/nginx/conf/cloudflare.conf;
   include /usr/local/nginx/conf/503include-main.conf;
 
+  #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpfastcgicache_include_${vhostname}.conf;
   #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf;
   include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsupercache_${vhostname}.conf;
   # https://community.centminmod.com/posts/18828/
@@ -1727,6 +2295,7 @@ server {
   #include /usr/local/nginx/conf/cloudflare.conf;
   include /usr/local/nginx/conf/503include-main.conf;
 
+  #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpfastcgicache_include_${vhostname}.conf;
   #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf;
   include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsupercache_${vhostname}.conf;
   # https://community.centminmod.com/posts/18828/
@@ -1852,6 +2421,7 @@ server {
   #include /usr/local/nginx/conf/cloudflare.conf;
   include /usr/local/nginx/conf/503include-main.conf;
 
+  #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpfastcgicache_include_${vhostname}.conf;
   #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf;
   include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsupercache_${vhostname}.conf;
   # https://community.centminmod.com/posts/18828/
@@ -2778,16 +3348,21 @@ if [[ -d "/home/nginx/domains/${vhostname}/public" ]]; then
   elif [[ "$wpscache" = 'redis' ]]; then
     cecho "Setup Wordpress + Redis Nginx Level Cache for $vhostname" $boldyellow
     installredisserver
+  elif [[ "$wpscache" = 'fastcgicache' ]]; then
+    cecho "Setup Wordpress + Fastcgi_cache PHP-FPM for $vhostname" $boldyellow
   fi
   cecho "------------------------------------------------------------" $boldgreen
 
-  if [[ "$wpscache" = [nN] || "$wpscache" = 'redis' ]]; then
+  if [[ "$wpscache" = [nN] || "$wpscache" = 'redis' || "$wpscache" = 'fastcgicache' ]]; then
     echo
     echo "Using full static page caching may cause problems for mobile & tablet device"
     echo "visitors depending on your WP themes used so you may want to exclude those"
     echo
-    read -ep "Do you want to exclude mobile/tablet devices from full page caching ? [y/n]: " exclude_mobilecache
+    wp_ask exclude_mobilecache "Do you want to exclude mobile/tablet devices from full page caching ? [y/n]: " "${CMWP_EXCLUDE_MOBILE:-y}"
     if [[ "$exclude_mobilecache" = [nN] ]]; then
+      if [ -f "/usr/local/nginx/conf/wpincludes/${vhostname}/wpfastcgicache_include_${vhostname}.conf" ]; then
+        sed -i "s|^if (\$wpfcgi_cache_mobile = 1) { set \$no_wpfastcgicache 1; }|#if (\$wpfcgi_cache_mobile = 1) { set \$no_wpfastcgicache 1; }|" "/usr/local/nginx/conf/wpincludes/${vhostname}/wpfastcgicache_include_${vhostname}.conf"
+      fi
       if [ -f "/usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf" ]; then
         sed -i "s|^    if (\$cmwpcache_device = mobile) { set \$cache_uri 'nullcache'; }|#    if (\$cmwpcache_device = mobile) { set \$cache_uri 'nullcache'; }|" "/usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf"
       fi
@@ -2809,6 +3384,11 @@ sed -i "s/'wp_';/'${NEWPREFIX}_';/g" wp-config.php
 sed -i "/define( 'DB_COLLATE', '' );/ a\
 /** Enable core updates for minor releases (default) **/\ndefine('DISABLE_WP_CRON', false);\ndefine('WP_AUTO_UPDATE_CORE', 'minor' );\ndefine('WP_POST_REVISIONS', 10 );\ndefine('EMPTY_TRASH_DAYS', 10 );\ndefine('WP_CRON_LOCK_TIMEOUT', 60 );\ndefine('CONCATENATE_SCRIPTS', false);\
 " wp-config.php
+if [[ "$wpscache" = 'fastcgicache' ]]; then
+  sed -i "/define('CONCATENATE_SCRIPTS', false);/ a\
+define( 'RT_WP_NGINX_HELPER_CACHE_PATH','/home/fastcgicache_wp/${fastcgicache_name}');\
+" wp-config.php
+fi
 
 if [[ -z "$(crontab -l 2>&1 | grep '/${vhostname}/wp-cron.php')" ]]; then
     # generate random number of seconds to delay cron start
@@ -2840,7 +3420,7 @@ WUID=$(echo $RANDOM$RANDOM |cut -c1-6)
 \wp db query "UPDATE ${NEWPREFIX}_users SET ID=${WUID} WHERE ID=1; UPDATE ${NEWPREFIX}_usermeta SET user_id=${WUID} WHERE user_id=1" --allow-root
 
 if [[ "$setdisplayname" = [yY] ]]; then
-  \wp user update ${WUID} --display_name=${WPADMIN_DISPLAYNAME} --allow-root
+  \wp user update ${WUID} --display_name="${WPADMIN_DISPLAYNAME}" --allow-root
 fi
 
 # add index on autoload
@@ -3035,6 +3615,32 @@ if [[ "$wpscache" = 'redis' ]]; then
   fi
 fi
 
+# fastcgi_cache: Nginx Helper purges the cache files when posts change
+if [[ "$wpscache" = 'fastcgicache' ]]; then
+  cecho "------------------------------------------------------------" $boldgreen
+  \wp plugin install nginx-helper --activate --allow-root
+  \wp option update rt_wp_nginx_helper_options '{"enable_purge":1,"cache_method":"enable_fastcgi","enable_map":0,"enable_log":0,"enable_stamp":1,"purge_homepage_on_edit":1,"purge_homepage_on_del":1,"purge_archive_on_edit":1,"purge_archive_on_del":1,"purge_archive_on_new_comment":1,"purge_archive_on_deleted_comment":1,"purge_page_on_mod":1,"purge_page_on_new_comment":1,"purge_page_on_deleted_comment":1,"purge_method":"unlink_files","purge_url":"","redis_hostname":"127.0.0.1","redis_port":"6379","redis_prefix":"nginx-cache:"}' --format=json --allow-root
+  \wp option get rt_wp_nginx_helper_options --format=json --allow-root
+  cecho "------------------------------------------------------------" $boldgreen
+  \wp plugin install autoptimize --activate --allow-root
+  \wp option list --search=autoptimize_* --allow-root
+  if [[ "$WP_AUTOPTIMIZE_GZIP" = [yY] ]]; then
+    # https://community.centminmod.com/threads/15314/
+    # https://github.com/centminmod/autoptimize-gzip
+    echo
+    echo "configure autoptimize-gzip https://community.centminmod.com/threads/15314/"
+    mkdir -p "/home/nginx/domains/${vhostname}/public${WPSUBDIR}/wp-content/plugins/autoptimize-gzip"
+    wget -4 -cnv -O "/home/nginx/domains/${vhostname}/public${WPSUBDIR}/wp-content/plugins/autoptimize-gzip/autoptimize-gzip.php" https://github.com/centminmod/autoptimize-gzip/raw/master/autoptimize-gzip.php
+    wget -4 -cnv -O "/home/nginx/domains/${vhostname}/public${WPSUBDIR}/wp-content/plugins/autoptimize-gzip/index.html" https://github.com/centminmod/autoptimize-gzip/raw/master/index.html
+    wget -4 -cnv -O "/home/nginx/domains/${vhostname}/public${WPSUBDIR}/wp-content/plugins/autoptimize-gzip/readme.md" https://github.com/centminmod/autoptimize-gzip/blob/master/readme.md
+    wget -4 -cnv -O "/home/nginx/domains/${vhostname}/public${WPSUBDIR}/wp-content/plugins/autoptimize-gzip/LICENSE" https://github.com/centminmod/autoptimize-gzip/raw/master/LICENSE
+    chown -R nginx:nginx "/home/nginx/domains/${vhostname}/public${WPSUBDIR}/wp-content/plugins/autoptimize-gzip"
+    \wp plugin activate autoptimize-gzip --allow-root
+    \wp plugin status autoptimize-gzip --allow-root
+  fi
+  cecho "------------------------------------------------------------" $boldgreen
+fi
+
 cecho "------------------------------------------------------------" $boldgreen
 \wp plugin install sucuri-scanner --activate --allow-root
 cecho "------------------------------------------------------------" $boldgreen
@@ -3191,6 +3797,24 @@ if [[ "$wpscache" = 'redis' ]]; then
     fi
 fi
 
+# fastcgi_cache uses the same try_files line as redis, and its own php include
+if [[ "$wpscache" = 'fastcgicache' ]]; then
+    if [ -f "/usr/local/nginx/conf/conf.d/${vhostname}.conf" ]; then
+        sed -i "s|^  #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpfastcgicache_include_${vhostname}.conf;|  include /usr/local/nginx/conf/wpincludes/${vhostname}/wpfastcgicache_include_${vhostname}.conf;|" /usr/local/nginx/conf/conf.d/${vhostname}.conf
+        sed -i "s|^  include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsupercache_${vhostname}.conf|  #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsupercache_${vhostname}.conf|" /usr/local/nginx/conf/conf.d/${vhostname}.conf
+        sed -i "s|try_files /wp-content/cache/supercache/\$http_host|#try_files /wp-content/cache/supercache/\$http_host|" /usr/local/nginx/conf/conf.d/${vhostname}.conf
+        sed -i "s|#try_files \$uri \$uri/ ${WPSUBDIR}/index.php?\$args;|try_files \$uri \$uri/ ${WPSUBDIR}/index.php?\$args;|" /usr/local/nginx/conf/conf.d/${vhostname}.conf
+        sed -i "s|include /usr/local/nginx/conf/php-wpsc.conf;|include /usr/local/nginx/conf/wpincludes/${vhostname}/php-fastcgicache.conf;|g" /usr/local/nginx/conf/conf.d/${vhostname}.conf
+    fi
+    if [ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]; then
+        sed -i "s|^  #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpfastcgicache_include_${vhostname}.conf;|  include /usr/local/nginx/conf/wpincludes/${vhostname}/wpfastcgicache_include_${vhostname}.conf;|" /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
+        sed -i "s|^  include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsupercache_${vhostname}.conf|  #include /usr/local/nginx/conf/wpincludes/${vhostname}/wpsupercache_${vhostname}.conf|" /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
+        sed -i "s|try_files /wp-content/cache/supercache/\$http_host|#try_files /wp-content/cache/supercache/\$http_host|" /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
+        sed -i "s|#try_files \$uri \$uri/ ${WPSUBDIR}/index.php?\$args;|try_files \$uri \$uri/ ${WPSUBDIR}/index.php?\$args;|" /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
+        sed -i "s|include /usr/local/nginx/conf/php-wpsc.conf;|include /usr/local/nginx/conf/wpincludes/${vhostname}/php-fastcgicache.conf;|g" /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
+    fi
+fi
+
 if [[ "$wpscache" = [nN] ]]; then
   # cache enabler expiry cronjob setup
     DELAY=$(echo ${RANDOM:0:3})
@@ -3229,6 +3853,14 @@ fi
   cecho "/root/tools/wp_uninstall_${vhostname}.sh" $boldyellow
   cecho "------------------------------------------------------------" $boldgreen
 
+# a fastcgi_cache site also drops its cache zone and cache files, so a new site
+# with the same name does not serve this site's cached pages
+wp_uninstall_fastcgicache=''
+if [[ "$wpscache" = 'fastcgicache' ]]; then
+  wp_uninstall_fastcgicache="sed -i '/ keys_zone=${fastcgicache_name}:/d' /usr/local/nginx/conf/wpfastcgi_cache_path_includes.conf
+rm -rf /home/fastcgicache_wp/${fastcgicache_name}"
+fi
+
 cat > "/root/tools/wp_uninstall_${vhostname}.sh" <<END
 #!/bin/bash
 echo "-------------------------------------------------------------------------"
@@ -3257,11 +3889,14 @@ rm -rf /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.csr
 rm -rf /usr/local/nginx/conf/ssl/${vhostname}
 rm -rf /usr/local/nginx/conf/wpincludes/${vhostname}/rediscache_${vhostname}.conf
 rm -rf /usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf
+rm -rf /usr/local/nginx/conf/wpincludes/${vhostname}/wpfastcgicache_include_${vhostname}.conf
+rm -rf /usr/local/nginx/conf/wpincludes/${vhostname}/php-fastcgicache.conf
 rm -rf /usr/local/nginx/conf/wpincludes/${vhostname}/wpinfo.sh
 rm -rf /root/.acme.sh/${vhostname}
 rm -rf /root/.acme.sh/${vhostname}_ecc
 rm -rf /usr/local/nginx/conf/acmevhostbackup/${vhostname}.ssl.conf-acmebackup-*
 rm -rf /usr/local/nginx/conf/acmevhostbackup/${vhostname}.conf-backup-removal-https-default-*
+${wp_uninstall_fastcgicache}
 crontab -l > cronjoblist
 sed -i "/wp_updater_${vhostname}.sh/d" cronjoblist
 sed -i "/\/${vhostname}\/wp-cron.php/d" cronjoblist
@@ -3728,6 +4363,29 @@ elif [[ "$wpscache" = 'redis' ]]; then
   19. Analytics > Settings > configure your Google Analytics UA Code" $boldyellow
   fi
   cecho "------------------------------------------------------------" $boldgreen
+elif [[ "$wpscache" = 'fastcgicache' ]]; then
+  cecho "  1. Enable Permalinks (DO NOT use links with .html extensions for performance reasons) i.e. /%post_id%/%postname%/
+  2. Settings Menu > Nginx Helper set options and hit Save All Changes
+  3. Settings Menu > Autoptimize Main Tab set options and hit Save Changes
+  4. Settings Menu > Autoptimize Extra Tab set options and hit Save Changes"
+  if [[ "$WPPLUGINS_ALL" = [yY] ]]; then
+  cecho "5. WP Security Menu > Settings > Check All except Enable Live Traffic tool and hit Update settings
+  6. Settings Menu > Updates Notifier and setup your notify email address and cronjob (save and test button to check)
+  7. Settings Mnenu > Autoptimize and check Optimize HTML, JavaScript and CSS options (show advanced settings)
+  8. Settings Menu > Limit Login Attempts and configure as desired or leave as defaults
+  9. Sucuri Security Menu and top left click Generate API key for your domain/email and configure your Settings tab
+  10. WP-Optimize Menu and configure as needed
+  11. Memory Usage Menu > Settings and adjust accordingly
+  12. GTmetrix Menu > setup and register your GTmetrix Account and API Key
+  13. go-newrelic plugin installed but not activated read https://wordpress.org/plugins/go-newrelic/installation/
+  14. Tools > P3 Plugin Profiler > Start Scan to profile all your plugins
+  15. Plugins > Query Monitor is disabled by default, enable to check MySQL query stats
+  16. Plugins > DB Cache Reloaded disabled by default unsure if works with Wordpress 4.x ?
+  17. Seo Menu (Yoast SEO) > configure accordingly
+  18. Settings > UpdraftPlus Backups > Settings set file/database backup intervals & optional backup to remote storage
+  19. Analytics > Settings > configure your Google Analytics UA Code" $boldyellow
+  fi
+  cecho "------------------------------------------------------------" $boldgreen
 fi
 } 2>&1 | tee /tmp/setupwp.log
 if [ -f /usr/sbin/sendmail ]; then
@@ -3863,6 +4521,7 @@ cecho "vhost for $vhostname already exists" $boldwhite
 cecho "/home/nginx/domains/$vhostname already exists" $boldwhite
 cecho "-------------------------------------------------------------" $boldyellow
 echo ""
+return 1
 
 fi
 

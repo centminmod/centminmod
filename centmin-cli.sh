@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='565'
+SCRIPT_INCREMENTVER='566'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -1751,7 +1751,6 @@ source "${SCRIPT_DIR}/inc/siegeinstall.inc"
 source "${SCRIPT_DIR}/inc/python_install.inc"
 source "${SCRIPT_DIR}/inc/nginx_addvhost.inc"
 source "${SCRIPT_DIR}/inc/wpsetup.inc"
-source "${SCRIPT_DIR}/inc/wpsetup-fastcgi-cache.inc"
 source "${SCRIPT_DIR}/inc/mariadb_upgrade.inc"
 source "${SCRIPT_DIR}/inc/mariadb_upgrade53.inc"
 source "${SCRIPT_DIR}/inc/mariadb_upgrade55.inc"
@@ -4791,11 +4790,7 @@ fi
         CM_MENUOPT=22
         centminlog
         {
-        if [[ "$WP_FASTCGI_CACHE" = [yY] ]]; then
-          fc_wpacctsetup
-        else
-          wpacctsetup
-        fi
+        wpacctsetup
         } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost.log"
         
         ;;        
@@ -4868,6 +4863,20 @@ fi
         
         funct_nginxaddvhost
         
+        ;;
+        addwpvhost)
+        # menu 22: with WP_NONINTERACTIVE='y' the answers come from CMWP_* variables
+        # (inc/wpsetup.inc), as tools/nvwp.sh sets them
+        if [ -f "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost.log" ]; then
+            NEWDT=$(date +"%d%m%y-%H%M%S")
+            mv "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost.log" "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${NEWDT}_wordpress_addvhost.log"
+        fi
+        CM_MENUOPT=22
+        centminlog
+        {
+        wpacctsetup
+        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost.log"
+        exit "${PIPESTATUS[0]}"
         ;;
         nsdsetup)
         
@@ -5223,6 +5232,7 @@ fi
         echo "$0 phpslot ext 74 add redis"
         echo "$0 phpslot ext 74 remove redis"
         echo "$0 compress-update"
+        echo "$0 addwpvhost"
         
         ;;
         esac

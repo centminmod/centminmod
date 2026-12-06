@@ -263,8 +263,8 @@ Notes:
 - **Per vhost instead:** to apply it to some sites only, uncomment
   `include /usr/local/nginx/conf/cloudflare.conf;` in those vhosts instead, then run
   `nginx -t && ngxreload`. To do this for new vhosts automatically, set
-  `VHOSTCTRL_CLOUDFLAREINC='y'` in `custom_config.inc`; centmin.sh menus 2 and 22 and `nv.sh`
-  read it, but `nvwp.sh` run on its own does not.
+  `VHOSTCTRL_CLOUDFLAREINC='y'` in `custom_config.inc`; centmin.sh menus 2 and 22, `nv.sh`
+  and `nvwp.sh` read it.
 - **firewalld servers:** the 12-hour refresh cron is only installed with CSF. When no refresh
   job exists, `realip on` and `realip check` print the cron line to add.
 - **Which header nginx reads:** nginx takes the visitor IP from the last entry of the

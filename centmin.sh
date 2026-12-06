@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='565'
+SCRIPT_INCREMENTVER='566'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -1746,7 +1746,6 @@ source "${SCRIPT_DIR}/inc/siegeinstall.inc"
 source "${SCRIPT_DIR}/inc/python_install.inc"
 source "${SCRIPT_DIR}/inc/nginx_addvhost.inc"
 source "${SCRIPT_DIR}/inc/wpsetup.inc"
-source "${SCRIPT_DIR}/inc/wpsetup-fastcgi-cache.inc"
 source "${SCRIPT_DIR}/inc/mariadb_upgrade.inc"
 source "${SCRIPT_DIR}/inc/mariadb_upgrade53.inc"
 source "${SCRIPT_DIR}/inc/mariadb_upgrade55.inc"
@@ -4819,11 +4818,7 @@ fi
         CM_MENUOPT=22
         centminlog
         {
-        if [[ "$WP_FASTCGI_CACHE" = [yY] ]]; then
-          fc_wpacctsetup
-        else
-          wpacctsetup
-        fi
+        wpacctsetup
         } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost.log"
         
         ;;        

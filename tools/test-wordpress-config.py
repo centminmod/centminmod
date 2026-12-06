@@ -19,9 +19,7 @@ if not __debug__:
 ROOT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
 GENERATORS = (
     "inc/wpsetup.inc",
-    "inc/wpsetup-fastcgi-cache.inc",
     "tools/regen_wpsecure.sh",
-    "tools/nvwp.sh",
     "tools/wp-cache-enabler-generate.sh",
 )
 ENV = {"PATH": os.environ["PATH"], "LC_ALL": "C"}
@@ -68,7 +66,7 @@ def check_templates():
             assert "${WPSUBDIR}" not in output and "\\$uri" not in output, name
         assert len(set(blocks)) == 1, "Generators disagree about discovery routing"
 
-    source = sources["inc/wpsetup-fastcgi-cache.inc"]
+    source = sources["inc/wpsetup.inc"]
     cache_map = render(heredoc(source, "wpfastcgi_cache_map.conf", "FCD"))
     rest = re.search(r"^\s+~(\S*wp-json\S*)\s+1;", cache_map, re.M).group(1)
     oauth = re.search(r"^\s+~(\S*oauth-\S*)\s+1;", cache_map, re.M).group(1)
@@ -90,7 +88,7 @@ def check_templates():
         line = re.search(r"^" + directive + r"\s+([^;]+);", php, re.M).group(1)
         assert "$http_authorization" in line.split(), directive
         assert "$wpfcgi_nocacheuri" in line.split(), directive
-    for name in GENERATORS[:2]:
+    for name in GENERATORS[:1]:
         redis = render(heredoc(sources[name], "rediscache_", "XFF"))
         assert 'if ($request_uri ~ "' + oauth + '") {\n  set $skip_cache 1;\n}' in redis, name
         # Redis EXPIRE takes whole seconds: a duration such as 6h fails and leaves the key with no TTL
@@ -100,9 +98,8 @@ def check_templates():
             php = render(heredoc(sources[name], filename, tag))
             assert "srcache_fetch_skip $skip_cache;" in php and "srcache_store_skip $skip_cache;" in php
     assert "-subdir" not in sources["tools/regen_wpsecure.sh"]
-    assert 'WPSUBDIR=""' in sources["tools/nvwp.sh"]
     assert 'WPSUBDIR=""' in sources["tools/wp-cache-enabler-generate.sh"]
-    print("PASS: Bash syntax, five rendered generators, nested REST/discovery exclusions, cache gates and Redis TTLs")
+    print("PASS: Bash syntax, three rendered generators, nested REST/discovery exclusions, cache gates and Redis TTLs")
 
 
 def executable(path, body):
@@ -150,7 +147,6 @@ def check_php_preflight():
     source = (ROOT / "inc/wpsetup.inc").read_text(encoding="utf-8")
     helper = source.split("wpinstall() {", 1)[0]
     assert "wp_php_preflight || return 1" in source
-    assert "wp_php_preflight || return 1" in (ROOT / "inc/wpsetup-fastcgi-cache.inc").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="cmm-wp-php-") as directory:
         base = Path(directory)
         conf = base / "nginx"
@@ -271,7 +267,7 @@ def installer_cache_vhost(source, vhost, prefix, cache="redis"):
     # Run the actual HTTP-vhost sed expressions without running an installer.
     marker = "if [[ \"$wpscache\" = '" + cache + "' ]]; then\n    if [ -f \"/usr/local/nginx/conf/conf.d/${vhostname}.conf\" ]; then\n"
     branch = source.split(marker, 1)[1].split("    fi\n", 1)[0]
-    return installer_sed(branch, vhost, 7 if cache == "fastcgicache" else 6, WPSUBDIR=prefix)
+    return installer_sed(branch, vhost, 5 if cache == "fastcgicache" else 6, WPSUBDIR=prefix)
 
 
 def check_migration():
@@ -295,7 +291,7 @@ def check_migration():
     assert probe.stdout.split() == ["1" if v else "0" for v in prefixes.values()], \
         list(zip(prefixes, probe.stdout.split()))
     standard = (ROOT / GENERATORS[0]).read_text(encoding="utf-8")
-    fastcgi = (ROOT / GENERATORS[1]).read_text(encoding="utf-8")
+    fastcgi = standard
     # phpslot switch (inc/php_slot.inc): its slot list and its two vhost file rewrites
     slot_source = (ROOT / "inc/php_slot.inc").read_text(encoding="utf-8")
     slot_branches = re.search(r"^PHP_SLOT_BRANCHES='([0-9 ]+)'$", slot_source, re.M).group(1)
