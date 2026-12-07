@@ -1081,6 +1081,7 @@ case $url in
   https://github.com/wp-cli/wp-cli/releases/latest) printf 'https://github.com/wp-cli/wp-cli/releases/tag/v%s' "$FAKE_LATEST"; exit 0 ;;
   https://github.com/wp-cli/wp-cli/releases/download/v*/*) f=$FAKE_SRV/github/${url##*/} ;;
   https://parts.centminmod.com/centminmodparts/wp-cli/*) f=$FAKE_SRV/mirror/${url##*/} ;;
+  https://raw.githubusercontent.com/wp-cli/wp-cli/main/utils/wp-completion.bash) f=$FAKE_SRV/github/${url##*/} ;;
   *) exit 22 ;;
 esac
 [[ -f $f ]] || exit 22
@@ -1229,6 +1230,38 @@ cat "$f" > "$out"
         assert state() == (new, 0o750)
         clean("concurrent")
 
+        # wp-completion.bash (sourced by root's .bash_profile): certificate-checked https download into a
+        # temp file; a failure warns and leaves no file, so install does not add a dangling source line
+        assert "no-check-certificate" not in source.replace(source[source.index("WPCLI_UPDATER_OLD="):
+                                                                   source.index("WPCLI_UPDATER_NEW=")], "")
+        completion = (shell_function(script, "wpcli_curl") + shell_function(script, "wpcli_completion")
+                      + "wpcli_completion\n")
+        comp_dir = base / "completion"
+        comp_file = comp_dir / "wp-completion.bash"
+        for label, served, present, code, words in (
+                ("completion download", "complete -F _wp_complete wp\n", False, 0, "Download done."),
+                ("completion present", None, True, 0, "[found]"),
+                ("completion download fails", None, False, 1, "download failed"),
+                ("completion download empty", "", False, 1, "download failed")):
+            reset()
+            shutil.rmtree(str(comp_dir), ignore_errors=True)
+            comp_dir.mkdir()
+            if present:
+                comp_file.write_text("existing\n", encoding="utf-8")
+            if served is not None:
+                (base / "srv/github/wp-completion.bash").write_text(served, encoding="utf-8")
+            result = shell(completion, WPCLIDIR=str(comp_dir), ipv_forceopt="4", FAKE_LOG=str(log),
+                           FAKE_SRV=str(base / "srv"))
+            assert result.returncode == code and words in result.stdout, (label, result.stdout, result.stderr)
+            names = sorted(p.name for p in comp_dir.iterdir())
+            assert names == (["wp-completion.bash"] if code == 0 else []), (label, names)
+            if code == 0:
+                assert comp_file.read_text(encoding="utf-8") == ("existing\n" if present else served), label
+                assert present or comp_file.stat().st_mode & 0o777 == 0o644, label
+            curls = [line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("curl ")]
+            assert len(curls) == (0 if present else 1), (label, curls)
+            assert all("--proto =https" in line and " -k " not in line for line in curls), (label, curls)
+
         # the wp_updater template: its PATH picks php, a failure skips plugin updates and is not
         # hidden by tee, and wpcli.sh fix-updater writes the same block into older copies
         new_block = re.search(r"^WPCLI_UPDATER_NEW='(.*?)'$", source, re.M | re.S)[1] + "\n"
@@ -1303,7 +1336,7 @@ cat "$f" > "$out"
                        stderr=subprocess.DEVNULL)
         shutil.rmtree(str(base), ignore_errors=True)
     print("PASS: WP-CLI updates: PHP 5.6/7.2.23/7.2.24/8.3, caller PATH php, signature, truncation, startup, "
-          "mirror, pin, lock, file kept on failure, wp_updater exit codes, fix-updater")
+          "mirror, pin, lock, file kept on failure, wp_updater exit codes, fix-updater, wp-completion download")
 
 
 if __name__ == "__main__":
