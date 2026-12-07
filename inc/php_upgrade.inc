@@ -205,6 +205,7 @@ fi
 
 if [[ "$DETECTMEMCACHED" = [yY] ]] || [[ "$DETECTMEMCACHED" = [yY] && ! -f "$PHPEXTDIR_AUTODETECT/memcached.so" ]]; then
     cecho "Auto reinstalling previously detected memcached/memcache php extension" $boldyellow
+    MEMCACHED_REINSTALL_TRIED=y
     funct_memcachedreinstall || return $?
 fi
 
@@ -568,6 +569,8 @@ PHPCURRENTVER=$(php-config --version | cut -d . -f1,2)
 PHPMU_ALPHAVER=$(echo "$phpver")
 
     phpng_download
+    # one memcached build attempt per menu 5 run (the menu loop can run menu 5 again)
+    MEMCACHED_REINSTALL_TRIED=n
     autodetectextensions
     zopcacheupgrade
     #addmysql_legacy
@@ -1218,6 +1221,20 @@ else
         fi
     fi
 fi # overwritephpfpmconf
+
+# funct_memcachedreinstall writes memcached.ini only once memcached.so is built, and the
+# reinstall above needs both a PHP branch change and an existing ini: a build that failed,
+# or a menu 5 run that stopped after zopcacheupgrade removed the ini, would otherwise leave
+# memcached out for good while PHP_MEMCACHED='y'. A memcached.ini whose memcached.so is
+# missing, left by an older failed build, is rebuilt too.
+local memcached_extdir
+memcached_extdir=$(/usr/local/bin/php-config --extension-dir 2>/dev/null)
+if [[ "$PHP_MEMCACHED" = [yY] && "$MEMCACHED_INSTALL" = [yY] && "$PHPMUVER" != 'NGDEBUG' && "$MEMCACHED_REINSTALL_TRIED" != [yY] ]] &&
+   [[ ! -f "${CONFIGSCANDIR}/memcached.ini" || ( "$memcached_extdir" = /* && -d "$memcached_extdir" && ! -f "${memcached_extdir}/memcached.so" ) ]]; then
+    cecho "memcached PHP extension missing with PHP_MEMCACHED='y' - reinstalling memcached" $boldyellow
+    MEMCACHED_REINSTALL_TRIED=y
+    funct_memcachedreinstall || return $?
+fi
 
 zendopcacheextfix
 
