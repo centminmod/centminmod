@@ -207,9 +207,9 @@ wp_noninteractive_check() {
 # (wpfastcgi_cache_map.conf) and tools/wp-cache-enabler-generate.sh
 wp_ce_tracking='fbclid|ref|mc_(?:cid|eid)|utm_(?:source|medium|campaign|term|content|expid)|gclid|fb_(?:action_ids|action_types|source)|age-verified|usqp|cn-reloaded|_ga|_ke'
 
-# 0 when Cache Enabler version $1 is 1.8.0 or newer
+# 0 when Cache Enabler version $1 is 1.8.17 or newer, the first release with the CVE-2026-19253 fix
 wp_ce_version_ok() {
-  [[ "$1" =~ ^[0-9]+(\.[0-9]+)+$ ]] && [[ "$(printf '%s\n' 1.8.0 "$1" | sort -V | head -n1)" = 1.8.0 ]]
+  [[ "$1" =~ ^[0-9]+(\.[0-9]+)+$ ]] && [[ "$(printf '%s\n' 1.8.17 "$1" | sort -V | head -n1)" = 1.8.17 ]]
 }
 
 # Cache Enabler 1.8+ settings for menu 22, run in the WordPress directory. $1 = all for a new
@@ -390,12 +390,14 @@ wpcache_usage() {
 Usage: centmin-cli.sh wpcache migrate domain.com [--dry-run]
        centmin-cli.sh wpcache restore domain.com backupdir
 
-  migrate  update a menu 22 Cache Enabler site to the latest Cache Enabler, with the
-           settings, mu-plugin and nginx include that new menu 22 sites get. The site keeps
-           its own exclusions, expiry, minify and WebP settings. It also repairs a site
-           already on Cache Enabler 1.5+ that has the old menu 22 settings, or one whose
-           menu 22 install left Cache Enabler deactivated. --dry-run shows what it found
-           and would change, and changes nothing
+  migrate  update a menu 22 Cache Enabler site older than 1.8.17 to the latest release (a
+           site on 1.8.17 or newer keeps its version) and give it the settings, mu-plugin
+           and nginx include that new menu 22 sites get. The site keeps its own post, path
+           and cookie exclusions, expiry, minify and WebP settings; its query string
+           exclusion is replaced with menu 22's. It also repairs a site already on Cache
+           Enabler 1.5+ that has the old menu 22 settings, or one whose menu 22 install
+           left Cache Enabler deactivated. --dry-run shows what it found and would change,
+           and changes nothing
   restore  put back the files, settings and plugin states that a migrate run saved in
            backupdir (/root/centminlogs/wpcache/domain.com-DATE)
 EOF
@@ -622,7 +624,7 @@ wpcache_migrate() {
     wpcache_msg "would rewrite $wpc_inc (query string checks before the mobile and POST checks) and turn off open_file_cache in location / of ${wpc_vhosts[*]}"
     [[ "$wpc_bpu" = n ]] || wpcache_msg "would remove Cache Enabler from the Block Specific Plugin Updates list"
     if wp_ce_version_ok "$wpc_ver"; then
-      wpcache_msg "would keep Cache Enabler $wpc_ver (1.8.0 or newer)"
+      wpcache_msg "would keep Cache Enabler $wpc_ver (1.8.17 or newer)"
     else
       wpcache_msg "would update Cache Enabler $wpc_ver to the latest version from WordPress.org"
     fi
@@ -706,7 +708,7 @@ wpcache_migrate() {
     fi
   fi
 
-  # 6. Cache Enabler 1.8+, active
+  # 6. Cache Enabler 1.8.17+, active
   if ! wp_ce_version_ok "$wpc_ver"; then
     wpcache_msg "updating Cache Enabler $wpc_ver to the latest version"
     wpcache_wp transient delete update_plugins --network --allow-root >/dev/null 2>&1
@@ -716,9 +718,10 @@ wpcache_migrate() {
     wpcache_wp plugin activate cache-enabler --allow-root || { wpcache_undo "could not activate Cache Enabler"; return 1; }
   fi
   ver=$(wpcache_wp plugin get cache-enabler --field=version --allow-root 2>/dev/null)
-  wp_ce_version_ok "$ver" || { wpcache_undo "Cache Enabler is '$ver' after the update: menu 22 needs 1.8.0 or newer"; return 1; }
+  wp_ce_version_ok "$ver" || { wpcache_undo "Cache Enabler is '$ver' after the update: menu 22 needs 1.8.17 or newer"; return 1; }
 
-  # 7. one request through the site converts the 1.4.9 settings and writes the new drop-in;
+  # 7. one request through the site: Cache Enabler upgrades its settings on the first load after
+  # an update (often already the WP-CLI read above) and writes the new drop-in, checked below;
   # the query string keeps nginx from serving a cached page instead
   code=$("${wpc_curl[@]}" -o /dev/null -w '%{http_code}' "${wpc_home%/}/?cmwp_ce_migrate=$RANDOM$RANDOM")
   optver=$(wpcache_wp option pluck cache_enabler version --allow-root 2>/dev/null)
@@ -4039,7 +4042,7 @@ if [[ "$wpscache" = [nN] ]]; then
     cecho "Cache Enabler 1.4.9 is unmaintained: it caches pages that set a cookie and lacks the CVE-2026-19253 fix" $boldyellow
     cecho "to update the site to the latest Cache Enabler later, run: centmin-cli.sh wpcache migrate ${vhostname}" $boldyellow
   else
-    # latest Cache Enabler: menu 22 needs 1.8.0 or newer for its setting names
+    # latest Cache Enabler: menu 22 needs 1.8.17 or newer (CVE-2026-19253 fix)
     wp_ce_option=cache_enabler
     wp_ce_ver=''
     if \wp plugin install cache-enabler --activate --allow-root; then

@@ -14,7 +14,7 @@ ARCH_CHECK="$(uname -m)"
 ###############################################################
 # variables
 ###############################################################
-ACMEVER='1.0.99'
+ACMEVER='1.1.0'
 DT=$(date +"%d%m%y-%H%M%S")
 ACMEDEBUG='n'
 ACMEDEBUG_LOG='y'
@@ -33,8 +33,12 @@ ACME_MUSTSTAPLE='n'
 # renew and renewall keep each cert's current key type and size.
 # move existing certs to the defaults with: acmetool.sh keymigrate
 KEYLENGTH='ec-384'
-# every 60 days for auto renewal of SSL certificate
-RENEWDAYS='60'
+# renew certs this many days after issue (acme.sh --days). 30 leaves a
+# 15 day margin on 45 day certs. acme.sh saves the value per cert and its
+# cron renewals reuse it, so an existing cert keeps its old value until
+# acmetool.sh issues it again with --days; the CA's ARI renewal window can
+# still move a renewal earlier
+RENEWDAYS='30'
 
 # https://community.letsencrypt.org/t/the-acme-sh-will-change-default-ca-to-zerossl-on-august-1st-2021/144052
 # set to default CA letsencrypt always

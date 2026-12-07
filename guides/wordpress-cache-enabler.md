@@ -69,10 +69,10 @@ The latest Cache Enabler is the default because 1.4.9:
 - lacks the CVE-2026-19253 fix (Cache Enabler 1.8.17);
 - doesn't clear posts edited through WP-CLI, the REST API or XML-RPC until the daily clear.
 
-Menu 22 needs Cache Enabler 1.8.0 or newer, because it writes 1.8's setting names. If WordPress.org
-serves an older version, or a setting fails, menu 22 deactivates Cache Enabler, so the site runs
-without the page cache instead of caching what it should not. It then prints the command that
-finishes the setup once the cause is fixed:
+Menu 22 needs Cache Enabler 1.8.17 or newer, the first release with the CVE-2026-19253 fix. If
+WordPress.org serves an older version, or a setting fails, menu 22 deactivates Cache Enabler, so
+the site runs without the page cache instead of caching what it should not. It then prints the
+command that finishes the setup once the cause is fixed:
 
 ```
 Error: Cache Enabler 1.8.17 setup failed, the site runs without the page cache
@@ -80,7 +80,9 @@ fix the cause, then run: centmin-cli.sh wpcache migrate domain.com
 ```
 
 A 1.4.9 site prints a reminder of the same command, which
-[moves it to the latest Cache Enabler](#move-a-site-to-the-latest-cache-enabler) later.
+[moves it to the latest Cache Enabler](#move-a-site-to-the-latest-cache-enabler) later. The same
+command updates any other release older than 1.8.17, 1.8.0 to 1.8.16 included; a site already on
+1.8.17 or newer keeps its version.
 
 ## Create a site
 
@@ -260,10 +262,11 @@ settings and nginx include) until you run `wpcache migrate`.
 
 ## Move a site to the latest Cache Enabler
 
-`centmin-cli.sh wpcache migrate` updates a menu 22 Cache Enabler site to the latest Cache Enabler
-and gives it what a new 141.00beta01 site gets: the settings above, the mu-plugin, the current
-nginx include and `open_file_cache off;`. The site keeps its own exclusions, expiry, minify and
-WebP settings. It also repairs:
+`centmin-cli.sh wpcache migrate` updates a menu 22 site on Cache Enabler older than 1.8.17 to the
+latest release and gives it what a new 141.00beta01 site gets: the settings above, the mu-plugin,
+the current nginx include and `open_file_cache off;`. A site already on 1.8.17 or newer keeps its
+version. The site keeps its own post, path and cookie exclusions, expiry, minify and WebP
+settings; its query string exclusion is replaced with menu 22's. It also repairs:
 
 - a site already on Cache Enabler 1.5 or newer that menu 22 set up with the old setting names;
 - a new site whose Cache Enabler setup failed, as described in
@@ -306,8 +309,8 @@ What it does, in order:
 4. Rewrites the include, adds `open_file_cache off;` and runs `nginx -t`.
 5. Removes Cache Enabler from the Block Specific Plugin Updates list, and deactivates that plugin
    if nothing else is on its list.
-6. Updates Cache Enabler, then loads one page of the site so Cache Enabler converts its settings
-   to the 1.8 format.
+6. Updates Cache Enabler when it is older than 1.8.17, then loads one page of the site and checks
+   that Cache Enabler has upgraded its settings and written its drop-in.
 7. Applies the settings, writes the mu-plugin, and adds the lock to the site's WordPress updater.
 8. Reloads the site's PHP-FPM service (its PHP-FPM slot if it has one), clears the cache, reloads
    nginx and checks the result:

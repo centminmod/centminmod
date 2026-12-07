@@ -6190,7 +6190,8 @@
 # CMWP_CACHE=cacheenabler|cacheenabler-legacy or nvwp -c:
 # 'n' = latest Cache Enabler from WordPress.org (default)
 # 'y' = Cache Enabler 1.4.9 (2020, unmaintained), blocked from plugin updates
-# Move a 1.4.9 site to the latest version with: centmin-cli.sh wpcache migrate domain.com
+# Move a 1.4.9 or other pre-1.8.17 site to the latest version with:
+# centmin-cli.sh wpcache migrate domain.com
 # Git History: Added 2020-10-14 (9f7c82a4), default 'n' since 141.00beta01
 #CACHE_ENABLER_LEGACY_CACHE='n'
 
@@ -6231,7 +6232,8 @@
 #   - Works with acmetool, acme.sh, certbot, lego ACME clients
 # PERFORMANCE IMPACT:
 #   - No runtime performance impact (certificates generated/renewed offline)
-#   - Certificate renewals: Automatic every 60 days (cron job)
+#   - Certificate renewals: acmetool.sh Let's Encrypt certs renew about 30 days
+#     after issue (RENEWDAYS, cron job)
 #   - .well-known/acme-challenge/ location adds minimal overhead (rarely accessed)
 # SECURITY IMPLICATIONS:
 #   - Let's Encrypt provides free DV (Domain Validated) certificates
@@ -6247,7 +6249,8 @@
 #   - Recommended: All public-facing websites should use SSL
 #   - Disable if: Using commercial SSL certificates, internal-only sites
 #   - Pair with NGINX_VHOSTSSL='y' for SSL vhost creation
-#   - Setup cron job: Automatic certificate renewal every 60 days
+#   - Setup cron job: Automatic certificate renewal, about 30 days after issue for
+#     acmetool.sh Let's Encrypt certs
 # Related: NGINX_VHOSTSSL, VHOST_CFAUTHORIGINPULL, acmetool.sh addon
 # Reference: https://letsencrypt.org/, https://github.com/acmesh-official/acme.sh
 # Git History: Added with Let's Encrypt integration ~2015-2016

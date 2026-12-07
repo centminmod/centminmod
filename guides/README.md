@@ -250,7 +250,7 @@ How centmin.sh menu 22 sets up Cache Enabler in 141.00beta01, so nginx sends cac
 
 **Use cases covered:**
 - New WordPress sites with the latest Cache Enabler, from menu 22 or `nvwp`
-- Moving existing Cache Enabler 1.4.9 sites to the latest Cache Enabler with `centmin-cli.sh wpcache migrate`
+- Moving existing sites on Cache Enabler older than 1.8.17 (1.4.9 to 1.8.16) to the latest Cache Enabler with `centmin-cli.sh wpcache migrate`
 - Checking why a page was or wasn't served from the cache
 
 **Topics include:**

@@ -840,8 +840,9 @@ def check_cache_enabler():
         result = shell(choose + 'echo "$wpscache $wp_ce_legacy"\n', CMWP_CACHE=cache)
         assert result.returncode == 0 and result.stdout == expected + "\n", (cache, result.stdout, result.stderr)
     version_ok = shell_function(source, "wp_ce_version_ok")
-    for version, allowed in (("1.8.0", True), ("1.8.17", True), ("1.10.0", True), ("2.0.1", True), ("1.7.9", False),
-                             ("1.4.9", False), ("", False), ("1.8.0-beta1", False), ("abc", False)):
+    for version, allowed in (("1.8.0", False), ("1.8.9", False), ("1.8.16", False), ("1.8.17", True), ("1.10.0", True),
+                             ("2.0.1", True), ("1.7.9", False), ("1.4.9", False), ("", False), ("1.8.0-beta1", False),
+                             ("1.8.18-beta1", False), ("abc", False)):
         result = shell(version_ok + 'wp_ce_version_ok "$V"\n', V=version)
         assert (result.returncode == 0) == allowed, version
 
