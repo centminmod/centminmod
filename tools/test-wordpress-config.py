@@ -630,7 +630,319 @@ def check_migration():
     print("PASS: migration defaults, quiet output, private run logs, customizations, backups, rollback and service state")
 
 
+def check_wpcli_update():
+    # addons/wpcli.sh cli-update and the wp_updater template, with a fake php per version, a fake
+    # curl serving local files and a throwaway signing key: never the real /usr/bin/wp or network
+    missing = [c for c in ("gpg", "gpgv", "flock", "timeout") if not shutil.which(c)]
+    if missing or not sys.platform.startswith("linux"):
+        print("SKIP: WP-CLI update checks need Linux with gpg, gpgv, flock and timeout")
+        return
+    source = (ROOT / "addons/wpcli.sh").read_text(encoding="utf-8")
+    templates = {name: (ROOT / name).read_text(encoding="utf-8")
+                 for name in ("inc/wpsetup.inc", "inc/wpsetup-fastcgi-cache.inc")}
+    assert subprocess.run(["bash", "-n", str(ROOT / "addons/wpcli.sh")]).returncode == 0
+    base = Path(tempfile.mkdtemp(prefix="cmmwp", dir="/tmp"))  # short: gpg-agent socket paths
+    try:
+        gnupg = base / "g"
+        gnupg.mkdir(mode=0o700)
+
+        def gpg(*args):
+            return subprocess.run(["gpg", "--homedir", str(gnupg), "--batch", "--pinentry-mode", "loopback",
+                                   "--passphrase", "", *args], check=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, encoding="utf-8").stdout
+
+        keys = {}
+        for name in ("good", "rogue"):
+            gpg("--quick-gen-key", "WP-CLI %s <%s@wp-cli.invalid>" % (name, name), "rsa2048", "sign", "never")
+            listing = gpg("--with-colons", "--list-keys", "%s@wp-cli.invalid" % name)
+            keys[name] = re.search(r"^fpr:+([0-9A-F]{40}):", listing, re.M)[1]
+        armor = gpg("--armor", "--export", keys["good"])
+
+        tools = base / "tools"  # wpcli.sh's own PATH: fake curl, a decoy php 8.3
+        for d in ("tools", "srv/github", "srv/mirror", "tmp", "dest", "site/public", "site/log", "updaters"):
+            (base / d).mkdir(parents=True)
+        log = base / "calls.log"
+        bin_wp = base / "dest/wp"
+        phpdirs = {}
+        php_src = """echo "$0 $*" >> "$FAKE_LOG"
+if [[ $1 = -r ]]; then echo "%d %s"; exit 0; fi
+[[ $1 = --ri ]] && exit 1
+read -r tag wver wreq wstart < <(sed -n 2p "$1" 2>/dev/null)
+[[ $tag = FAKEPHAR && "$(tail -c 4 "$1")" = END. ]] || { echo "PHP Parse error: $1"; exit 255; }
+(( %d >= wreq )) || { echo "Error: WP-CLI requires a newer PHP"; exit 255; }
+[[ $wstart = ok ]] || { echo "PHP Fatal error: candidate startup"; exit 255; }
+case $2 in
+  --version) echo "WP-CLI $wver" ;;
+  --info) printf 'WP-CLI version:\\t%%s\\n' "$wver" ;;
+  plugin) [[ $3 = update && -n $FAKE_PLUGIN_FAIL ]] && { echo "Error: plugin update failed"; exit 1; }; echo "plugin $3 done" ;;
+esac
+"""
+        for tag, vid, ver in (("56", 50640, "5.6.40"), ("7223", 70223, "7.2.23"), ("7224", 70224, "7.2.24"),
+                              ("83", 80330, "8.3.30")):
+            phpdirs[tag] = base / ("php" + tag)
+            phpdirs[tag].mkdir()
+            executable(phpdirs[tag] / "php", php_src % (vid, ver, vid))
+        executable(tools / "php", php_src % (80330, "8.3.30", 80330))
+        executable(tools / "curl", r"""echo "curl $*" >> "$FAKE_LOG"
+out='' url=''
+while (($#)); do
+  case $1 in
+    -o) out=$2; shift ;;
+    -w|--connect-timeout|--max-time|--retry|--proto|--proto-redir) shift ;;
+    -k|--insecure) exit 99 ;;
+    -*) ;;
+    *) url=$1 ;;
+  esac
+  shift
+done
+[[ $url = https://github.com/* && -n $FAKE_GITHUB_DOWN ]] && exit 6
+case $url in
+  https://github.com/wp-cli/wp-cli/releases/latest) printf 'https://github.com/wp-cli/wp-cli/releases/tag/v%s' "$FAKE_LATEST"; exit 0 ;;
+  https://github.com/wp-cli/wp-cli/releases/download/v*/*) f=$FAKE_SRV/github/${url##*/} ;;
+  https://parts.centminmod.com/centminmodparts/wp-cli/*) f=$FAKE_SRV/mirror/${url##*/} ;;
+  *) exit 22 ;;
+esac
+[[ -f $f ]] || exit 22
+cat "$f" > "$out"
+""")
+        executable(tools / "mail", '{ echo "mail $*"; cat; } > "$FAKE_MAIL"\n')
+        executable(tools / "dos2unix", "cat\n")
+
+        # the script under test with its paths and pinned key pointed at the sandbox
+        path_line = 'export PATH="/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin:/root/bin"\n'
+        key = re.search(r"cat <<'WPCLIKEY'\n(.*?)WPCLIKEY\n", source, re.S)
+        swaps = ((path_line, 'export PATH="%s:/usr/sbin:/usr/bin:/sbin:/bin"\n' % tools),
+                 ("WPCLI_BIN='/usr/bin/wp'", "WPCLI_BIN='%s'" % bin_wp),
+                 ("WPCLI_LOCK='/var/run/centminmod-wpcli-update.lock'", "WPCLI_LOCK='%s'" % (base / "lock")),
+                 # FAKE_OLD_CURL / FAKE_OLD_GPG: EL6 curl 7.19 without --proto, EL6/EL7 GnuPG 2.0
+                 ("  curl --proto =https -V >/dev/null 2>&1 ||", '  [[ -z "$FAKE_OLD_CURL" ]] ||'),
+                 ("  gpg --no-autostart --version >/dev/null 2>&1 ||", '  [[ -z "$FAKE_OLD_GPG" ]] ||'),
+                 ("WPCLI_GPG_FPR='63AF7AA15067C05616FDDD88A3A2E8F226F0BC06'", "WPCLI_GPG_FPR='%s'" % keys["good"]),
+                 ("CENTMINLOGDIR='/root/centminlogs'", "CENTMINLOGDIR='%s'" % (base / "logs")),
+                 ("/root/tools/wp_updater_*.sh", "%s/wp_updater_*.sh" % (base / "updaters")),
+                 ("/etc/centminmod/custom_config.inc", str(base / "custom_config.inc")),
+                 # the fake curl by path: the caller's php directory goes first in PATH
+                 ("  curl ${ipv_forceopt:+-$ipv_forceopt} -fsS", "  %s ${ipv_forceopt:+-$ipv_forceopt} -fsS" % (tools / "curl")),
+                 (key[1], armor))
+        script = source
+        for old, new in swaps:
+            assert script.count(old) >= 1, old
+            script = script.replace(old, new)
+        wpcli = base / "wpcli.sh"
+        executable(wpcli, script)
+
+        def phar(ver, req, startup="ok"):
+            return "#!/usr/bin/env php\nFAKEPHAR %s %d %s\n%sEND." % (ver, req, startup, "x" * 4096 + "\n")
+
+        def serve(where, name, text, signer="good"):
+            target = base / "srv" / where / name
+            target.write_text(text, encoding="utf-8")
+            if signer:
+                gpg("--local-user", keys[signer], "--armor", "--yes", "--detach-sign", "--output",
+                    str(target) + ".asc", str(target))
+
+        def reset(existing=None, mode=0o750, pin=""):
+            for d in ("srv/github", "srv/mirror"):
+                for f in (base / d).iterdir():
+                    f.unlink()
+            serve("github", "wp-cli-3.0.1.phar", phar("3.0.1", 70224))
+            serve("github", "wp-cli-3.0.1.phar.manifest.json", '{\n  "requires_php": "7.2.24"\n}\n', None)
+            serve("github", "wp-cli-2.12.0.phar", phar("2.12.0", 50600))
+            if bin_wp.exists():
+                bin_wp.unlink()
+            if existing:
+                bin_wp.write_text(existing, encoding="utf-8")
+                bin_wp.chmod(mode)
+            (base / "custom_config.inc").write_text("WPCLI_VERSION='%s'\n" % pin if pin else "", encoding="utf-8")
+            log.write_text("", encoding="utf-8")
+
+        def state():
+            if not bin_wp.exists():
+                return None
+            return bin_wp.read_text(encoding="utf-8"), bin_wp.stat().st_mode & 0o7777
+
+        (base / "empty").mkdir()
+        bash = shutil.which("bash")
+
+        def run(php="83", args=("cli-update",), **extra):
+            # no php: a PATH with nothing in it, as a host may have a real /usr/bin/php
+            env = {"PATH": "%s:/usr/bin:/bin" % phpdirs[php] if php else str(base / "empty"), "LC_ALL": "C",
+                   "TMPDIR": str(base / "tmp"), "FAKE_LOG": str(log), "FAKE_SRV": str(base / "srv"),
+                   "FAKE_LATEST": "3.0.1", **extra}
+            return subprocess.run([bash, str(wpcli), *args], env=env, encoding="utf-8",
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        def clean(label, proto=True):
+            assert sorted(p.name for p in (base / "dest").iterdir()) == (["wp"] if bin_wp.exists() else []), label
+            assert not list((base / "tmp").iterdir()), label
+            calls = log.read_text(encoding="utf-8")
+            assert " -k " not in calls and "--insecure" not in calls, label
+            curls = [line for line in calls.splitlines() if line.startswith("curl ")]
+            assert all(("--proto =https" in line) == proto for line in curls) and (curls or proto), label
+
+        old, new = phar("2.12.0", 50600), phar("3.0.1", 70224)
+        # (label, php, existing, setup, expected exit, expected file afterwards, words in the output)
+        cases = (
+            ("current PHP updates", "83", old, None, 0, new, "installed WP-CLI 3.0.1"),
+            ("PHP 7.2.24 updates", "7224", old, None, 0, new, "installed WP-CLI 3.0.1"),
+            ("PHP 7.2.23 keeps 2.x", "7223", old, None, 2, old, "needs PHP 7.2.24 or newer"),
+            ("PHP 5.6 keeps 2.x", "56", old, None, 2, old, "keeping the current"),
+            ("old PHP, 3.x does not start", "7223", new, None, 1, new, "does not start with"),
+            ("no php in PATH", None, old, None, 1, old, "no php in PATH"),
+            ("rogue signature", "83", old, "rogue", 2, old, "no valid signature"),
+            ("truncated download", "83", old, "truncated", 2, old, "no valid signature"),
+            ("missing signature", "83", old, "nosig", 2, old, "cannot download"),
+            ("candidate fails startup", "83", old, "startup", 2, old, "does not start with"),
+            ("GitHub tampered, mirror good", "83", old, "mirror", 0, new, "from https://parts.centminmod.com"),
+            ("GitHub down, no pin", "83", old, "down", 2, old, "cannot find the latest"),
+            ("GitHub down, pinned, mirror good", "83", old, "down-pin", 0, new, "from https://parts.centminmod.com"),
+            ("pinned 2.12.0 on PHP 5.6", "56", None, "pin-2", 0, old, "installed WP-CLI 2.12.0"),
+            ("already current", "83", new, None, 0, new, "already WP-CLI 3.0.1"),
+            ("fresh install, PHP 7.2.23", "7223", None, None, 1, None, "is not installed"),
+            ("fresh install, current PHP", "83", None, None, 0, new, "installed WP-CLI 3.0.1"),
+        )
+        for label, php, existing, setup, code, expected, words in cases:
+            reset(existing, pin={"down-pin": "3.0.1", "pin-2": "2.12.0"}.get(setup, ""))
+            before = state()
+            extra = {}
+            if setup == "rogue":
+                serve("github", "wp-cli-3.0.1.phar", new, "rogue")
+            elif setup == "truncated":
+                target = base / "srv/github/wp-cli-3.0.1.phar"
+                target.write_text(new[:len(new) // 2], encoding="utf-8")
+            elif setup == "nosig":
+                (base / "srv/github/wp-cli-3.0.1.phar.asc").unlink()
+            elif setup == "startup":
+                serve("github", "wp-cli-3.0.1.phar", phar("3.0.1", 70224, "fail"))
+            elif setup == "mirror":
+                serve("github", "wp-cli-3.0.1.phar", new, "rogue")
+                serve("mirror", "wp-cli-3.0.1.phar", new)
+            elif setup in ("down", "down-pin"):
+                extra["FAKE_GITHUB_DOWN"] = "1"
+                serve("mirror", "wp-cli-3.0.1.phar", new)
+            result = run(php, **extra)
+            assert result.returncode == code, (label, result.returncode, result.stdout)
+            assert words in result.stdout, (label, result.stdout)
+            after = state()
+            if code == 0 and before != after:
+                assert after == (expected, before[1] if before else 0o700), (label, after)
+            else:
+                assert after == before, (label, after)  # a failed check never touches the file
+            clean(label)
+        # old PHP: only the small manifest is fetched, never the 6 MB PHAR
+        reset(old)
+        run("7223")
+        assert ".phar " not in log.read_text(encoding="utf-8").replace(".phar.manifest.json ", ""), log.read_text()
+
+        # the php in the caller's PATH, not the php first in wpcli.sh's own PATH (a decoy 8.3)
+        reset(old)
+        result = run("7223")
+        assert result.returncode == 2 and "PHP: %s/php 7.2.23" % phpdirs["7223"] in result.stdout, result.stdout
+        assert str(tools / "php") not in log.read_text(encoding="utf-8")
+
+        # two writers at once: one replaces, the other waits for the lock and finds it current
+        reset(old)
+        env = {"PATH": "%s:/usr/bin:/bin" % phpdirs["83"], "LC_ALL": "C", "TMPDIR": str(base / "tmp"),
+               "FAKE_LOG": str(log), "FAKE_SRV": str(base / "srv"), "FAKE_LATEST": "3.0.1"}
+        procs = [subprocess.Popen(["bash", str(wpcli), "cli-update"], env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, encoding="utf-8") for _ in range(2)]
+        outputs = [p.communicate()[0] for p in procs]
+        assert [p.returncode for p in procs] == [0, 0], outputs
+        assert sum("installed WP-CLI 3.0.1" in o for o in outputs) == 1, outputs
+        assert state() == (new, 0o750)
+        clean("concurrent")
+
+        # EL6 curl without --proto and GnuPG 2.0 without --no-autostart: same signature checks
+        for label, setup, code, words in (("old curl+gpg update", None, 0, "installed WP-CLI 3.0.1"),
+                                          ("old curl+gpg rogue signature", "rogue", 2, "no valid signature")):
+            reset(old)
+            if setup == "rogue":
+                serve("github", "wp-cli-3.0.1.phar", new, "rogue")
+            result = run(FAKE_OLD_CURL="1", FAKE_OLD_GPG="1")
+            assert result.returncode == code and words in result.stdout, (label, result.stdout)
+            assert state() == ((new if code == 0 else old), 0o750), label
+            clean(label, proto=False)
+
+        # the wp_updater template: its PATH picks php, a failure skips plugin updates and is not
+        # hidden by tee, and wpcli.sh fix-updater writes the same block into older copies
+        new_block = re.search(r"^WPCLI_UPDATER_NEW='(.*?)'$", source, re.M | re.S)[1] + "\n"
+        for template, wpsetup in templates.items():
+            updater = heredoc(wpsetup, "/wp_updater_", "ENDA")
+            rendered = shell("cat <<CMM_TEST_EOF\n" + updater + "CMM_TEST_EOF\n", vhostname="wp-test.invalid",
+                             WPSUBDIR="", WPADMINEMAIL="admin@wp-test.invalid", WPADMINEMAIL_FROM="admin@wp-test.invalid",
+                             ipv_forceopt="4")
+            assert rendered.returncode == 0, rendered.stderr
+            rendered = rendered.stdout
+            assert rendered.count(new_block) == 1 and "no-check-certificate" not in rendered and "rm -rf /usr/bin/wp" not in rendered
+            stock_path = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/root/bin:/root/bin:/bin\n"
+            assert rendered.count(stock_path) == 1
+            cron = rendered
+            for old_text, new_text in (("/usr/local/src/centminmod/addons/wpcli.sh", str(wpcli)),
+                                       ("/usr/bin/wp", str(bin_wp)),
+                                       ("/home/nginx/domains/wp-test.invalid", str(base / "site")),
+                                       ("/tmp/wp_updater_phpfpm.lock", str(base / "phpfpm.lock")),
+                                       ("/usr/sbin/sendmail", str(base / "no-sendmail")),
+                                       ("chown -R nginx:nginx", "true")):
+                assert old_text in cron, old_text
+                cron = cron.replace(old_text, new_text)
+            mail = base / "mail.txt"
+            for label, php, existing, extra, code, expected, words in (
+                    ("cron updates", "83", old, {}, 0, new, "plugin update done"),
+                    ("cron PATH PHP 7.2.23 keeps 2.x", "7223", old, {}, 0, old, "plugin update done"),
+                    ("cron PATH PHP 7.2.23, 3.x installed", "7223", new, {}, 1, new, "skipping plugin updates"),
+                    ("plugin update fails", "83", new, {"FAKE_PLUGIN_FAIL": "1"}, 1, new, "Error: plugin update failed")):
+                reset(existing)
+                cron_file = base / "cron.sh"
+                # the interactive PATH has php 8.3 first; the job runs with the PATH line in its script
+                executable(cron_file, cron.replace(stock_path, "PATH=%s:%s:/usr/bin:/bin\n" % (phpdirs[php], tools)))
+                assert subprocess.run(["bash", "-n", str(cron_file)]).returncode == 0
+                result = subprocess.run([str(cron_file)], env={"PATH": "%s:/usr/bin:/bin" % phpdirs["83"], "LC_ALL": "C",
+                                        "TMPDIR": str(base / "tmp"), "FAKE_LOG": str(log), "FAKE_SRV": str(base / "srv"),
+                                        "FAKE_LATEST": "3.0.1", "FAKE_MAIL": str(mail), **extra},
+                                        encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                assert result.returncode == code, (label, result.returncode, result.stdout)
+                sent = mail.read_text(encoding="utf-8")
+                assert words in sent and ("FAILED (exit %d)" % code in sent) == (code != 0), (label, sent)
+                assert ("plugin update" in log.read_text(encoding="utf-8")) == (words != "skipping plugin updates"), label
+                plugin_php = [line.split()[0] for line in log.read_text(encoding="utf-8").splitlines() if " plugin " in line]
+                assert set(plugin_php) <= {str(phpdirs[php] / "php")}, (label, plugin_php)
+                assert state()[0] == expected, label
+                clean(label)
+
+            for wget in ("wget -4v --no-check-certificate", "wget -v --no-check-certificate",
+                         "wget -4 -cnv --no-check-certificate", "wget -cnv4 --no-check-certificate"):
+                old_block = ("rm -rf /usr/bin/wp\n%s https://raw.github.com/wp-cli/builds/gh-pages/phar/wp-cli.phar"
+                             " -O /usr/bin/wp --tries=3\nchmod 0700 /usr/bin/wp\n/usr/bin/wp --info --allow-root\n" % wget)
+                target = base / "updaters/wp_updater_wp-test.invalid.sh"
+                for f in (base / "updaters").iterdir():
+                    f.unlink()
+                target.write_text(rendered.replace(new_block, old_block), encoding="utf-8")
+                target.chmod(0o700)
+                check = run(args=("check-updaters",))
+                assert check.returncode == 0 and "old WP-CLI download, refresh with:" in check.stdout, check.stdout
+                fixed = run(args=("fix-updater", str(target)))
+                assert fixed.returncode == 0 and "refreshed, backup in" in fixed.stdout, fixed.stdout
+                assert target.read_text(encoding="utf-8") == rendered and target.stat().st_mode & 0o777 == 0o700, wget
+                backups = [p for p in (base / "updaters").iterdir() if p != target]
+                assert len(backups) == 1 and backups[0].read_text(encoding="utf-8") == rendered.replace(new_block, old_block)
+                again = run(args=("fix-updater", str(target)))
+                assert again.returncode == 1 and target.read_text(encoding="utf-8") == rendered, again.stdout
+                assert "current (uses wpcli.sh cli-update)" in run(args=("check-updaters",)).stdout
+            custom = rendered.replace(new_block, old_block.replace("--tries=3", "--tries=5"))
+            target.write_text(custom, encoding="utf-8")
+            assert run(args=("fix-updater", str(target))).returncode == 1 and target.read_text(encoding="utf-8") == custom
+            assert "customised WP-CLI download" in run(args=("check-updaters",)).stdout
+    finally:
+        subprocess.run(["gpgconf", "--homedir", str(base / "g"), "--kill", "all"], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        shutil.rmtree(str(base), ignore_errors=True)
+    print("PASS: WP-CLI updates: PHP 5.6/7.2.23/7.2.24/8.3, caller PATH php, signature, truncation, startup, "
+          "mirror, pin, lock, EL6/EL7 curl+gpg, file kept on failure, wp_updater exit codes (both templates), "
+          "fix-updater")
+
+
 if __name__ == "__main__":
+    check_wpcli_update()
     check_launcher()
     check_templates()
     check_php_preflight()
