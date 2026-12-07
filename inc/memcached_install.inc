@@ -299,7 +299,7 @@ service memcached start
 # and INI_INT were removed), so skip it at/above PHPMEMCACHE_MAXVERNUM
 MEMCACHE_PHP_SKIP='n'
     if [[ "$PHP_INSTALL" = [yY] ]]; then
-if [ "$PHP_MEMCACHE" == 'y' ]; then
+if [[ "$PHP_MEMCACHE" = [yY] ]]; then
     MEMCACHE_PHP_VERNUM=$(/usr/local/bin/php-config --vernum 2>/dev/null)
     if [[ -n "$MEMCACHE_PHP_VERNUM" && "$MEMCACHE_PHP_VERNUM" -ge "${PHPMEMCACHE_MAXVERNUM:-80600}" ]]; then
         MEMCACHE_PHP_SKIP='y'
@@ -311,7 +311,7 @@ if [ "$PHP_MEMCACHE" == 'y' ]; then
         fi
     fi
 fi
-if [ "$PHP_MEMCACHE" == 'y' ] && [[ "$MEMCACHE_PHP_SKIP" != 'y' ]]; then
+if [[ "$PHP_MEMCACHE" = [yY] ]] && [[ "$MEMCACHE_PHP_SKIP" != 'y' ]]; then
     PHPCURRENTVER=$(php-config --version | cut -d . -f1,2)
     if [[ "$PHPCURRENTVER" = '7.0' || "$PHPMUVER" = '7.0' || "$PHPCURRENTVER" = '7.1' || "$PHPMUVER" = '7.1' || "$PHPCURRENTVER" = '7.2' || "$PHPMUVER" = '7.2' || "$PHPCURRENTVER" = '7.3' || "$PHPMUVER" = '7.3' || "$PHPCURRENTVER" = '7.4' || "$PHPMUVER" = '7.4' || "$PHPCURRENTVER" = '8.0' || "$PHPMUVER" = '8.0' || "$PHPCURRENTVER" = '8.1' || "$PHPMUVER" = '8.1' || "$PHPCURRENTVER" = '8.2' || "$PHPMUVER" = '8.2' || "$PHPCURRENTVER" = '8.3' || "$PHPMUVER" = '8.3' || "$PHPCURRENTVER" = '8.4' || "$PHPMUVER" = '8.4' || "$PHPCURRENTVER" = '8.5' || "$PHPMUVER" = '8.5' || "$PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$PHPVER_ID" -ge '80000' || "$PHPMUVER" = 'NGDEBUG' || "$PHPSEVEN_CHECKVER" = '0' ]]; then
         echo
@@ -413,14 +413,14 @@ if [ "$PHP_MEMCACHE" == 'y' ] && [[ "$MEMCACHE_PHP_SKIP" != 'y' ]]; then
         cecho "PHP memcache extension installed" $boldgreen
     
     fi
-elif [ "$PHP_MEMCACHE" != 'y' ]; then
+elif [[ "$PHP_MEMCACHE" != [yY] ]]; then
     # if PHP_MEMCACHE=n remove memcache PHP extension setting file
     rm -rf "${CONFIGSCANDIR}/memcache.ini"
 fi # PHP_MEMCACHE = y
     fi # PHP_INSTALL=y
 
 #############################################
-if [ "$PHP_MEMCACHED" == 'y' ]; then
+if [[ "$PHP_MEMCACHED" = [yY] ]]; then
 if [[ "$LIBMEMCACHED_YUM" = [yY] ]]; then
     if [[ "$CENTOS_NINE" -eq '9' ]]; then
         cecho "Installing libmemcached via crb YUM repo ..." $boldgreen
@@ -595,7 +595,7 @@ PHPEXTDIR=$(php_extension_dir)
 
 if [[ -z "$MEMCACHESOCHECK" || -z "$MEMCACHESOCHECKB" ]]; then
     echo ""
-    if [ "$PHP_MEMCACHE" == 'y' ] && [[ "$MEMCACHE_PHP_SKIP" != 'y' ]]; then
+    if [[ "$PHP_MEMCACHE" = [yY] ]] && [[ "$MEMCACHE_PHP_SKIP" != 'y' ]]; then
         echo ""
         echo "extension=${PHPEXTDIR:+$PHPEXTDIR/}memcache.so" > "${CONFIGSCANDIR}/memcache.ini"
     fi
@@ -616,7 +616,11 @@ PHPEXTDIRD=$(php_extension_dir)
 
 if [[ -z "$MEMCACHEDSOCHECK" || -z "$MEMCACHEDSOCHECKB" ]]; then
     echo ""
-    if [ "$PHP_MEMCACHED" == 'y' ]; then
+    if [[ "$PHP_MEMCACHED" = [yY] && ! -f "${PHPEXTDIRD}/memcached.so" ]]; then
+        # a failed build leaves no memcached.so, and an ini for it only makes PHP log "Unable to
+        # load dynamic library": without memcached.ini, centmin.sh menu 5 retries the build
+        cecho "memcached.so is not in ${PHPEXTDIRD:-the PHP extension directory}: ${CONFIGSCANDIR}/memcached.ini not written" $boldyellow
+    elif [[ "$PHP_MEMCACHED" = [yY] ]]; then
         echo ""
         echo "extension=${PHPEXTDIRD:+$PHPEXTDIRD/}memcached.so" > "${CONFIGSCANDIR}/memcached.ini"
         echo "memcached.sess_connect_timeout=3000" >> "${CONFIGSCANDIR}/memcached.ini"
