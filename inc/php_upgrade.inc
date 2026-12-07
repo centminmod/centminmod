@@ -295,6 +295,8 @@ php_ext_orphan_ini_disable() {
   for ini in "${CONFIGSCANDIR}"/*.ini; do
     [ -f "$ini" ] || continue
     missing=''
+    # the whole value without its ; comment or quotes: PHP joins extension="<dir>"/memcached.so,
+    # the form older memcached.ini writers made from PHP 8.4+ php-config, into one path
     while IFS= read -r so || [ -n "$so" ]; do
       [ -n "$so" ] || continue
       case "${so##*/}" in opcache|opcache.so) continue ;; esac
@@ -305,7 +307,7 @@ php_ext_orphan_ini_disable() {
         [[ "$path" = *.so ]] || path="${path}.so"
       fi
       [ -f "$path" ] || missing="${missing} ${so}"
-    done < <(sed -nE "s/^[[:space:]]*(zend_)?extension[[:space:]]*=[[:space:]]*[\"']?([^\"';[:space:]]+).*/\2/p" "$ini")
+    done < <(sed -nE "/^[[:space:]]*(zend_)?extension[[:space:]]*=/{s/^[^=]*=//; s/;.*//; s/[\"']//g; s/^[[:space:]]+//; s/[[:space:]]+\$//; p;}" "$ini")
     if [ -n "$missing" ]; then
       cecho "disabling ${ini} (missing:${missing}), renamed to ${ini##*/}.missing-so" $boldyellow
       mv -f "$ini" "${ini}.missing-so"
@@ -430,6 +432,7 @@ fi
 
 if [[ "$DETECTMEMCACHED" = [yY] ]] || [[ "$DETECTMEMCACHED" = [yY] && ! -f "$PHPEXTDIR_AUTODETECT/memcached.so" ]]; then
     cecho "Auto reinstalling previously detected memcached/memcache php extension" $boldyellow
+    MEMCACHED_REINSTALL_TRIED=y
     funct_memcachedreinstall || return $?
 fi
 
@@ -969,6 +972,8 @@ PHPMU_ALPHAVER=$(echo "$phpver")
 
     php86_upgrade_notice pre
     php_ext_missing_so_ini_restore
+    # one memcached build attempt per menu 5 run (the menu loop can run menu 5 again)
+    MEMCACHED_REINSTALL_TRIED=n
     # it reads the primary's toggles and deletes inis they turn off: a PHP slot's extensions
     # come from php_slot_extensions instead
     [[ -n "${CMM_PHP_SLOT:-}" ]] || autodetectextensions
@@ -1613,6 +1618,16 @@ else
         fi
     fi
 fi # overwritephpfpmconf
+
+# funct_memcachedreinstall writes memcached.ini only once memcached.so is built, and the
+# reinstall above needs both a PHP branch change and an existing ini: a build that failed,
+# or a menu 5 run that stopped after zopcacheupgrade removed the ini, would otherwise leave
+# memcached out for good while PHP_MEMCACHED='y'
+if [[ "$PHP_MEMCACHED" = [yY] && "$MEMCACHED_INSTALL" = [yY] && "$PHPMUVER" != 'NGDEBUG' && "$MEMCACHED_REINSTALL_TRIED" != [yY] && ! -f "${CONFIGSCANDIR}/memcached.ini" ]]; then
+    cecho "${CONFIGSCANDIR}/memcached.ini missing with PHP_MEMCACHED='y' - reinstalling memcached" $boldyellow
+    MEMCACHED_REINSTALL_TRIED=y
+    funct_memcachedreinstall || return $?
+fi
 
 # A same-version rebuild must also apply changes to the optional Redis serializer.
 if [[ "$PHPREDIS" = [yY] && "$PHPMUVER" != 'NGDEBUG' ]] && [[ "$(/usr/local/bin/php-config --vernum)" -ge 70400 ]]; then
