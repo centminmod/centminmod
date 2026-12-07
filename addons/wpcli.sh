@@ -142,6 +142,28 @@ sLbhbfYDXYriI/OGVIPvCEIH6FX4+KiFy7RS+0JthI0R
 WPCLIKEY
 }
 
+# root's .bash_profile sources this file: download it with certificate checks
+# into a temp file so a failed download never leaves a partial one. WP-CLI
+# works without it, so a failure is only a warning
+wpcli_completion() {
+  local f="${WPCLIDIR}/wp-completion.bash" tmp
+  if [[ -s "$f" ]]; then
+    echo "$f [found]"
+    return 0
+  fi
+  echo "$f not found, downloading it"
+  # EL6 curl 7.19 has no --proto (as in wpcli_replace)
+  curl --proto =https -V >/dev/null 2>&1 || WPCLI_CURL_PROTO=''
+  if tmp=$(mktemp "$f.XXXXXX") && wpcli_curl -L -o "$tmp" https://raw.githubusercontent.com/wp-cli/wp-cli/main/utils/wp-completion.bash \
+    && [[ -s "$tmp" ]] && chmod 0644 "$tmp" && mv -f "$tmp" "$f"; then
+    echo "Download done."
+    return 0
+  fi
+  rm -f "$tmp"
+  echo "Warning: $f download failed: WP-CLI works without tab completion"
+  return 1
+}
+
 # replace WPCLI_BIN with a WP-CLI release that passes every check under
 # WPCLI_PHP. Returns 0: installed or already current; 2: not replaced, the
 # current WP-CLI still starts; 1: no working WP-CLI. A failed check never
@@ -401,19 +423,7 @@ if [[ "$ERROR" != '0' ]]; then
 fi
 
 echo ""
-if [ -s "${WPCLIDIR}/wp-completion.bash" ]; then
-  echo "${WPCLIDIR}/wp-completion.bash [found]"
-  else
-  echo "Error: ${WPCLIDIR}/wp-completion.bash not found !!! Downloading now......"
-  wget -${ipv_forceopt}v --no-check-certificate https://raw.githubusercontent.com/wp-cli/wp-cli/main/utils/wp-completion.bash -O ${WPCLIDIR}/wp-completion.bash --tries=3 
-ERROR=$?
-	if [[ "$ERROR" != '0' ]]; then
-	echo "Error: ${WPCLIDIR}/wp-completion.bash download failed."
-	exit $ERROR
-else 
-         echo "Download done."
-	fi
-fi
+wpcli_completion
 
 echo ""
 
@@ -422,7 +432,8 @@ if [[ "$(id -u)" -ne '0' ]]; then
   WPCLICHECK=$(grep 'WP-CLI' $HOME/.bash_profile)
 fi
 
-if [[ -z "$WPCLICHECK" ]]; then
+# no source line for a completion file that failed to download
+if [[ -z "$WPCLICHECK" && -s "${WPCLIDIR}/wp-completion.bash" ]]; then
 	echo ""
 	echo "" >> /root/.bash_profile
 	#echo "# Composer scripts" >> /root/.bash_profile
