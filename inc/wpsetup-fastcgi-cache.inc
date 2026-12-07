@@ -100,7 +100,7 @@ fc_wpinstall() {
         cd ${SCRIPT_DIR}/addons      
       fi
       chmod +x wpcli.sh
-      ./wpcli.sh install
+      ./wpcli.sh install || { cecho "WP-CLI install failed: menu 22 needs /usr/bin/wp, see the wp-cli: messages above" $boldyellow; return 1; }
     else
       cecho "------------------------------------------------------------" $boldgreen
       cecho "Update wp-cli tool" $boldyellow
@@ -109,7 +109,7 @@ fc_wpinstall() {
         cd ${SCRIPT_DIR}/addons      
       fi
       chmod +x wpcli.sh
-      ./wpcli.sh update
+      ./wpcli.sh update || { cecho "no working /usr/bin/wp: menu 22 needs it, see the wp-cli: messages above" $boldyellow; return 1; }
     fi
 }
 
@@ -511,7 +511,7 @@ if [[ "$VPS_IPSIX_CHECK_DISABLE_DEBUG" = [yY] ]]; then
   echo "DEDI_LISTEN_V6=$DEDI_LISTEN_V6"
 fi
 
-fc_wpinstall
+fc_wpinstall || return 1
   WPSALT=$(/usr/bin/openssl rand -base64 21 | tr -dc 'a-zA-Z0-9')
   WPSALTB=$(/usr/bin/openssl rand -base64 14 | tr -dc 'a-zA-Z0-9')
   WPN=$RANDOM
@@ -3756,12 +3756,16 @@ cd /home/nginx/domains/${vhostname}/public${WPSUBDIR}
 echo "/home/nginx/domains/${vhostname}/public${WPSUBDIR}"
 #/usr/bin/wp cli update --allow-root
 echo "update wp-cli"
-rm -rf /usr/bin/wp
-wget -${ipv_forceopt}v --no-check-certificate https://raw.github.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -O /usr/bin/wp --tries=3
-chmod 0700 /usr/bin/wp
-/usr/bin/wp --info --allow-root
+# a signed WP-CLI release replaces /usr/bin/wp only if it starts with the php
+# in this script's PATH; refresh copies of this block with wpcli.sh fix-updater
+/usr/local/src/centminmod/addons/wpcli.sh cli-update || echo "wp-cli update not applied (exit \$?): keeping the current /usr/bin/wp"
+if ! /usr/bin/wp --info --allow-root; then
+  echo "skipping plugin updates: /usr/bin/wp does not start with \$(command -v php)"
+  exit 1
+fi
 /usr/bin/wp plugin status --allow-root
 /usr/bin/wp plugin update --all --allow-root | tee .wpcli-status
+wp_plugin_rc=\${PIPESTATUS[0]}
 #/usr/bin/wp core check-update --allow-root
 
 # for major core updates uncomment 3 lines directly below
@@ -3794,20 +3798,27 @@ if [[ -f .wpcli-status && ! "\$(grep -w 'Plugin already updated' .wpcli-status)"
   fi
 fi
 rm -rf .wpcli-status
+exit "\${wp_plugin_rc:-0}"
 } 2>&1 | tee /home/nginx/domains/${vhostname}/log/wp_updater-\${DT}.log
+wp_updater_rc=\${PIPESTATUS[0]}
+wp_updater_status=''
+if [[ "\$wp_updater_rc" -ne 0 ]]; then
+  wp_updater_status=" FAILED (exit \$wp_updater_rc)"
+fi
 if [ -f /usr/sbin/sendmail ]; then
 sendmail -i \$EMAIL <<END
 From: \$EMAILFROM
 To: \$EMAIL
-Subject: Wordpress WP-CLI Auto Update \$(date)
+Subject: Wordpress WP-CLI Auto Update\${wp_updater_status} \$(date)
 
 \$(cat /home/nginx/domains/${vhostname}/log/wp_updater-\${DT}.log)
 
 END
 else
-  cat -v /home/nginx/domains/${vhostname}/log/wp_updater-\${DT}.log | /usr/bin/tr -cd '\11\12\15\40-\176' | sed -r "s/\x1B\[([0-9]{1,2}(;[0-9]{1,2})?)?[m|K]//g" | dos2unix | mail -r \$EMAILFROM -s "Wordpress WP-CLI Auto Update \$(date)" \$EMAIL
+  cat -v /home/nginx/domains/${vhostname}/log/wp_updater-\${DT}.log | /usr/bin/tr -cd '\11\12\15\40-\176' | sed -r "s/\x1B\[([0-9]{1,2}(;[0-9]{1,2})?)?[m|K]//g" | dos2unix | mail -r \$EMAILFROM -s "Wordpress WP-CLI Auto Update\${wp_updater_status} \$(date)" \$EMAIL
 fi
 #rm -rf /home/nginx/domains/${vhostname}/log/wp_updater-\${DT}.log
+exit "\$wp_updater_rc"
 ENDA
 
 chmod 0700 /root/tools/wp_updater_${vhostname}.sh
