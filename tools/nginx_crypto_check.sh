@@ -40,7 +40,8 @@ get_latest_libressl_version() {
         echo "${latest_version#v}"
     else
         case $branch in
-            4.3) echo "4.3.3" ;;  # Fallback versions
+            4.4) echo "4.4.1" ;;  # Fallback versions
+            4.3) echo "4.3.3" ;;
             3.9) echo "3.9.2" ;;
             3.8) echo "3.8.4" ;;
             *) echo "unknown" ;;
@@ -98,7 +99,8 @@ check_nginx_crypto() {
         local latest_version=$(get_latest_libressl_version $current_branch)
         if [[ "$NGINX_CRYPTO_LIBRARY_VERSION" == "$latest_version" ]]; then
             NGINX_CRYPTO_LIBRARY_VERSION+=" (up to date)"
-        elif [[ "$latest_version" != "unknown" ]]; then
+        # a fallback version older than the one built never shows as an update
+        elif [[ "$latest_version" != "unknown" ]] && (( $(version_to_number $NGINX_CRYPTO_LIBRARY_VERSION) < $(version_to_number $latest_version) )); then
             NGINX_CRYPTO_LIBRARY_VERSION+=" (update available $latest_version)"
         fi
     else
