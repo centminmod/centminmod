@@ -283,7 +283,7 @@ NGINX_ZLIBVER='1.4'          # http://www.zlib.net/
 NGINX_VIDEO='n'              # control variable when 'y' set for NGINX_SLICE='y', NGINX_RTMP='y', NGINX_FLV='y', NGINX_MP4='y'
 ORESTY_HEADERSMORE='y'       # openresty headers more https://github.com/openresty/headers-more-nginx-module
 ORESTY_HEADERSMOREGIT='n'    # use git master instead of version specific
-NGINX_HEADERSMORE='0.41'
+NGINX_HEADERSMORE='0.42'
 NGINX_CACHEPURGEVER='3.0.4'
 NGINX_STICKY='n'             # deprecated third-party sticky module, use native upstream 'sticky cookie' (nginx 1.29.6+, Angie) https://bitbucket.org/nginx-goodies/nginx-sticky-module-ng
 NGINX_STICKYVER='master'
