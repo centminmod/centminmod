@@ -403,7 +403,7 @@ PHPGEOIP_MAXVERNUM='80200'   # Related: PHPGEOIP_ALWAYS, NGINX_GEOIPTWOLITE
 
 # PHP swoole Extension Maximum PHP Version
 # Skip the swoole PHP extension at/above this php-config --vernum
-# swoole 6.2.x, 6.3.0RC2 and its git master stop the build with #error on PHP 8.6
+# swoole 6.2.x and 6.3.x (through 6.3.1) stop the build with #error on PHP 8.6
 # Raise it (e.g. '90000') once upstream supports PHP 8.6
 #PHPSWOOLE_MAXVERNUM='80600'
 
@@ -438,9 +438,9 @@ PHPEMBED='y'                 # built php with php embed SAPI library support --e
 SHORTCUTS='y'                # shortcuts
 PHPSWOOLE='n'                # https://pecl.php.net/package/swoole
 PHPSWOOLE_VER='5.1.0'
-PHPSWOOLE_EIGHT_ONE_VER='6.1.13'
-PHPSWOOLE_EIGHT_TWO_VER='6.2.6'
-PHPSWOOLE_EIGHT_THREE_VER='6.2.6'
+PHPSWOOLE_EIGHT_ONE_VER='6.1.14'
+PHPSWOOLE_EIGHT_TWO_VER='6.3.1'
+PHPSWOOLE_EIGHT_THREE_VER='6.3.1'
 PHPSWOOLE_FIVE_VER='2.0.5' # max PHP 5.0 supported version
 PHPSWOOLE_SEVEN_ZERO_VER='4.3.5' # max PHP 7.0 supported version
 PHPSWOOLE_SEVEN_ONE_VER='4.5.11' # max PHP 7.1 supported version
@@ -520,7 +520,7 @@ IMAGICKPHP_VER='3.4.4'         # PHP extension for imagick
 IMAGICKPHP_SEVEN_VER='3.7.0'   # PHP extension for imagick
 MAILPARSEPHP_VER='2.1.6'      # https://pecl.php.net/package/mailparse
 MAILPARSEPHP_COMPATVER='3.1.3' # For PHP 7.0-7.3
-MAILPARSEPHPSEVENFOUR_COMPATVER='3.1.8' # For PHP 7.4+
+MAILPARSEPHPSEVENFOUR_COMPATVER='3.2.2' # For PHP 7.4+
 MEMCACHED_INSTALL='y'         # Install Memcached
 LIBEVENT_VERSION='2.1.12'      # Use this version of Libevent
 MEMCACHED_VERSION='1.6.46'    # Use this version of Memcached server
@@ -547,7 +547,7 @@ MONGODBPHP_VER='1.7.5'      # MongoDB PHP version
 MONGODBPHP_SEVEN_ZERO_VER='1.9.2' # MongoDB max PHP =<7.0 version
 MONGODBPHP_SEVEN_VER='1.11.1'     # MongoDB max PHP 7.1+ version
 MONGODBPHP_EIGHT_VER='1.13.0'
-MONGODBPHP_EIGHTTWO_VER='1.21.14'     # MongoDB PHP version
+MONGODBPHP_EIGHTTWO_VER='1.21.16'     # MongoDB PHP version
 MONGODB_SASL='n'            # SASL not working yet leave = n
 PDOPGSQL_PHPVER='18'       # pdo-pgsql PHP extension version for postgresql
 PHP_LIBZIP='n'              # use newer libzip instead of PHP embedded zip

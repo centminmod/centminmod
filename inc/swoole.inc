@@ -224,7 +224,7 @@ elif [[ "$PHPMUVER" = '8.5' ]]; then
     PHPEXT_SWOOLELINKLOCAL="${LOCALCENTMINMOD_MIRROR}/centminmodparts/swoole/${PHPEXT_SWOOLELINKFILE}"
 fi
 
-# No swoole release builds on PHP 8.6 yet (6.2.x, 6.3.0RC2 and git master stop
+# No swoole release builds on PHP 8.6 yet (6.2.x and 6.3.x through 6.3.1 stop
 # with #error at PHP_VERSION_ID 80600), so skip it at/above PHPSWOOLE_MAXVERNUM
 # and drop a swoole.ini whose swoole.so is gone, before the build can fail
 local swoole_vernum swoole_extdir
