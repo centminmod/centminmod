@@ -289,6 +289,17 @@ done
 }
 
 ########################################################################
+# Menu 5 builds PHP even when tools/php-libs-versionlock.sh update fails: the
+# script keeps the PHP libraries locked at their installed versions, so the
+# build uses those. Shown after the update and again after the build.
+php_libs_update_warn() {
+  [[ "${PHP_LIBS_UPDATE_STATUS:-0}" -ne 0 ]] || return 0
+  cecho "WARNING: php-libs-versionlock.sh update failed (status $PHP_LIBS_UPDATE_STATUS), PHP libraries were not updated" $boldyellow
+  cecho "  PHP is built against the versions already installed, which stay version locked." $boldyellow
+  cecho "  Fix the error that update printed, then rerun centmin.sh menu 5 to update them." $boldyellow
+}
+
+########################################################################
 funct_phpupgrade() {
   local status
   # PHP builds never install from the MariaDB repo, so a broken or blocked
@@ -755,8 +766,10 @@ fi # PHPDIFF
 
     # unlock and update the non-base repo packages PHP links against so this
     # build uses their current versions; locked again after a successful build
+    PHP_LIBS_UPDATE_STATUS=0
     if [[ "$PHP_LIBS_VERSIONLOCK" = [yY] && -f "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" ]]; then
-        bash "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" update
+        bash "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" update || PHP_LIBS_UPDATE_STATUS=$?
+        php_libs_update_warn
     fi
 
     if [ -f "$(which figlet)" ]; then
@@ -1650,6 +1663,7 @@ fi
     # stop yum/dnf updates removing a library soname from under this build
     if [[ "$PHP_LIBS_VERSIONLOCK" = [yY] && -f "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" ]]; then
         bash "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" lock
+        php_libs_update_warn
     fi
 
     # brotli CVE-2026-111497 stopgap: show what php-fpm loads while the
