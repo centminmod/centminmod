@@ -693,7 +693,14 @@ do_notice() {
     echo "  version locked outside centmin.sh menu 5, yum update leaves them alone:"
     echo "    $(echo $other)"
     if grep -qxE 'libc-client|uw-imap-devel' <<< "$other"; then
-      echo "  Centmin Mod locks libc-client and uw-imap-devel on purpose for the PHP imap extension"
+      if [[ "$(rpm -E '%{rhel}' 2>/dev/null)" = 7 ]]; then
+        echo "  Centmin Mod locks libc-client and uw-imap-devel on purpose for the PHP imap extension"
+      else
+        # installers before 2026-12-08 pinned them on EL8/EL9; menu 5 owns them now
+        echo "  older Centmin Mod installs lock libc-client and uw-imap-devel for the PHP imap"
+        echo "  extension. For centmin.sh menu 5 to lock and update them instead, run:"
+        echo "    dnf versionlock delete libc-client uw-imap-devel"
+      fi
     fi
   fi
   return 0

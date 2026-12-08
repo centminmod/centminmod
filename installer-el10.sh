@@ -2029,23 +2029,21 @@ libc_fix() {
   # https://community.centminmod.com/posts/52555/
   # H1: install the DNF4 versionlock plugin first (was previously commented
   # out — bare `yum versionlock` silently no-op'd via 2>/dev/null when the
-  # plugin was not on disk yet). Use the explicit `dnf versionlock add`
-  # subcommand. The earlier stricter branches that gated on
+  # plugin was not on disk yet). The earlier stricter branches that gated on
   # `! -f /etc/yum/pluginconf.d/versionlock.conf` were unreachable on EL8/9/10
   # because that file ships with dnf-plugins-core, and were also shadowed by
   # the unconditional CENTOS_TEN/NINE/EIGHT cascade above. Removed.
+  # EL8/EL9/EL10: no version lock here. tools/php-libs-versionlock.sh locks
+  # libc-client and uw-imap-devel at the end of the install once the PHP imap
+  # extension links them, and centmin.sh menu 5 updates them. The EL8/EL9
+  # `dnf versionlock add` this replaced kept menu 5 from ever updating them.
   if [[ "$CENTOS_TEN" -eq '10' ]]; then
     # EL10 libc-client/uw-imap-devel only exist in Remi, which is not installed
-    # yet: remitenyum installs them and tools/php-libs-versionlock.sh versionlocks
-    # them once PHP links them. Installing them here failed the whole
+    # yet: remitenyum installs them. Installing them here failed the whole
     # transaction, plugin included.
     yum -y install python3-dnf-plugin-versionlock
-  elif [[ "$CENTOS_NINE" -eq '9' ]]; then
+  elif [[ "$CENTOS_NINE" -eq '9' || "$CENTOS_EIGHT" -eq '8' ]]; then
     yum -y install python3-dnf-plugin-versionlock libc-client uw-imap-devel
-    dnf versionlock add libc-client uw-imap-devel
-  elif [[ "$CENTOS_EIGHT" -eq '8' ]]; then
-    yum -y install python3-dnf-plugin-versionlock libc-client uw-imap-devel
-    dnf versionlock add libc-client uw-imap-devel
   elif [[ "$CENTOS_SEVEN" -eq '7' && ! -f /etc/yum/pluginconf.d/versionlock.conf && "$(rpm -qa libc-client)" = 'libc-client-2007f-16.el7.x86_64' ]]; then
     yum -y install yum-plugin-versionlock uw-imap-devel
     yum versionlock libc-client uw-imap-devel

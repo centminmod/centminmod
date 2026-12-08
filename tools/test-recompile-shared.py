@@ -310,7 +310,8 @@ adoptable_entries''', work)
     assert result.stdout == ''
     # A foreign pin on a sibling (the forum user's libaom beside owned aom):
     # the owned package gets the delete command, not the menu 5 hint, and the
-    # pinned siblings are not listed again; libc-client gets its reason.
+    # pinned siblings are not listed again; libc-client gets its reason: on
+    # EL8+ an old installer pin menu 5 can take over, on EL7 a deliberate pin.
     seed_locks()
     lockfile.write_text(lockfile.read_text() + '\n# Added lock on Fri Nov 20 01:02:03 2026\nlibavif-tools-0:0.11-1.*\nlibc-client-0:2007f-33.el9.remi.*\n')
     family = '\nrpm() { [[ "$1" = -qa ]] && { printf \'libavif.src.rpm\\tlibavif\\nlibavif.src.rpm\\tlibavif-devel\\nlibavif.src.rpm\\tlibavif-tools\\nuw-imap.src.rpm\\tlibc-client\\n\'; return 0; }; return 0; }'
@@ -321,7 +322,9 @@ adoptable_entries''', work)
         '    dnf can only update them together. Unless you added these locks on purpose, remove them and rerun centmin.sh menu 5:\n'
         "    dnf versionlock delete 'libavif-tools-0:0.11-1.*'\n\n"
         + outside + '    libc-client uw-imap-devel\n'
-        '  Centmin Mod locks libc-client and uw-imap-devel on purpose for the PHP imap extension\n'), result.stdout
+        '  older Centmin Mod installs lock libc-client and uw-imap-devel for the PHP imap\n'
+        '  extension. For centmin.sh menu 5 to lock and update them instead, run:\n'
+        '    dnf versionlock delete libc-client uw-imap-devel\n'), result.stdout
     result = run(collector_setup + family + '; do_notice libavif-devel libavif', work)
     assert 'menu 5 cannot update libavif libavif-devel:' in result.stdout and 'menu option 5' not in result.stdout
     assert outside not in result.stdout
@@ -333,6 +336,22 @@ adoptable_entries''', work)
     dispatch = full_lock_script[full_lock_script.index('if [[ "$1" != \'check\''):]
     result = run(lock_setup + f'\nLOCK_CONF={shlex.quote(str(work / "no-such.conf"))}; rpm() {{ [[ "$1" = -E ]] && echo 7; return 0; }}; set -- notice libc-client\n' + dispatch, work)
     assert result.stdout == outside + '    libc-client\n  Centmin Mod locks libc-client and uw-imap-devel on purpose for the PHP imap extension\n', result.stdout
+    # The installers leave the libc-client/uw-imap-devel locks to this script on
+    # EL8+, so menu 5 owns and updates them; the EL7 lock stays.
+    # fd 3: the old EL8/EL9 lock sent its output to /dev/null
+    installer_stubs = 'exec 3>&1; yum() { echo "yum $*" >&3; }; dnf() { echo "dnf $*" >&3; }; wget() { :; }; rpm() { echo libc-client-2007f-16.el7.x86_64; }\n'
+    for installer in ('installer.sh', 'installer-el10.sh'):
+        libc_fix = function((REPO / installer).read_text(), 'libc_fix')
+        for el in (7, 8, 9, 10):
+            versions = f'CENTOS_SEVEN={7 if el == 7 else 0} CENTOS_EIGHT={8 if el == 8 else 0} CENTOS_NINE={9 if el == 9 else 0} CENTOS_TEN={10 if el == 10 else 0}\n'
+            result = run(installer_stubs + versions + libc_fix + '\nlibc_fix', work)
+            locks = re.findall(r'^(?:yum|dnf) versionlock (?:add )?libc-client.*$', result.stdout, re.M)
+            if el == 7:
+                assert locks == ['yum versionlock libc-client uw-imap-devel'], (installer, el, result.stdout)
+                continue
+            assert locks == [], (installer, el, result.stdout)
+            if el in (8, 9):
+                assert re.search(r'^yum -y install .*libc-client uw-imap-devel$', result.stdout, re.M), (installer, el, result.stdout)
 
     # The notice itself: dnf list ignores version locks, so the packages its
     # list shows that check-update, run with the printed yum update options,
@@ -420,7 +439,7 @@ exec 3>&1
     notice_stub.write_text('#!/bin/bash\nexit 0\n')
     result = run(checker_setup + '\nyumupdatechecker', work)
     assert fallback in result.stdout, result.stdout
-    print('PASS: stranded marker-less locks adopted once; dnf-added pins, other versions, exclusions and deny-listed packages stay foreign; update notice names held updates apart, with the menu 5 hint, foreign family delete command or owner')
+    print('PASS: stranded marker-less locks adopted once; dnf-added pins, other versions, exclusions and deny-listed packages stay foreign; update notice names held updates apart, with the menu 5 hint, foreign family delete command or owner; installers leave EL8+ libc-client locks to menu 5')
     for action in ('do_lock', 'do_list'):
         seed_locks()
         before = lockfile.read_bytes(), ledger.read_bytes()
