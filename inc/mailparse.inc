@@ -23,12 +23,28 @@ checkphpextmailparse() {
     fi
 
     cecho "Check for php extensions" $boldyellow
-    if [[ ! -f "${DIR_TMP}/mailparse-${MAILPARSEPHP_VER}.tgz" ]]; then
-        echo "Downloading mailparse extension"
-        echo "MAILPARSEPHP_VER=$MAILPARSEPHP_VER"
-        mailparsephpexttarball
+    echo "MAILPARSEPHP_VER=$MAILPARSEPHP_VER"
+    # a valid cached tarball is kept (mailparseinstall unpacks it when its source dir is
+    # missing); an empty or truncated one, which an interrupted download leaves, is replaced
+    if [[ -s "$DIR_TMP/${PHPEXT_MAILPARSELINKFILE}" ]] && tar -tzf "$DIR_TMP/${PHPEXT_MAILPARSELINKFILE}" >/dev/null 2>&1; then
+        echo "$DIR_TMP/${PHPEXT_MAILPARSELINKFILE} found"
+    else
+        mailparsephpexttarball || return $?
     fi
     echo
+}
+
+# The mailparse source could not be fetched or unpacked: skip mailparse and carry on
+# with the other PHP extensions.
+mailparse_source_failed() {
+    cecho "mailparse ${MAILPARSEPHP_VER} source download or unpack failed: skipping the mailparse PHP extension" $boldyellow
+    # an earlier build's ini would have PHP load a mailparse.so this PHP does not have
+    # (a major upgrade moves the extension dir)
+    if [[ -f "${CONFIGSCANDIR}/mailparse.ini" && ! -s "$(php_extension_dir)/mailparse.so" ]]; then
+        echo "removing ${CONFIGSCANDIR}/mailparse.ini: mailparse.so is not in this PHP's extension dir"
+        rm -f "${CONFIGSCANDIR}/mailparse.ini"
+    fi
+    return 0
 }
 
 mailparseinstall() {
@@ -38,7 +54,7 @@ mailparseinstall() {
             # set extra cflags fro devtoolset-7 and devtoolset-8 compatibility
             check_devtoolset_php
             enable_devtoolset "$CLANG_PHP" || return 1
-            checkphpextmailparse
+            checkphpextmailparse || { mailparse_source_failed; return $?; }
 
             if [[ "$INITIALINSTALL" != [yY] ]]; then
                 MAILPARSE_PHPVER=$(php-config --version | cut -d . -f1,2)
@@ -75,12 +91,12 @@ mailparseinstall() {
                 if [ ! -d "$DIR_TMP/mailparse-${MAILPARSEPHP_VER}" ]; then
                     tar xzf ${PHPEXT_MAILPARSELINKFILE}
                 fi
-                cd mailparse-${MAILPARSEPHP_VER}
+                cd mailparse-${MAILPARSEPHP_VER} || { mailparse_source_failed; return $?; }
                 if [[ "$INITIALINSTALL" != [yY] ]]; then
                     make clean
                 fi
             else
-                cd mailparse-git
+                cd mailparse-git || { mailparse_source_failed; return $?; }
             fi
             /usr/local/bin/phpize
             CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config=/usr/local/bin/php-config
