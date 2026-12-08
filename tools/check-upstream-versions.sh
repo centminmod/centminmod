@@ -72,6 +72,7 @@ trap 'rm -rf "$WORK"' EXIT
 # group|software|source|upstream|tag->version sed|pin check|series|note
 #
 # source:   VAR                    variable in centmin.sh
+#           VAR1,VAR2              the first of these set in centmin.sh
 #           inc/file.inc:VAR       variable (or local) in an inc file
 #           installer:installer83.sh  PHPVERLATEST fallback
 # upstream: gh:owner/repo:tagregex | php | pecl:pkg | nginx
@@ -132,7 +133,7 @@ php|PHP 8.3 fallback|installer:installer83.sh|php||url:https://www.php.net/distr
 php|PHP 8.4 fallback|installer:installer84.sh|php||url:https://www.php.net/distributions/php-{V}.tar.gz|minor|installer fetches latest at runtime
 php|PHP 8.5 fallback|installer:installer85.sh|php||url:https://www.php.net/distributions/php-{V}.tar.gz|minor|installer fetches latest at runtime
 php|PHP 8.6 fallback|installer:installer86.sh|php||url:https://www.php.net/distributions/php-{V}.tar.gz|minor|installer fetches latest at runtime
-php|PHP_VERSION default|PHP_VERSION|php||url:https://www.php.net/distributions/php-{V}.tar.gz|minor|installers rewrite it at install
+php|PHP_VERSION default|PHP_VERSION_DEFAULT,PHP_VERSION|php||url:https://www.php.net/distributions/php-{V}.tar.gz|minor|bump PHP_VERSION_DEFAULT, installers rewrite PHP_VERSION
 php|libzip|LIBZIP_VER|gh:nih-at/libzip:^v[0-9]+\.[0-9]+(\.[0-9]+)?$|s/^v//|url:https://github.com/nih-at/libzip/releases/download/v{V}/libzip-{V}.tar.gz|any|
 php|libsodium|LIBSODIUM_VER|gh:jedisct1/libsodium:^[0-9.]+-RELEASE$|s/-RELEASE$//|url:https://download.libsodium.org/libsodium/releases/libsodium-{V}.tar.gz|any|
 php|argon2|LIBARGON_VER|gh:P-H-C/phc-winner-argon2:^[0-9]{8}$||tag:{V}|any|
@@ -162,7 +163,6 @@ other|libevent|LIBEVENT_VERSION|gh:libevent/libevent:^release-[0-9.]+-stable$|s/
 other|zstd|inc/compress.inc:ZSTD_VER|gh:facebook/zstd:^v1\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|any|
 other|OWASP CRS|MODSECURITY_OWASPVER|gh:coreruleset/coreruleset:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|major|NGINX_MODSECURITY=n default
 other|checksec|CHECKSEC_VERSION|gh:slimm609/checksec:^[0-9]+\.[0-9]+\.[0-9]+$||tag:{V}|any|3.x is a Go rewrite
-other|mold (EL8+)|MOLD_VERSION_EL8|gh:rui314/mold:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|any|pin unused: EL8+ installs distro mold
 other|wget (EL8)|WGET_VERSION_EIGHT|gnu:wget||url:MIRROR/centminmodparts/wget/wget-{V}.tar.gz|any|new versions need mirror upload
 other|wget (EL9)|WGET_VERSION_NINE|gnu:wget||url:MIRROR/centminmodparts/wget/wget-{V}.tar.gz|any|new versions need mirror upload
 other|wget (EL10)|WGET_VERSION_TEN|gnu:wget||url:MIRROR/centminmodparts/wget/wget-{V}.tar.gz|any|new versions need mirror upload
@@ -210,7 +210,12 @@ pinned_value() {
     *) file='centmin.sh'; var="$src" ;;
   esac
   f=$(cached_file "$1" "$file")
-  sed -nE "s/^[[:space:]]*(local[[:space:]]+)?${var}=['\"]?([^'\" #]+).*/\2/p" "$f" | head -n1 | sed 's/^v//'
+  local v out
+  # VAR1,VAR2: the first of these variables that is set
+  for v in ${var//,/ }; do
+    out=$(sed -nE "s/^[[:space:]]*(local[[:space:]]+)?${v}=['\"]?([^'\" #]+).*/\2/p" "$f" | head -n1 | sed 's/^v//')
+    [ -n "$out" ] && { echo "$out"; return; }
+  done
 }
 
 ###########################################################
