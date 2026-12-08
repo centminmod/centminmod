@@ -5348,25 +5348,25 @@
 
 # MongoDB PHP 8.2+ Version
 # Git History: Added 2022-06-11 (059c2212)
-#MONGODBPHP_EIGHTTWO_VER='1.21.14'
+#MONGODBPHP_EIGHTTWO_VER='1.21.16'
 
 # MongoDB PHP 8.3+ Version
 # Git History: Added 2025-11-23 (6344948c)
-#MONGODBPHP_EIGHTTHREE_VER='1.21.14'
+#MONGODBPHP_EIGHTTHREE_VER='1.21.16'
 
 # MongoDB PHP 8.4+ Version
 # Git History: Added 2025-11-23 (6344948c)
-#MONGODBPHP_EIGHTFOUR_VER='1.21.14'
+#MONGODBPHP_EIGHTFOUR_VER='1.21.16'
 
 # MongoDB PHP 8.5 Version
 # Git History: Added 2025-11-23 (6344948c)
-#MONGODBPHP_EIGHTFIVE_VER='1.21.14'
+#MONGODBPHP_EIGHTFIVE_VER='1.21.16'
 
 # MongoDB PHP 8.6+ Version
 # 2.x line: mongodb 1.21.x and 2.1.x do not build on PHP 8.6. mongodb 2.x
 # removes deprecated 1.x APIs; applications using the mongodb/mongodb
 # library need its 2.x release
-#MONGODBPHP_EIGHTSIX_VER='2.5.8'
+#MONGODBPHP_EIGHTSIX_VER='2.5.10'
 
 # MongoDB SASL Support
 # SASL authentication (not working yet, keep = n)
@@ -5447,7 +5447,7 @@
 
 # Mailparse PHP 7.4+ Compatible Version
 # Git History: Added 2023-10-11 (38262abf)
-#MAILPARSEPHPSEVENFOUR_COMPATVER='3.1.8'  
+#MAILPARSEPHPSEVENFOUR_COMPATVER='3.2.2'
 
 # PHP GeoIP Extension Always Reinstall
 # GeoIP extension always reinstalled on PHP recompiles
@@ -5489,7 +5489,7 @@
 
 # PHP swoole Extension Maximum PHP Version
 # Skip the swoole PHP extension at/above this php-config --vernum
-# swoole 6.2.x, 6.3.0RC2 and its git master stop the build with #error on PHP 8.6
+# swoole 6.2.x and 6.3.x (through 6.3.1) stop the build with #error on PHP 8.6
 # Raise it (e.g. '90000') once upstream supports PHP 8.6
 #PHPSWOOLE_MAXVERNUM='80600'
 
@@ -5581,23 +5581,23 @@
 
 # PHP Swoole 8.1 Version
 # Git History: Added 2025-01-12 (f79acd1e)
-#PHPSWOOLE_EIGHT_ONE_VER='6.1.13'
+#PHPSWOOLE_EIGHT_ONE_VER='6.1.14'
 
 # PHP Swoole 8.2 Version
 # Git History: Added 2025-01-12 (f79acd1e)
-#PHPSWOOLE_EIGHT_TWO_VER='6.2.6'
+#PHPSWOOLE_EIGHT_TWO_VER='6.3.1'
 
 # PHP Swoole 8.3 Version
 # Git History: Added 2025-01-12 (f79acd1e)
-#PHPSWOOLE_EIGHT_THREE_VER='6.2.6'
+#PHPSWOOLE_EIGHT_THREE_VER='6.3.1'
 
 # PHP Swoole 8.4 Version
 # Git History: Added 2025-01-12 (f79acd1e)
-#PHPSWOOLE_EIGHT_FOUR_VER='6.2.6'
+#PHPSWOOLE_EIGHT_FOUR_VER='6.3.1'
 
 # PHP Swoole 8.5 Version
 # Git History: Added 2025-11-23 (6344948c)
-#PHPSWOOLE_EIGHT_FIVE_VER='6.2.6'
+#PHPSWOOLE_EIGHT_FIVE_VER='6.3.1'
 
 # PHP Swoole PHP 5 Max Version
 # Git History: Added 2021-12-27 (51649e9d)

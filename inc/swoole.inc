@@ -224,7 +224,7 @@ elif [[ "$PHPMUVER" = '8.5' ]]; then
     PHPEXT_SWOOLELINKLOCAL="${LOCALCENTMINMOD_MIRROR}/centminmodparts/swoole/${PHPEXT_SWOOLELINKFILE}"
 fi
 
-# No swoole release builds on PHP 8.6 yet (6.2.x, 6.3.0RC2 and git master stop
+# No swoole release builds on PHP 8.6 yet (6.2.x and 6.3.x through 6.3.1 stop
 # with #error at PHP_VERSION_ID 80600), so skip it at/above PHPSWOOLE_MAXVERNUM
 # and drop a swoole.ini whose swoole.so is gone, before the build can fail
 local swoole_vernum swoole_extdir swoole_brotli_pkg
@@ -268,8 +268,8 @@ if [[ "$PHPSWOOLE" = [yY] ]]; then
       check_devtoolset_php
       enable_devtoolset "$CLANG_PHP" || return 1
     if [[ "$PHP_PIE_INSTALL" = [yY] ]]; then
-        # 6.2.x always builds OpenSSL and drops --enable-openssl; neither 6.1.13
-        # nor 6.2.6 has --enable-swoole-json, so their configure ignores it today
+        # 6.2.x/6.3.x always build OpenSSL and drop --enable-openssl; neither 6.1.14
+        # nor 6.3.1 has --enable-swoole-json, so their configure ignores it today
         local swoole_pie_opts='--enable-mysqlnd --enable-swoole-curl --enable-sockets'
         [[ "$PHPSWOOLE_VER" = 6.1.* ]] && swoole_pie_opts="${swoole_pie_opts} --enable-openssl"
         if [[ "$CENTOS_TEN" -eq '10' || "$CENTOS_NINE" -eq '9' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_SEVEN" -eq '7' ]] && [ ! -f  /usr/lib64/libbrotlienc.so ]; then
