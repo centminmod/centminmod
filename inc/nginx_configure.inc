@@ -1940,7 +1940,7 @@ if [[ "$CENTOS_SEVEN" = '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9'
       NGX_LUASTREAM='n'
     fi
     luanginx_patch
-    # lua module security/compatibility fixes fail the build when they can't
+    # lua module AWS-LC compatibility fixes fail the build when they can't
     # be applied; the OpenResty nginx core patch set is all or nothing
     luanginx_module_fixes || { NGX_CONFIGURE_ERR=1; return 1; }
     openresty_nginx_patchset || { NGX_CONFIGURE_ERR=1; return 1; }
