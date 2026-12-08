@@ -1884,25 +1884,12 @@ varnishfour_setup() {
 
 libc_fix() {
   # https://community.centminmod.com/posts/52555/
-  if [[ "$CENTOS_NINE" -eq '9' ]]; then
-    if [[ "$INITIALINSTALL" = [yY] ]]; then
-      yum -y -q install python3-dnf-plugin-versionlock
-      yum -y -q install libc-client uw-imap-devel
-      yum versionlock libc-client uw-imap-devel -q >/dev/null 2>&1
-    fi
-  elif [[ "$CENTOS_EIGHT" -eq '8' ]]; then
-    if [[ "$INITIALINSTALL" = [yY] ]]; then
-      yum -y -q install python3-dnf-plugin-versionlock
-      yum -y -q install libc-client uw-imap-devel
-      yum versionlock libc-client uw-imap-devel -q >/dev/null 2>&1
-    fi
-  elif [[ "$CENTOS_NINE" -eq '9' && ! -f /etc/yum/pluginconf.d/versionlock.conf && "$(rpm -qa libc-client)" = 'libc-client-2007f-30.el9.remi.x86_64' ]]; then
-    yum -y -q install python3-dnf-plugin-versionlock
-    yum versionlock libc-client uw-imap-devel -q >/dev/null 2>&1
-  elif [[ "$CENTOS_EIGHT" -eq '8' && ! -f /etc/yum/pluginconf.d/versionlock.conf && "$(rpm -qa libc-client)" = 'libc-client-2007f-24.el8.x86_64' ]]; then
-    yum -y -q install python3-dnf-plugin-versionlock
-    yum versionlock libc-client uw-imap-devel -q >/dev/null 2>&1
-  elif [[ "$CENTOS_SEVEN" -eq '7' && ! -f /etc/yum/pluginconf.d/versionlock.conf && "$(rpm -qa libc-client)" = 'libc-client-2007f-16.el7.x86_64' ]]; then
+  # EL7 only. On EL8+ tools/php-libs-versionlock.sh (centmin.sh menu 5) locks
+  # libc-client and uw-imap-devel once the PHP imap extension links them; a
+  # lock added here would keep menu 5 from ever updating them. libc_fix runs
+  # only when INITIALINSTALL is not y, so the EL8/EL9 install-time branches
+  # and the later EL8/EL9 repairs they shadowed that were here never ran.
+  if [[ "$CENTOS_SEVEN" -eq '7' && ! -f /etc/yum/pluginconf.d/versionlock.conf && "$(rpm -qa libc-client)" = 'libc-client-2007f-16.el7.x86_64' ]]; then
     yum -y -q install yum-plugin-versionlock
     yum versionlock libc-client uw-imap-devel -q >/dev/null 2>&1
   elif [[ "$CENTOS_SEVEN" -eq '7' && ! -f /etc/yum/pluginconf.d/versionlock.conf && "$(rpm -qa libc-client)" != 'libc-client-2007f-16.el7.x86_64' ]]; then
@@ -2673,27 +2660,19 @@ ngxver_checker() {
   fi
 }
 
-php_libs_held() {
-  # packages in the yum update list $1 that tools/php-libs-versionlock.sh
-  # versionlocks: yum update leaves them alone, centmin.sh menu 5 updates them.
-  # Its ledger keeps ownership when dnf versionlock delete drops the markers.
-  local lf ledger
-  lf=$(awk -F= '/^[[:space:]]*locklist[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' /etc/dnf/plugins/versionlock.conf 2>/dev/null)
-  lf=${lf:-/etc/dnf/plugins/versionlock.list}
-  [[ -f "$lf" && -f "$1" ]] || return 0
-  ledger="${lf}.centminmod-php-libs-owned"
-  [[ -f "$ledger" ]] || ledger=/dev/null
+yum_updates_held() {
+  # packages in the yum list updates output file $1 that are missing from the
+  # yum check-update output $2, run with the options of the yum update the
+  # notice prints: version locked. dnf list ignores version locks even with
+  # the versionlock plugin enabled; check-update and update apply them.
   awk '
-    FILENAME == ARGV[1] {if (NF) owned[$0] = 1; next}
-    FILENAME == ARGV[2] {
-      if ($0 == "# centminmod php-libs-versionlock begin") s = 1
-      else if ($0 == "# centminmod php-libs-versionlock end") s = 0
-      else if (NF && !/^#/ && (s || ($0 in owned))) {sub(/-[0-9]+:[^:]+$/, ""); locked[$0] = 1}
-      next
-    }
+    FILENAME == ARGV[1] && /^Obsoleting Packages/ {obsoletes = 1}
+    FILENAME == ARGV[1] && obsoletes {next}
+    $1 !~ /\.(noarch|x86_64|i686)$/ {next}
     {name = $1; sub(/\.[^.]+$/, "", name)}
-    (name in locked) && !seen[name]++ {printf "%s%s", sep, name; sep = " "}
-  ' "$ledger" "$lf" "$1"
+    FILENAME == ARGV[1] {free[name] = 1; next}
+    !(name in free) && !seen[name]++ {printf "%s%s", sep, name; sep = " "}
+  ' <(printf '%s\n' "$2") "$1"
 }
 
 yumupdatechecker() {
@@ -2840,37 +2819,46 @@ yumupdatechecker() {
         yum -q list updates $YYUM_PARAMETER | grep -v 'Updated Packages' | tee "/root/centminlogs/yumcheck-imagemagick-$DT.txt"
         IMAGEMAGICK_UPDATECHECK=$(grep "ImageMagick${REMI_IMAGEMAGICK_PKGNAME}" "/root/centminlogs/yumcheck-imagemagick-$DT.txt" >/dev/null 2>&1; echo $?)
       fi
-      PHPLIBS_HELD=$(php_libs_held "/root/centminlogs/yumcheck-imagemagick-$DT.txt")
+      if [[ "$CENTOS_SEVEN" -eq '7' ]] && [[ -f /etc/yum.repos.d/remi.repo && -f /etc/yum.repos.d/city-fan.org.repo ]] && [[ -f /usr/bin/php56 || -f /usr/bin/php70 || -f /usr/bin/php71 || -f /usr/bin/php72 || -f /usr/bin/php73 || -f /usr/bin/php74 || -f /usr/bin/php80 || -f /usr/bin/php81 || -f /usr/bin/php82 ]]; then
+        YUPDATE_ARGS="$YYUM_UPDATEPARAMETER --enablerepo=${YENABLEREPOS}${YUM_EXCLUDE_PYTHON} --disableexcludes=main,remi"
+      elif [[ -f /etc/yum.repos.d/remi.repo || -f /etc/yum.repos.d/city-fan.org.repo ]]; then
+        YUPDATE_ARGS="$YYUM_UPDATEPARAMETER --enablerepo=${YENABLEREPOS}${YUM_EXCLUDE_PYTHON}"
+      else
+        YUPDATE_ARGS="$YYUM_UPDATEPARAMETER"
+      fi
+      # The list above ignores version locks, the yum update printed below
+      # keeps them: name the updates it leaves alone apart, with what updates
+      # them. check-update exits 100 with updates, 0 without, 1 on failure.
+      YUM_FREE=$(yum -q check-update $YUPDATE_ARGS 2>/dev/null)
+      YUM_FREE_STATUS=$?
+      YUM_HELD=""
+      if [[ "$YUM_FREE_STATUS" = '0' || "$YUM_FREE_STATUS" = '100' ]]; then
+        YUM_HELD=$(yum_updates_held "/root/centminlogs/yumcheck-imagemagick-$DT.txt" "$YUM_FREE")
+      fi
       rm -rf "/root/centminlogs/yumcheck-imagemagick-$DT.txt"
-      # cecho "-------------------------------------------------------------" $boldgreen
       echo
       cecho "-------------------------------------------------------------" $boldgreen
       cecho "  To update type these commands: " $boldyellow
       cecho "-------------------------------------------------------------" $boldgreen
-      if [[ -n "$PHPLIBS_HELD" ]]; then
-        echo "  run centmin.sh menu option 5 to update these version locked libraries"
-        echo "  and rebuild PHP against them, yum update leaves them alone:"
-        echo "    $PHPLIBS_HELD"
+      if [[ -n "$YUM_HELD" ]]; then
+        if ! YUM_HELD_NOTICE=$(bash "${SCRIPT_DIR}/tools/php-libs-versionlock.sh" notice $YUM_HELD 2>/dev/null) || [[ -z "$YUM_HELD_NOTICE" ]]; then
+          YUM_HELD_NOTICE="  version locked, yum update leaves them alone:"$'\n'"    $YUM_HELD"
+        fi
+        echo "$YUM_HELD_NOTICE"
         echo
       fi
-      if [[ "$CENTOS_SEVEN" -eq '7' ]] && [[ -f /etc/yum.repos.d/remi.repo && -f /etc/yum.repos.d/city-fan.org.repo ]] && [[ -f /usr/bin/php56 || -f /usr/bin/php70 || -f /usr/bin/php71 || -f /usr/bin/php72 || -f /usr/bin/php73 || -f /usr/bin/php74 || -f /usr/bin/php80 || -f /usr/bin/php81 || -f /usr/bin/php82 ]]; then
-        if [ "$IMAGEMAGICK_UPDATECHECK" -eq '0' ]; then
+      if [ "$IMAGEMAGICK_UPDATECHECK" -eq '0' ]; then
+        if [[ "$YUM_FREE_STATUS" = '0' ]]; then
+          echo "  run centmin.sh menu option 15 to update imagick PHP ext"
+        else
           echo "  run centmin.sh menu option 15 to update imagick PHP ext then run: "
-          echo
         fi
-        echo "  yum update $YYUM_UPDATEPARAMETER --enablerepo=${YENABLEREPOS}${YUM_EXCLUDE_PYTHON} --disableexcludes=main,remi"
-      elif [[ -f /etc/yum.repos.d/remi.repo || -f /etc/yum.repos.d/city-fan.org.repo ]]; then
-        if [ "$IMAGEMAGICK_UPDATECHECK" -eq '0' ]; then
-          echo "  run centmin.sh menu option 15 to update imagick PHP ext then run: "
-          echo
-        fi
-        echo "  yum update $YYUM_UPDATEPARAMETER --enablerepo=${YENABLEREPOS}${YUM_EXCLUDE_PYTHON}"
+        echo
+      fi
+      if [[ "$YUM_FREE_STATUS" = '0' ]]; then
+        echo "  yum update has nothing to install: it leaves every update listed above alone"
       else
-        if [ "$IMAGEMAGICK_UPDATECHECK" -eq '0' ]; then
-          echo "  run centmin.sh menu option 15 to update imagick PHP ext then run: "
-          echo
-        fi
-        echo "  yum update $YYUM_UPDATEPARAMETER"
+        echo "  yum update $YUPDATE_ARGS"
       fi
       echo
       if [[ "$CENTOS_SEVEN" = '7' && "$PROMPT_FOR_BASE_PYTHON" = [yY] ]]; then
