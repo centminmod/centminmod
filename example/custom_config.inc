@@ -3296,7 +3296,7 @@
 # Git History: First added 2015-05-25 (f56179dc), Last modified 2016-02-15 (7240145c)
 #ORESTY_LUAWEBSOCKETVER='0.16'  
 # Git History: First added 2015-05-25 (f56179dc), Last modified 2016-02-15 (7240145c)
-#ORESTY_LUALOCKVER='0.09'  
+#ORESTY_LUALOCKVER='0.10'  
 # Git History: First added 2015-05-25 (f56179dc), Last modified 2016-02-15 (7240145c)
 #ORESTY_LUASTRINGVER='0.19'  
 # Git History: First added 2015-05-25 (963385d2), Last modified 2016-02-15 (7240145c)
@@ -3306,9 +3306,9 @@
 # Git History: First added 2015-05-25 (963385d2), Last modified 2016-02-15 (7240145c)
 #ORESTY_LUALRUCACHEVER='0.15'  
 # Git History: First added 2015-05-25 (963385d2), Last modified 2016-02-15 (7240145c)
-#ORESTY_LUARESTYCOREVER='0.1.35rc2'  
+#ORESTY_LUARESTYCOREVER='0.1.35rc3'  
 # Git History: Added 2018-10-30 (d91957ae)
-#ORESTY_LUASTREAMVER='0.0.20rc3'  
+#ORESTY_LUASTREAMVER='0.0.20rc4'  
 # Git History: First added 2015-05-25 (963385d2), Last modified 2016-02-15 (7240145c)
 #ORESTY_LUAUPSTREAMVER='0.08'  
 # Git History: First added 2015-05-25 (4098192a), Last modified 2016-02-15 (7240145c)
@@ -3443,7 +3443,7 @@
 # OpenResty Lua Nginx Module Version
 # Reference: https://github.com/openresty/lua-nginx-module
 # Git History: First added 2015-05-25 (f56179dc), Last modified 2016-02-15 (7240145c)
-#ORESTY_LUANGINXVER='0.10.32rc7'  
+#ORESTY_LUANGINXVER='0.10.32rc8'  
 
 # OpenResty LuaJIT Version
 # Reference: http://luajit.org/
@@ -3458,7 +3458,7 @@
 
 # OpenResty Lua Stream Version
 # Git History: Added 2018-10-30 (d91957ae)
-#ORESTY_LUASTREAMVER='0.0.20rc3'  
+#ORESTY_LUASTREAMVER='0.0.20rc4'  
 
 # Nginx Lua Stream Forced
 # Force enable stream-lua-nginx for Nginx 1.17+

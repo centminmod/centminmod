@@ -1044,18 +1044,14 @@ luanginx_module_src_patch() {
   fi
 }
 
-# lua module source fixes, run after luanginx_patch for every Lua build:
-# - coroutine cleanup heap use-after-free fixes from lua-nginx-module 8df8ff0
-#   and stream-lua-nginx-module 8f3886c (2026-11-06, not in any upstream tag)
-# - with AWS_LC_SWITCH='y', AWS-LC compatibility from the unmerged upstream
-#   pull requests lua-nginx-module #2357 and stream-lua-nginx-module #360
+# lua module source fixes, run after luanginx_patch for every Lua build: with
+# AWS_LC_SWITCH='y', AWS-LC compatibility from the unmerged upstream pull
+# requests lua-nginx-module #2357 and stream-lua-nginx-module #360. The
+# coroutine cleanup use-after-free fixes (lua-nginx-module 8df8ff0,
+# stream-lua-nginx-module 8f3886c) ship in 0.10.32rc8 and 0.0.20rc4
 luanginx_module_fixes() {
   local -a luafix_status
   {
-  luanginx_module_src_patch "$NGX_LUANGINXLINKFILE" lua-nginx-module-8df8ff0.patch || return 1
-  if [[ "$NGX_LUASTREAM" = [yY] ]]; then
-    luanginx_module_src_patch "$NGX_LUASTREAMLINKFILE" stream-lua-nginx-module-8f3886c.patch || return 1
-  fi
   if [[ "$AWS_LC_SWITCH" = [yY] ]]; then
     luanginx_module_src_patch "$NGX_LUANGINXLINKFILE" lua-nginx-module-awslc-pr2357.patch || return 1
     if [[ "$NGX_LUASTREAM" = [yY] ]]; then
