@@ -1790,20 +1790,13 @@ fileperm_fixes() {
 
 libc_fix() {
   # https://community.centminmod.com/posts/52555/
-  if [[ "$CENTOS_NINE" -eq '9' ]]; then
-    # yum -y -q install python3-dnf-plugin-versionlock
+  # EL8/EL9: no version lock here. tools/php-libs-versionlock.sh locks
+  # libc-client and uw-imap-devel at the end of the install once the PHP imap
+  # extension links them, and centmin.sh menu 5 updates them. A lock added here
+  # would keep menu 5 from ever updating them (it only took effect when the OS
+  # image already had the versionlock plugin).
+  if [[ "$CENTOS_NINE" -eq '9' || "$CENTOS_EIGHT" -eq '8' ]]; then
     yum -y install libc-client uw-imap-devel
-    yum versionlock libc-client uw-imap-devel -q >/dev/null 2>&1
-  elif [[ "$CENTOS_EIGHT" -eq '8' ]]; then
-    # yum -y -q install python3-dnf-plugin-versionlock
-    yum -y install libc-client uw-imap-devel
-    yum versionlock libc-client uw-imap-devel -q >/dev/null 2>&1
-  elif [[ "$CENTOS_NINE" -eq '9' && ! -f /etc/yum/pluginconf.d/versionlock.conf && "$(rpm -qa libc-client)" = 'libc-client-2007f-30.el9.remi.x86_64' ]]; then
-    yum -y -q install python3-dnf-plugin-versionlock
-    yum versionlock libc-client uw-imap-devel -q >/dev/null 2>&1
-  elif [[ "$CENTOS_EIGHT" -eq '8' && ! -f /etc/yum/pluginconf.d/versionlock.conf && "$(rpm -qa libc-client)" = 'libc-client-2007f-24.el8.x86_64' ]]; then
-    yum -y -q install python3-dnf-plugin-versionlock
-    yum versionlock libc-client uw-imap-devel -q >/dev/null 2>&1
   elif [[ "$CENTOS_SEVEN" -eq '7' && ! -f /etc/yum/pluginconf.d/versionlock.conf && "$(rpm -qa libc-client)" = 'libc-client-2007f-16.el7.x86_64' ]]; then
     yum -y install yum-plugin-versionlock uw-imap-devel
     yum versionlock libc-client uw-imap-devel
