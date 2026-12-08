@@ -23,12 +23,32 @@ checkphpextmailparse() {
     fi
 
     cecho "Check for php extensions" $boldyellow
-    if [[ ! -f "${DIR_TMP}/mailparse-${MAILPARSEPHP_VER}.tgz" ]]; then
-        echo "Downloading mailparse extension"
-        echo "MAILPARSEPHP_VER=$MAILPARSEPHP_VER"
-        mailparsephpexttarball
+    echo "MAILPARSEPHP_VER=$MAILPARSEPHP_VER"
+    # a valid cached tarball is kept (mailparseinstall unpacks it when its source dir is
+    # missing); an empty or truncated one, which an interrupted download leaves, is replaced
+    if [[ -s "$DIR_TMP/${PHPEXT_MAILPARSELINKFILE}" ]] && tar -tzf "$DIR_TMP/${PHPEXT_MAILPARSELINKFILE}" >/dev/null 2>&1; then
+        echo "$DIR_TMP/${PHPEXT_MAILPARSELINKFILE} found"
+    else
+        mailparsephpexttarball || return $?
     fi
     echo
+}
+
+# The mailparse source could not be fetched or unpacked: a PHP slot build stops (rc 1);
+# the main PHP skips mailparse and carries on with its other extensions (rc 0).
+mailparse_source_failed() {
+    if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
+        echo "PHP slot $CMM_PHP_SLOT: mailparse ${MAILPARSEPHP_VER} source download or unpack failed"
+        return 1
+    fi
+    cecho "mailparse ${MAILPARSEPHP_VER} source download or unpack failed: skipping the mailparse PHP extension" $boldyellow
+    # an earlier build's ini would have PHP load a mailparse.so this PHP does not have
+    # (a major upgrade moves the extension dir)
+    if [[ -f "${CONFIGSCANDIR}/mailparse.ini" && ! -s "$(php_extension_dir)/mailparse.so" ]]; then
+        echo "removing ${CONFIGSCANDIR}/mailparse.ini: mailparse.so is not in this PHP's extension dir"
+        rm -f "${CONFIGSCANDIR}/mailparse.ini"
+    fi
+    return 0
 }
 
 mailparseinstall() {
@@ -39,7 +59,7 @@ mailparseinstall() {
             check_devtoolset_php
             enable_devtoolset "$CLANG_PHP" || return 1
             # PIE builds from GitHub, so only fetch the PECL tarball when PIE is off or falls back
-            [[ "$PHP_PIE_INSTALL" = [yY] ]] || checkphpextmailparse
+            [[ "$PHP_PIE_INSTALL" = [yY] ]] || checkphpextmailparse || { mailparse_source_failed; return $?; }
             if [[ "$INITIALINSTALL" != [yY] ]]; then
                 MAILPARSE_PHPVER=$("${CMM_PHP_CONFIG:-php-config}" --version | cut -d . -f1,2)
             else
@@ -72,7 +92,9 @@ mailparseinstall() {
                 "CFLAGS=${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" "CPPFLAGS=-D_FORTIFY_SOURCE=2" "CXXFLAGS=-fPIC -O2" "LDFLAGS=-Wl,-z,relro,-z,now -pie" --; then
                 :
             else
-            [[ "$PHP_PIE_INSTALL" = [yY] ]] && checkphpextmailparse
+            if [[ "$PHP_PIE_INSTALL" = [yY] ]]; then
+                checkphpextmailparse || { mailparse_source_failed; return $?; }
+            fi
             pwd
             echo "cd $DIR_TMP"
             cd $DIR_TMP
@@ -80,12 +102,12 @@ mailparseinstall() {
                 if [ ! -d "$DIR_TMP/mailparse-${MAILPARSEPHP_VER}" ]; then
                     tar xzf ${PHPEXT_MAILPARSELINKFILE}
                 fi
-                cd mailparse-${MAILPARSEPHP_VER}
+                cd mailparse-${MAILPARSEPHP_VER} || { mailparse_source_failed; return $?; }
                 if [[ "$INITIALINSTALL" != [yY] ]]; then
                     make clean
                 fi
             else
-                cd mailparse-git
+                cd mailparse-git || { mailparse_source_failed; return $?; }
             fi
             # a PHP slot build stops at the first failed step; the main PHP carries on as before
             "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || [[ -z "${CMM_PHP_SLOT:-}" ]] || return 1
