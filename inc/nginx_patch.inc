@@ -1069,7 +1069,11 @@ luanginx_module_fixes() {
 # release's util/mirror-tarballs apply order (privileged_agent_process_* and
 # the ssl_*_cb_yield patches build on earlier ones). server_header and
 # win32_max_err_str are not vendored; builtin_error_page_footer is rebranded
-# to nginx centminmod. nginx 1.27.x keeps the per-patch functions above.
+# to nginx centminmod. balancer_pool_max_retry is the v1.31.9.1 version: its
+# NOTIFY_CACHED_CONNECTION_ERROR is 0x80. The old 0x1 is nginx's own
+# NOTIFY_HEADER, so least_time and sticky took a failed cached connection for a
+# received response header.
+# nginx 1.27.x keeps the per-patch functions above.
 OPENRESTY_NGX_PATCHES_1031='stream_balancer_export stream_proxy_get_next_upstream_tries
 stream_proxy_timeout_fields stream_ssl_preread_no_skip resolver_conf_parsing daemon_destroy_pool
 init_cycle_pool_release balancer_status_code builtin_error_page_footer delayed_posted_events
