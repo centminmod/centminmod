@@ -2223,7 +2223,7 @@
 # OWASP Core Rule Set version
 # Reference: https://github.com/coreruleset/coreruleset/releases
 # Git History: Added 2017-08-05 (10863ad9)
-#MODSECURITY_OWASPVER='4.30.0'
+#MODSECURITY_OWASPVER='4.31.0'
 
 # ModSecurity Library Version
 # libmodsecurity release tag, inc/mod_security.inc adds the 'v' prefix

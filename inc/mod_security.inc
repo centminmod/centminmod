@@ -1,4 +1,5 @@
 modsecurity_install() {
+  local newowaspver=n crs_new crs_old crs_ok crs_f crs_setup modsec_mainconf_ok
   if [[ "$NGINX_MODSECURITY" = [yY] && "$DYNAMIC_SUPPORT" = [yY] ]]; then
     MODSEC_INSTALLED=y
     # DEVTOOLSETSEVEN='y'
@@ -442,34 +443,71 @@ modsecurity_install() {
       #   sed -i 's/SecRuleEngine On/SecRuleEngine DetectionOnly/' /usr/local/nginx/modsec/modsecurity.conf
       # fi
     fi
-    if [ ! -f "/usr/local/nginx/coreruleset-${MODSECURITY_OWASPVER}/crs-setup.conf" ]; then
-      newowaspver='y'
+    # the CRS version main.conf uses now: its crs-setup.conf Include, quoted or indented or not
+    crs_old=$(sed -n 's|^[[:space:]]*Include[[:space:]]\{1,\}"\{0,1\}\(/usr/local/nginx/coreruleset-[^/"]*\)/crs-setup\.conf"\{0,1\}[[:space:]]*$|\1|p' /usr/local/nginx/modsec/main.conf 2>/dev/null | head -n1)
+    crs_new="/usr/local/nginx/coreruleset-${MODSECURITY_OWASPVER}"
+    if [ ! -f "$crs_new/crs-setup.conf" ]; then
       pushd "$DIR_TMP"
-      wget -4 "https://github.com/coreruleset/coreruleset/archive/v${MODSECURITY_OWASPVER}.tar.gz"
-      tar xvzf "v${MODSECURITY_OWASPVER}.tar.gz"
-      mv "coreruleset-${MODSECURITY_OWASPVER}" /usr/local/nginx
-      echo
-      ls -lah "/usr/local/nginx/coreruleset-${MODSECURITY_OWASPVER}"
-      echo
-      cp "/usr/local/nginx/coreruleset-${MODSECURITY_OWASPVER}/crs-setup.conf.example" "/usr/local/nginx/coreruleset-${MODSECURITY_OWASPVER}/crs-setup.conf"
-      cp "/usr/local/nginx/coreruleset-${MODSECURITY_OWASPVER}/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf.example" "/usr/local/nginx/coreruleset-${MODSECURITY_OWASPVER}/rules/REQUEST-900-EXCLUSION-RULES-BEFORE-CRS.conf"
-      cp "/usr/local/nginx/coreruleset-${MODSECURITY_OWASPVER}/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf.example" "/usr/local/nginx/coreruleset-${MODSECURITY_OWASPVER}/rules/RESPONSE-999-EXCLUSION-RULES-AFTER-CRS.conf"
-      echo
-      ls -lah "/usr/local/nginx/coreruleset-${MODSECURITY_OWASPVER}/rules/"
-      echo
+      rm -rf "coreruleset-${MODSECURITY_OWASPVER}"
+      # a failed download keeps the existing main.conf and its CRS version; a copy without
+      # crs-setup.conf, left by an earlier failed run, is moved aside so the mv can replace it
+      if wget -4 -O "v${MODSECURITY_OWASPVER}.tar.gz" "https://github.com/coreruleset/coreruleset/archive/v${MODSECURITY_OWASPVER}.tar.gz" && tar xvzf "v${MODSECURITY_OWASPVER}.tar.gz" && [ -f "coreruleset-${MODSECURITY_OWASPVER}/crs-setup.conf.example" ] && { [[ ! -e "$crs_new" && ! -L "$crs_new" ]] || mv "$crs_new" "${crs_new}.incomplete-${DT}"; } && mv "coreruleset-${MODSECURITY_OWASPVER}" /usr/local/nginx; then
+        echo
+        ls -lah "$crs_new"
+        echo
+        # carry the rule exclusions of the CRS version main.conf uses now into the new one
+        crs_ok=y
+        for crs_f in REQUEST-900-EXCLUSION-RULES-BEFORE-CRS RESPONSE-999-EXCLUSION-RULES-AFTER-CRS; do
+          if [[ -n "$crs_old" && "$crs_old" != "$crs_new" && -f "$crs_old/rules/${crs_f}.conf" ]]; then
+            echo "keeping ${crs_f}.conf from $crs_old"
+            cp "$crs_old/rules/${crs_f}.conf" "$crs_new/rules/${crs_f}.conf" || crs_ok=n
+          else
+            cp "$crs_new/rules/${crs_f}.conf.example" "$crs_new/rules/${crs_f}.conf" || crs_ok=n
+          fi
+        done
+        # crs-setup.conf last: it marks a complete copy, the one main.conf may point at
+        if [[ "$crs_ok" = y ]] && cp "$crs_new/crs-setup.conf.example" "$crs_new/crs-setup.conf"; then
+          newowaspver='y'
+        else
+          rm -f "$crs_new/crs-setup.conf"
+          cecho "OWASP CRS ${MODSECURITY_OWASPVER} setup failed, keeping the existing rules" $boldyellow
+        fi
+        echo
+        ls -lah "$crs_new/rules/"
+        echo
+      else
+        cecho "OWASP CRS ${MODSECURITY_OWASPVER} download or install failed, keeping the existing rules" $boldyellow
+      fi
       popd
     fi
-    if [[ ! -f /usr/local/nginx/modsec/main.conf || "$newowaspver" = [yY] ]]; then
+    # never point main.conf at a CRS version that is not installed; (re)write it for a new
+    # download, or when it still uses another CRS version installed here
+    crs_setup="$crs_new/crs-setup.conf"
+    if [[ -f "$crs_setup" ]] && { [[ ! -f /usr/local/nginx/modsec/main.conf || "$newowaspver" = [yY] ]] || [[ -n "$crs_old" && "$crs_old" != "$crs_new" ]]; }; then
+      modsec_mainconf_ok=y
       if [ -f /usr/local/nginx/modsec/main.conf ]; then
         MODSEC_DT=$(date +"%d%m%y-%H%M%S")
         # backup existing /usr/local/nginx/modsec/main.conf if it exists
-        cp -a /usr/local/nginx/modsec/main.conf "/usr/local/nginx/modsec/main.conf-backup-${MODSEC_DT}"
-        echo
-        echo "detected existing /usr/local/nginx/modsec/main.conf file"
-        echo "backed up to /usr/local/nginx/modsec/main.conf-backup-${MODSEC_DT}"
-        echo
+        if cp -a /usr/local/nginx/modsec/main.conf "/usr/local/nginx/modsec/main.conf-backup-${MODSEC_DT}"; then
+          echo
+          echo "detected existing /usr/local/nginx/modsec/main.conf file"
+          echo "backed up to /usr/local/nginx/modsec/main.conf-backup-${MODSEC_DT}"
+          echo
+        else
+          modsec_mainconf_ok=n
+          cecho "could not back up /usr/local/nginx/modsec/main.conf, leaving it unchanged" $boldyellow
+        fi
       fi
-cat > "/usr/local/nginx/modsec/main.conf" <<EOF
+      # write a temporary file first, so a failed write never leaves main.conf empty
+      if [[ "$modsec_mainconf_ok" = y ]]; then
+        if [[ -f /usr/local/nginx/modsec/main.conf && "$newowaspver" != [yY] ]]; then
+          # it uses another CRS version installed here: switch only its two CRS Include lines,
+          # so the site's own lines stay
+          sed -e "s|^\([[:space:]]*Include[[:space:]]\{1,\}\"\{0,1\}\)${crs_old}/crs-setup\.conf|\1${crs_new}/crs-setup.conf|" \
+              -e "s|^\([[:space:]]*Include[[:space:]]\{1,\}\"\{0,1\}\)${crs_old}/rules/\*\.conf|\1${crs_new}/rules/*.conf|" \
+              /usr/local/nginx/modsec/main.conf > /usr/local/nginx/modsec/main.conf.new
+        else
+          cat > "/usr/local/nginx/modsec/main.conf.new" <<EOF
 # Edit to set SecRuleEngine On
 Include "/usr/local/nginx/modsec/modsecurity.conf"
 
@@ -480,9 +518,15 @@ Include /usr/local/nginx/coreruleset-${MODSECURITY_OWASPVER}/rules/*.conf
 # Basic test rule
 SecRule ARGS:testparam "@contains test" "id:1234,deny,status:403"
 EOF
-      echo "    modsecurity on;
+        fi && mv -f /usr/local/nginx/modsec/main.conf.new /usr/local/nginx/modsec/main.conf || modsec_mainconf_ok=n
+      fi
+      if [[ "$modsec_mainconf_ok" = y ]]; then
+        echo "    modsecurity on;
       modsecurity_rules_file /usr/local/nginx/modsec/main.conf;" > "${CENTMINLOGDIR}/modsecurity_rules_file_syntax_${DT}.log"
-      # curl -I localhost?testparam=test
+        # curl -I localhost?testparam=test
+      else
+        rm -f /usr/local/nginx/modsec/main.conf.new
+      fi
     fi
   
     modsec_virtualconf
