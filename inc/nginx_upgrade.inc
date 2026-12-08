@@ -45,13 +45,19 @@ nginx_upgrade_snapshot() {
         mkdir "$snap/aws-lc-install" && cp -a "$awslc/." "$snap/aws-lc-install/" || return 1
         printf '%s\n' "$awslc" > "$snap/aws-lc-prefix" || return 1
     fi
+    # configure installs the Lua libraries (lua-resty-core, lua-resty-lock, ...) before
+    # the build: keep the ones matching the current binary's Lua modules
+    # (their contents, also when the lua directory is a symlink)
+    if [[ -d /usr/local/nginx-dep/lib/lua ]]; then
+        mkdir "$snap/nginx-dep-lua" && cp -a /usr/local/nginx-dep/lib/lua/. "$snap/nginx-dep-lua/" || return 1
+    fi
     nginx_snapshot_ready=y
 }
 
 # Put the snapshot back by renaming whole directories, so nginx never reads a
 # half-restored module set or config. Replaced copies are kept as .failed-DT.
 nginx_upgrade_restore() {
-    local snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" d awslc
+    local snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" d awslc lua
     local failed=".failed-${DT:-$(date +%d%m%y-%H%M%S)}"
     [[ "$nginx_snapshot_ready" = y && -f "$snap/nginx" ]] || return 1
     # the AWS-LC libraries saved with the build, before the binary that loads them
@@ -68,6 +74,19 @@ nginx_upgrade_restore() {
                 [[ ! -e "$awslc$failed" && ! -L "$awslc$failed" ]] || mv -- "$awslc$failed" "$awslc"
                 return 1
             fi
+        fi
+    fi
+    # the Lua libraries saved with the build, before the binary whose Lua modules use them
+    lua=/usr/local/nginx-dep/lib/lua
+    if [[ -d "$snap/nginx-dep-lua" ]] && ! diff -rq --no-dereference "$snap/nginx-dep-lua" "$lua" >/dev/null 2>&1; then
+        rm -rf -- "$lua.restore" || return 1
+        cp -a "$snap/nginx-dep-lua" "$lua.restore" || return 1
+        if [[ -e "$lua" || -L "$lua" ]]; then
+            mv -- "$lua" "$lua$failed" || return 1
+        fi
+        if ! mv -- "$lua.restore" "$lua"; then
+            [[ ! -e "$lua$failed" && ! -L "$lua$failed" ]] || mv -- "$lua$failed" "$lua"
+            return 1
         fi
     fi
     if ! cmp -s "$snap/nginx" /usr/local/sbin/nginx; then
@@ -169,7 +188,8 @@ nginx_upgrade_failed() {
                 cecho "  The previous nginx build was restored and is running." $boldyellow
             else
                 cecho "  Automatic restore failed. The previous build is in $snap" $boldyellow
-                cecho "  (nginx binary, conf and modules); restore them and start nginx." $boldyellow
+                cecho "  (nginx binary, conf and modules, plus aws-lc-install for the path in aws-lc-prefix" $boldyellow
+                cecho "  and nginx-dep-lua for /usr/local/nginx-dep/lib/lua when present); restore them and start nginx." $boldyellow
             fi ;;
         live)
             serving=y
