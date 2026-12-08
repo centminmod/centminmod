@@ -5886,7 +5886,7 @@
 # libheif Version
 # HEIF/HEIC image format library
 # Git History: Added 2022-12-05 (a82ad587)
-#LIBHEIF_VER='1.23.6'
+#LIBHEIF_VER='1.23.7'
 
 ################################################################################
 # 35. SERVICE DISABLE FLAGS
