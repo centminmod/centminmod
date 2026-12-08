@@ -845,7 +845,7 @@
 # Freenginx Version
 # Freenginx version if FREENGINX_INSTALL='y'
 # Git History: Added 2024-02-17 (5d801902)
-#FREENGINX_VERSION='1.30.2'
+#FREENGINX_VERSION='1.30.3'
 
 # Freenginx Backport Patches
 # FreeNginx Security Patches Backported to Standard Nginx
@@ -3158,7 +3158,7 @@
 
 # Nginx Headers More Version
 # Git History: First added 2014-04-24 (d962e8b9), Last modified 2016-02-15 (7240145c)
-#NGINX_HEADERSMORE='0.41'
+#NGINX_HEADERSMORE='0.42'
 
 # OpenResty Memc Module Version
 # Memcached module
@@ -3809,7 +3809,7 @@
 # LibreSSL version to compile
 # Reference: http://www.libressl.org/
 # Git History: First added 2015-06-03 (a823dd20), Last modified 2016-02-15 (7240145c)
-#LIBRESSL_VERSION='4.3.3'  
+#LIBRESSL_VERSION='4.4.1'  
 
 # Google BoringSSL Library Switch for Nginx
 # Replace OpenSSL with Google's BoringSSL fork for modern TLS 1.3 and QUIC support.
