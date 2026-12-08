@@ -25,6 +25,9 @@
 #   php-libs-versionlock.sh status  show locked packages with held updates
 #   php-libs-versionlock.sh check   report missing PHP shared libraries
 #   php-libs-versionlock.sh list    show the packages that would be locked
+#   php-libs-versionlock.sh notice PACKAGE...
+#                                   say what updates these version locked
+#                                   packages (centmin.sh exit update notice)
 ###########################################################
 export PATH="/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin:/root/bin"
 export LC_ALL=en_US.UTF-8
@@ -228,11 +231,21 @@ foreign_family_locks() {
   )
 }
 
+# foreign_family_locks for status and notice, which do not adopt: the unmarked
+# entries $1 that the next menu 5 run adopts are not foreign
+unadopted_family_locks() {
+  local stranded=$1 blocked
+  shift
+  blocked=$(foreign_family_locks "$@") || return $?
+  awk -F'\t' 'FILENAME == ARGV[1] {if (NF) s[$0] = 1; next} NF && !($2 in s)' \
+    <(printf '%s\n' "$stranded") <(printf '%s\n' "$blocked")
+}
+
 # $1: foreign_family_locks output
 report_family_locks() {
   local entries
   entries=$(cut -f2 <<< "$1" | sort -u)
-  echo "warning: centmin.sh menu 5 cannot update $(cut -f1 <<< "$1" | sort -u | xargs): packages built from the same source rpm are version locked outside this script:"
+  echo "warning: centmin.sh menu 5 cannot update $(cut -f1 <<< "$1" | sort -u | xargs): packages built from the same source rpm have version locks menu 5 does not own:"
   sed 's/^/  /' <<< "$entries"
   echo "  dnf can only update them together. Unless you added these locks on purpose, remove them and rerun centmin.sh menu 5:"
   echo "  dnf versionlock delete$(awk '{printf " \047%s\047", $0}' <<< "$entries")"
@@ -596,7 +609,7 @@ sonames() {
 }
 
 do_status() {
-  local names stranded vendor blocked repos name newver gone updates old_provides new_provides old_sonames new_sonames installed rc
+  local names stranded vendor blocked repos name newver gone updates old_provides new_provides old_sonames new_sonames installed rc updatable=
   names=$(block_names) || return $?
   stranded=$(adoptable_entries) || return $?
   if [[ -n "$stranded" ]]; then
@@ -614,7 +627,7 @@ do_status() {
     return 0
   fi
   echo "php-libs-versionlock: $(echo $names | wc -w) locked packages: $(echo $names)"
-  blocked=$(foreign_family_locks $names) || return $?
+  blocked=$(unadopted_family_locks "$stranded" $names) || return $?
   [[ -n "$blocked" ]] && report_family_locks "$blocked"
   repos=$(source_repos $names) || return $?
   # check-update exits 100 when it lists updates and 0 when there are none;
@@ -640,8 +653,50 @@ do_status() {
     else
       echo "  held: $name $installed -> $newver"
     fi
+    # menu 5 skips a family that a foreign lock holds (warned above)
+    [[ $'\n'"$(cut -f1 <<< "$blocked")"$'\n' = *$'\n'"$name"$'\n'* ]] || updatable=y
   done <<< "$updates"
-  echo "  run centmin.sh menu option 5 to update held packages and rebuild PHP against them"
+  [[ -n "$updatable" ]] && echo "  run centmin.sh menu option 5 to update held packages and rebuild PHP against them"
+  return 0
+}
+
+# cpcheck's update notice (centmin.sh menu 24 and exit): $@ are packages with
+# updates that the yum update it prints leaves alone. Says which ones menu 5
+# updates (this script's locks, including unmarked ones the next run adopts),
+# which families a lock outside this script keeps menu 5 from updating, and
+# which are locked by something else.
+do_notice() {
+  local held owned stranded blocked menu5 other
+  [[ $# -eq 0 ]] && return 0
+  held=$(printf '%s\n' "$@" | sort -u) || return $?
+  owned=$(block_names) || return $?
+  stranded=$(adoptable_entries) || return $?
+  owned=$(awk 'FILENAME == ARGV[1] {if (NF) h[$0] = 1; next} ($0 in h) && !seen[$0]++' \
+    <(printf '%s\n' "$held") <(printf '%s\n' "$owned"; entry_name <<< "$stranded")) || return $?
+  blocked=$(unadopted_family_locks "$stranded" $owned) || return $?
+  menu5=$(awk -F'\t' 'FILENAME == ARGV[1] {if (NF) b[$1] = 1; next} NF && !($0 in b)' \
+    <(printf '%s\n' "$blocked") <(printf '%s\n' "$owned")) || return $?
+  # the foreign locks report_family_locks names are not listed again
+  other=$(awk 'FILENAME == ARGV[1] {if (NF) t[$0] = 1; next} NF && !($0 in t)' \
+    <(printf '%s\n' "$owned"; cut -f2 <<< "$blocked" | entry_name) <(printf '%s\n' "$held")) || return $?
+  if [[ -n "$menu5" ]]; then
+    echo "  run centmin.sh menu option 5 to update these version locked libraries"
+    echo "  and rebuild PHP against them, yum update leaves them alone:"
+    echo "    $(echo $menu5)"
+  fi
+  if [[ -n "$blocked" ]]; then
+    [[ -n "$menu5" ]] && echo
+    report_family_locks "$blocked" | sed 's/^/  /'
+  fi
+  if [[ -n "$other" ]]; then
+    [[ -n "$menu5$blocked" ]] && echo
+    echo "  version locked outside centmin.sh menu 5, yum update leaves them alone:"
+    echo "    $(echo $other)"
+    if grep -qxE 'libc-client|uw-imap-devel' <<< "$other"; then
+      echo "  Centmin Mod locks libc-client and uw-imap-devel on purpose for the PHP imap extension"
+    fi
+  fi
+  return 0
 }
 
 do_check() {
@@ -693,7 +748,8 @@ mutate() {
   )
 }
 
-if [[ "$1" != 'check' ]]; then
+# notice also runs on EL7: with no dnf lock list there, every package is foreign
+if [[ "$1" != 'check' && "$1" != 'notice' ]]; then
   el_version=$(rpm -E '%{rhel}' 2>/dev/null) || exit $?
   [[ "$el_version" =~ ^[0-9]+$ ]] || { echo "error: cannot determine the EL version" >&2; exit 1; }
   if [[ "$el_version" -lt 8 ]]; then
@@ -709,5 +765,6 @@ case "$1" in
   status) do_status ;;
   check) do_check ;;
   list) do_list ;;
-  *) echo "usage: $0 {lock|unlock|update|status|check|list}"; exit 1 ;;
+  notice) shift; do_notice "$@" ;;
+  *) echo "usage: $0 {lock|unlock|update|status|check|list|notice}"; exit 1 ;;
 esac

@@ -259,6 +259,8 @@ dnf() {
     lockfile.write_text(foreign + records('0.11'))
     result = run(collector_setup + '\ndo_status', work)
     assert 'next menu 5 run adopts: libavif libavif-devel' in result.stdout and not ledger.exists()
+    # the entries it adopts are not foreign pins blocking their own family
+    assert 'cannot update' not in result.stdout, result.stdout
     run(collector_setup + '\ndo_lock; do_unlock', work)
     assert lockfile.read_text() == foreign and ledger.read_text() == ''
     ledger.unlink()
@@ -290,21 +292,135 @@ adoptable_entries''', work)
     result = run(collector_setup + '\nadoptable_entries', work)
     assert result.stdout == ''
 
-    # The menu 24 yum update notice hint follows the same ownership.
-    cpcheck = (REPO / 'inc/cpcheck.inc').read_text()
-    held = function(cpcheck, 'php_libs_held').replace('/etc/dnf/plugins/versionlock.conf', str(lockconf))
-    updates = work / 'updates.txt'
-    updates.write_text('Available Upgrades\nlibavif.x86_64  1.1-1.el9  epel\nkernel.x86_64  5.14-1  baseos\n')
+    # The menu 24 yum update notice passes notice the updates its yum update
+    # leaves alone: this script's locks (ledger, markers or unmarked entries
+    # the next run adopts) are menu 5's; other locks are named apart.
+    menu5_hint = '  run centmin.sh menu option 5 to update these version locked libraries\n  and rebuild PHP against them, yum update leaves them alone:\n'
+    outside = '  version locked outside centmin.sh menu 5, yum update leaves them alone:\n'
     seed_locks()
-    result = run(held + f'\nphp_libs_held {shlex.quote(str(updates))}', work)
-    assert result.stdout == 'libavif'
-    strip_comments()
-    result = run(held + f'\nphp_libs_held {shlex.quote(str(updates))}', work)
-    assert result.stdout == 'libavif'
-    ledger.unlink()
-    result = run(held + f'\nphp_libs_held {shlex.quote(str(updates))}', work)
+    for strip in (False, True, 'no ledger'):
+        if strip:
+            strip_comments()
+        if strip == 'no ledger':
+            ledger.unlink()
+        result = run(collector_setup + '\ndo_notice libavif kernel libavif', work)
+        assert result.stdout == menu5_hint + '    libavif\n\n' + outside + '    kernel\n', (strip, result.stdout)
+    assert not ledger.exists()
+    result = run(collector_setup + '\ndo_notice', work)
     assert result.stdout == ''
-    print('PASS: stranded marker-less locks adopted once; dnf-added pins, other versions, exclusions and deny-listed packages stay foreign; update notice hint uses the ledger')
+    # A foreign pin on a sibling (the forum user's libaom beside owned aom):
+    # the owned package gets the delete command, not the menu 5 hint, and the
+    # pinned siblings are not listed again; libc-client gets its reason.
+    seed_locks()
+    lockfile.write_text(lockfile.read_text() + '\n# Added lock on Fri Nov 20 01:02:03 2026\nlibavif-tools-0:0.11-1.*\nlibc-client-0:2007f-33.el9.remi.*\n')
+    family = '\nrpm() { [[ "$1" = -qa ]] && { printf \'libavif.src.rpm\\tlibavif\\nlibavif.src.rpm\\tlibavif-devel\\nlibavif.src.rpm\\tlibavif-tools\\nuw-imap.src.rpm\\tlibc-client\\n\'; return 0; }; return 0; }'
+    result = run(collector_setup + family + '; do_notice libavif libavif-tools libc-client uw-imap-devel', work)
+    assert result.stdout == (
+        '  warning: centmin.sh menu 5 cannot update libavif: packages built from the same source rpm have version locks menu 5 does not own:\n'
+        '    libavif-tools-0:0.11-1.*\n'
+        '    dnf can only update them together. Unless you added these locks on purpose, remove them and rerun centmin.sh menu 5:\n'
+        "    dnf versionlock delete 'libavif-tools-0:0.11-1.*'\n\n"
+        + outside + '    libc-client uw-imap-devel\n'
+        '  Centmin Mod locks libc-client and uw-imap-devel on purpose for the PHP imap extension\n'), result.stdout
+    result = run(collector_setup + family + '; do_notice libavif-devel libavif', work)
+    assert 'menu 5 cannot update libavif libavif-devel:' in result.stdout and 'menu option 5' not in result.stdout
+    assert outside not in result.stdout
+    for failing in ('block_names', 'adoptable_entries', 'foreign_family_locks'):
+        result = run(collector_setup + family + f'; {failing}() {{ return 73; }}; do_notice libavif kernel', work, 73)
+        assert result.stdout == '', failing
+    # notice also runs where the dnf lock list does not exist (EL7).
+    full_lock_script = (REPO / 'tools/php-libs-versionlock.sh').read_text()
+    dispatch = full_lock_script[full_lock_script.index('if [[ "$1" != \'check\''):]
+    result = run(lock_setup + f'\nLOCK_CONF={shlex.quote(str(work / "no-such.conf"))}; rpm() {{ [[ "$1" = -E ]] && echo 7; return 0; }}; set -- notice libc-client\n' + dispatch, work)
+    assert result.stdout == outside + '    libc-client\n  Centmin Mod locks libc-client and uw-imap-devel on purpose for the PHP imap extension\n', result.stdout
+
+    # The notice itself: dnf list ignores version locks, so the packages its
+    # list shows that check-update, run with the printed yum update options,
+    # leaves out are the held ones. Wrapped lines, headers and check-update's
+    # obsoletes section are not packages.
+    cpcheck = (REPO / 'inc/cpcheck.inc').read_text()
+    held_fn = function(cpcheck, 'yum_updates_held')
+    updates = work / 'updates.txt'
+    updates.write_text('Available Upgrades\nlibavif.x86_64  1.1-1.el9  epel\nkernel.x86_64  5.14-1  baseos\n'
+                       'svt-av1-devel-docs.noarch\n                     2.3.0-4.el9    epel\ntzdata.noarch  2026a-1  baseos\n')
+    free = '\nkernel.x86_64  5.14-1  baseos\nObsoleting Packages\nnewpkg.x86_64  1-1  epel\n    tzdata.noarch  2025a-1  @System\n'
+    result = run(held_fn + f'\nyum_updates_held {shlex.quote(str(updates))} {shlex.quote(free)}', work)
+    assert result.stdout == 'libavif svt-av1-devel-docs tzdata', result.stdout
+    result = run(held_fn + f'\nyum_updates_held {shlex.quote(str(updates))} ""', work)
+    assert result.stdout == 'libavif kernel svt-av1-devel-docs tzdata', result.stdout
+
+    # yumupdatechecker end to end: the yum update it prints and the check-update
+    # that decides what is held use the same options; when every listed update
+    # is held it says yum update has nothing to install. LIST/FREE: list and
+    # check-update output; FREE_STATUS: check-update exit status.
+    scriptdir = work / 'scriptdir'
+    (scriptdir / 'tools').mkdir(parents=True)
+    notice_stub = scriptdir / 'tools/php-libs-versionlock.sh'
+    pluginconf = work / 'pluginconf-versionlock.conf'
+    pluginconf.touch()
+    remirepo = work / 'remi.repo'
+    remirepo.touch()
+    checker = (function(cpcheck, 'yumupdatechecker')
+               .replace('/root/centminlogs', str(work))
+               .replace('/etc/yum/pluginconf.d/versionlock.conf', str(pluginconf))
+               .replace('/etc/yum.repos.d/remi.repo', str(remirepo))
+               .replace('/usr/bin/yum', 'yum'))
+    checker_setup = held_fn + '\n' + checker + f'''
+INITIALINSTALL=n MENUEXIT_ALWAYS_YUMCHECK=y CENTOS_NINE=9 DT=test
+SCRIPT_DIR={shlex.quote(str(scriptdir))}
+hostname() {{ echo host.example; }}
+date() {{ echo 0; }}
+bc() {{ echo 0; }}
+LIST=$'Available Upgrades\\nkernel.x86_64  5.14-1  baseos\\nlibc-client.x86_64  2007f-34.el9.remi  remi\\nuw-imap-devel.x86_64  2007f-34.el9.remi  remi\\n'
+FREE=$'kernel.x86_64  5.14-1  baseos\\n' FREE_STATUS=100
+yum() {{
+  case " $* " in
+    *" list installed "*) return 1 ;;
+    *" --disableplugin=priorities,versionlock "*" check-update "*) return 100 ;;
+    # its stdout is captured: report the options on fd 3 (the test's stdout)
+    *" check-update "*) local all="$*"; echo "CHECK_ARGS ${{all#-q check-update }}" >&3; printf '%s' "$FREE"; return "$FREE_STATUS" ;;
+    *" list updates "*) printf '%s' "$LIST" ;;
+  esac
+}}
+exec 3>&1
+'''
+
+    def checker_run(code, stub_status=0):
+        notice_stub.write_text(f'#!/bin/bash\n[[ "$1" = notice ]] || exit 9\nshift\necho "  NOTICE $*"\nexit {stub_status}\n')
+        return run(checker_setup + '\n' + code + '\nyumupdatechecker', work)
+
+    def printed_update(stdout):
+        return [line for line in stdout.splitlines() if line.startswith('  yum update ')]
+
+    result = checker_run('')
+    assert '  NOTICE libc-client uw-imap-devel\n' in result.stdout, result.stdout
+    args = re.search(r'^CHECK_ARGS (.*)$', result.stdout, re.M).group(1)
+    assert printed_update(result.stdout) == ['  yum update ' + args], result.stdout
+    assert 'versionlock' not in args and '--enablerepo=remi' in args, args
+    assert 'nothing to install' not in result.stdout
+    # every listed update held: no yum update command to run
+    result = checker_run("FREE='' FREE_STATUS=0")
+    assert '  NOTICE kernel libc-client uw-imap-devel\n' in result.stdout, result.stdout
+    assert printed_update(result.stdout) == ['  yum update has nothing to install: it leaves every update listed above alone'], result.stdout
+    # ImageMagick held as well: menu 15, with no yum update to run after it
+    result = checker_run("FREE='' FREE_STATUS=0 LIST+=$'ImageMagick.x86_64  1:6.9.13.60-1.el9.remi  remi\\n'")
+    assert '  run centmin.sh menu option 15 to update imagick PHP ext\n' in result.stdout, result.stdout
+    result = checker_run("LIST+=$'ImageMagick.x86_64  1:6.9.13.60-1.el9.remi  remi\\n'")
+    assert '  run centmin.sh menu option 15 to update imagick PHP ext then run: \n' in result.stdout, result.stdout
+    # a failed check-update: no held list, the command as before
+    result = checker_run('FREE_STATUS=1')
+    assert 'NOTICE' not in result.stdout and printed_update(result.stdout) == ['  yum update ' + args], result.stdout
+    # nothing held: no notice call
+    result = checker_run("FREE=\"$LIST\"")
+    assert 'NOTICE' not in result.stdout and printed_update(result.stdout) == ['  yum update ' + args], result.stdout
+    # a failed or empty notice still names the held packages
+    fallback = '  version locked, yum update leaves them alone:\n    libc-client uw-imap-devel\n'
+    result = checker_run('', 3)
+    assert fallback in result.stdout and 'NOTICE' not in result.stdout, result.stdout
+    notice_stub.write_text('#!/bin/bash\nexit 0\n')
+    result = run(checker_setup + '\nyumupdatechecker', work)
+    assert fallback in result.stdout, result.stdout
+    print('PASS: stranded marker-less locks adopted once; dnf-added pins, other versions, exclusions and deny-listed packages stay foreign; update notice names held updates apart, with the menu 5 hint, foreign family delete command or owner')
     for action in ('do_lock', 'do_list'):
         seed_locks()
         before = lockfile.read_bytes(), ledger.read_bytes()
@@ -732,15 +848,21 @@ rpm() { [[ "$2" = --provides ]] && { echo 'libavif.so.15()(64bit)'; return 0; };
         result = run(status_setup + '\n' + mock + '; do_status', work, 73)
         assert 'SONAME CHANGE' not in result.stdout and 'no PHP library locks' not in result.stdout
         assert (lockfile.read_bytes(), ledger.read_bytes()) == before
+    status_hint = 'run centmin.sh menu option 5 to update held packages'
     result = run(status_setup + '\ndo_status', work)
     assert 'SONAME CHANGE removes: libavif.so.15' in result.stdout and 'cannot update' not in result.stdout
-    run(status_setup + '\ndnf() { return 0; }; do_status', work)
-    # status names the foreign sibling pin that keeps menu 5 from updating.
+    assert status_hint in result.stdout
+    # no held update: no menu 5 hint
+    result = run(status_setup + '\ndnf() { return 0; }; do_status', work)
+    assert '2 locked packages' in result.stdout and status_hint not in result.stdout, result.stdout
+    # status names the foreign sibling pin that keeps menu 5 from updating,
+    # and gives no menu 5 hint when every held package is in such a family.
     lockfile.write_text(lockfile.read_text() + '\n# Added lock on Fri Nov 20 01:02:03 2026\nlibavif-tools-0:0.11-1.*\n')
     result = run(status_setup + "\nrpm() { [[ \"$1\" = -qa ]] && { printf 'libavif.src.rpm\\tlibavif\\nlibavif.src.rpm\\tlibavif-devel\\nlibavif.src.rpm\\tlibavif-tools\\n'; return 0; }; "
                  "[[ \"$2\" = --provides ]] && { echo 'libavif.so.15()(64bit)'; return 0; }; echo 0.11-1; }; do_status", work)
-    assert "menu 5 cannot update libavif libavif-devel: packages built from the same source rpm are version locked outside this script:\n  libavif-tools-0:0.11-1.*\n" in result.stdout, result.stdout
+    assert "menu 5 cannot update libavif libavif-devel: packages built from the same source rpm have version locks menu 5 does not own:\n  libavif-tools-0:0.11-1.*\n" in result.stdout, result.stdout
     assert "dnf versionlock delete 'libavif-tools-0:0.11-1.*'\n" in result.stdout and 'held: libavif' in result.stdout
+    assert status_hint not in result.stdout, result.stdout
     full_lock_script = (REPO / 'tools/php-libs-versionlock.sh').read_text()
     dispatch = full_lock_script[full_lock_script.index('if [[ "$1" != \'check\''):]
     run(lock_setup + '\nrpm() { return 73; }; set -- lock\n' + dispatch, work, 73)
