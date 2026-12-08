@@ -2312,8 +2312,8 @@ if [[ -s "${PHPEXT_MAILPARSELINKFILE}" && "$(tar -tzf ${PHPEXT_MAILPARSELINKFILE
 ERROR=$?
   if [[ "$ERROR" != '0' ]]; then
   cecho "Error: ${PHPEXT_MAILPARSELINKFILE} local download failed." $boldgreen
-checklogdetails
-  exit 1
+checklogdetails "${PHPEXT_MAILPARSELINKFILE} is unavailable from PECL and the local mirror"
+  return 1
 else 
          cecho "Download local done." $boldyellow
 #echo ""
@@ -2324,8 +2324,8 @@ tar xzf "${PHPEXT_MAILPARSELINKFILE}"
 ERROR=$?
   if [[ "$ERROR" != '0' ]]; then
   cecho "Error: ${PHPEXT_MAILPARSELINKFILE} local extraction failed." $boldgreen
-checklogdetails
-  exit 1
+checklogdetails "${PHPEXT_MAILPARSELINKFILE} from the local mirror could not be unpacked"
+  return 1
 else 
          cecho "${PHPEXT_MAILPARSELINKFILE} local valid file." $boldyellow
 echo ""
@@ -2366,13 +2366,16 @@ if [[ -s "${PHPEXT_MAILPARSELINKFILE}" && "$(tar -tzf ${PHPEXT_MAILPARSELINKFILE
   cecho "${PHPEXT_MAILPARSELINKFILE} found, skipping download..." $boldgreen
   else
   echo "Error: ${PHPEXT_MAILPARSELINKFILE} not found !!! Downloading now......" $boldgreen
+        # WGETOPT has -c: a truncated or corrupt copy would be resumed into a corrupt archive
+        rm -f "${PHPEXT_MAILPARSELINKFILE}"
         echo "wget ${WGETOPT} --progress=bar ${PHPEXT_MAILPARSELINK} --tries=3 --timeout=60"
         wget ${WGETOPT} --progress=bar "${PHPEXT_MAILPARSELINK}" --tries=3 --timeout=60
 ERROR=$?
   if [[ "$ERROR" != '0' ]]; then
   cecho "Error: ${PHPEXT_MAILPARSELINKFILE} download failed." $boldgreen
-checklogdetails
-  exit 1
+  cecho "trying local mirror download..." $boldgreen
+  mailparsephpextlocaltarball
+  return $?
 else 
          cecho "Download done." $boldyellow
 #echo ""
@@ -2385,8 +2388,7 @@ ERROR=$?
   cecho "Error: ${PHPEXT_MAILPARSELINKFILE} extraction failed." $boldgreen
   cecho "trying local mirror download..." $boldgreen
   mailparsephpextlocaltarball
-# checklogdetails
-#   exit #$ERROR
+  return $?
 else 
          cecho "${PHPEXT_MAILPARSELINKFILE} valid file." $boldyellow
 echo ""
