@@ -246,7 +246,14 @@ NGX_HEADERSMORELINKGITLAB="https://gitlab.com/centminmod-github-mirror/headers-m
 # wget renamed
 NGX_STICKYLINKFILE="nginx-sticky-${NGINX_STICKYVER}.tar.gz"
 MASTER_NGX_STICKYLINKFILE="master-nginx-sticky-${NGINX_STICKYVER}.tar.gz"
-NGX_STICKYLINK="https://bitbucket.org/nginx-goodies/nginx-sticky-module-ng/get/${NGINX_STICKYVER}.tar.gz"
+# Bitbucket removed nginx-goodies/nginx-sticky-module-ng (HTTP 410, 2026-12). The Refinitiv GitHub
+# fork keeps its history: 'master' is pinned to the last Bitbucket master commit (2016-08-08), so the
+# module source is unchanged; the fork's later commits change cookie handling.
+if [[ "$NGINX_STICKYVER" = 'master' ]]; then
+  NGX_STICKYLINK="https://github.com/Refinitiv/nginx-sticky-module-ng/archive/08a395c66e425540982c00482f55034e1fee67b6.tar.gz"
+else
+  NGX_STICKYLINK="https://github.com/Refinitiv/nginx-sticky-module-ng/archive/${NGINX_STICKYVER}.tar.gz"
+fi
 NGX_STICKYLINKGITLAB="https://gitlab.com/centminmod-github-mirror/nginx-sticky-module-ng/repository/archive.tar.gz?ref=${NGINX_STICKYVER}"
 
 # wget renamed
