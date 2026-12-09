@@ -1367,28 +1367,96 @@ perl_ipc_cmd_install() {
   fi
 }
 
+# cmake arguments for an AWS-LC build installed in prefix $1, set in the
+# AWS_LC_CMAKE_ARGS array. The stamp's flags hash is taken over this list.
+aws_lc_cmake_args() {
+    AWS_LC_CMAKE_ARGS=(-GNinja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_POSITION_INDEPENDENT_CODE=TRUE -DBUILD_SHARED_LIBS=1 "-DCMAKE_INSTALL_PREFIX=$1" "-DCMAKE_INSTALL_RPATH=$1/lib64" -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=TRUE)
+}
+
+aws_lc_flags_sha256() {
+    aws_lc_cmake_args "$1" && printf '%s\n' "${AWS_LC_CMAKE_ARGS[@]}" | sha256sum | cut -d' ' -f1
+}
+
+# A source build records what it built in ${prefix}/.centminmod-aws-lc:
+# version, method, flags (cmake arguments), tests and the sha256 of both
+# libraries must all match for a later run to skip the compile. gcc and date
+# are information only: a compiler update alone does not force a rebuild.
+aws_lc_stamp_get() {
+    sed -n "s/^$1=//p" "$2/.centminmod-aws-lc" 2>/dev/null | head -n 1
+}
+
+aws_lc_header_version() {
+    sed -n 's/^#define AWSLC_VERSION_NUMBER_STRING "\(.*\)"$/\1/p' "$1/include/openssl/base.h" 2>/dev/null | head -n 1
+}
+
+# Write the stamp for the tree in $1, built for prefix $2.
+aws_lc_write_stamp() {
+    local ssl crypto tests=n
+    [[ "$AWS_LC_SWITCH_BUILD_TESTS" = [yY] ]] && tests=y
+    ssl=$(sha256sum < "$1/lib64/libssl.so") && crypto=$(sha256sum < "$1/lib64/libcrypto.so") || return 1
+    {
+        echo "version=${AWS_LC_VERSION#v}"
+        echo "method=source"
+        echo "flags=$(aws_lc_flags_sha256 "$2")"
+        echo "tests=$tests"
+        echo "libssl=${ssl%% *}"
+        echo "libcrypto=${crypto%% *}"
+        echo "gcc=$(gcc -dumpfullversion 2>/dev/null)"
+        echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    } > "$1/.centminmod-aws-lc"
+}
+
+# Return 0 when ${AWS_LC_DIR}/aws-lc-install already holds a source build of
+# ${AWS_LC_VERSION} that its stamp still describes, so the compile can be
+# skipped. Only release tags skip, and AWS_LC_FORCECOMPILE='y' never does.
+# The base.h check catches older libraries restored under newer headers
+# (tools/nginx-binary-backup.sh restores lib64 only).
+aws_lc_source_current() {
+    local prefix="${AWS_LC_DIR:-/opt}" want="${AWS_LC_VERSION#v}" f
+    prefix="${prefix%/}/aws-lc-install"
+    [[ "$AWS_LC_FORCECOMPILE" != [yY] && "$AWS_LC_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    for f in include/openssl/ssl.h lib64/libssl.so lib64/libcrypto.so .centminmod-aws-lc; do
+        [[ -s "$prefix/$f" ]] || return 1
+    done
+    [[ "$(aws_lc_stamp_get version "$prefix")" = "$want" && "$(aws_lc_stamp_get method "$prefix")" = source ]] || return 1
+    [[ "$(aws_lc_stamp_get flags "$prefix")" = "$(aws_lc_flags_sha256 "$prefix")" ]] || return 1
+    [[ "$AWS_LC_SWITCH_BUILD_TESTS" != [yY] || "$(aws_lc_stamp_get tests "$prefix")" = y ]] || return 1
+    [[ "$(aws_lc_header_version "$prefix")" = "$want" ]] || return 1
+    for f in libssl libcrypto; do
+        [[ "$(aws_lc_stamp_get "$f" "$prefix")" = "$(sha256sum < "$prefix/lib64/$f.so" | cut -d' ' -f1)" ]] || return 1
+    done
+}
+
 # Build AWS-LC ${AWS_LC_VERSION} and install it as ${AWS_LC_DIR}/aws-lc-install.
 # Runs in a subshell, so the caller's directory, compiler settings and TMPDIR
 # are unchanged afterwards, and any failed step returns 1. The install goes to
 # a staging directory first and then replaces the prefix by renaming
 # directories: running nginx processes keep their mapped libraries (the
 # sonames are unversioned, so an in-place overwrite would change the files
-# under them), and a failed build leaves the old prefix untouched.
+# under them), and a failed build leaves the old prefix and its stamp untouched.
 aws_lc_build() (
-    local prefix="${AWS_LC_DIR:-/opt}/aws-lc-install" stage
+    local prefix="${AWS_LC_DIR:-/opt}" stage
+    prefix="${prefix%/}/aws-lc-install"
     [[ -n "$DIR_TMP" ]] && cd "$DIR_TMP" || exit 1
     stage="$DIR_TMP/aws-lc-stage"
     rm -rf aws-lc aws-lc-build "$stage" "${prefix}.new" || exit 1
-    git clone https://github.com/aws/aws-lc || exit 1
-    git -C aws-lc checkout "$AWS_LC_VERSION" -b "$AWS_LC_VERSION" || exit 1
+    # a tag or branch clones shallow; a commit needs the full history
+    if ! git clone --depth 1 --branch "$AWS_LC_VERSION" https://github.com/aws/aws-lc; then
+        rm -rf aws-lc || exit 1
+        git clone https://github.com/aws/aws-lc || exit 1
+        git -C aws-lc checkout "$AWS_LC_VERSION" -b "$AWS_LC_VERSION" || exit 1
+    fi
     mkdir aws-lc-build && cd aws-lc-build || exit 1
-    unset CC CXX CFLAGS
+    # crypto_gcc and nginx_dependency_compiler export flags meant for nginx
+    # (CXXFLAGS with -march=native, LDFLAGS): AWS-LC builds with its own
+    unset CC CXX CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
     export CMAKE_C_COMPILER="gcc" CMAKE_CXX_COMPILER="g++" CC="gcc" CXX="g++"
     mkdir -p /home/buildtmp && chmod 1777 /home/buildtmp || exit 1
     export TMPDIR=/home/buildtmp
+    aws_lc_cmake_args "$prefix"
     echo
-    echo "time cmake3 -GNinja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_POSITION_INDEPENDENT_CODE=TRUE -DBUILD_SHARED_LIBS=1 -DCMAKE_INSTALL_PREFIX=${prefix} -DCMAKE_INSTALL_RPATH=${prefix}/lib64 -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=TRUE ../aws-lc"
-    time cmake3 -GNinja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_POSITION_INDEPENDENT_CODE=TRUE -DBUILD_SHARED_LIBS=1 -DCMAKE_INSTALL_PREFIX="${prefix}" -DCMAKE_INSTALL_RPATH="${prefix}/lib64" -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=TRUE ../aws-lc || exit 1
+    echo "time cmake3 ${AWS_LC_CMAKE_ARGS[*]} ../aws-lc"
+    time cmake3 "${AWS_LC_CMAKE_ARGS[@]}" ../aws-lc || exit 1
     if [[ "$AWS_LC_SWITCH_BUILD_TESTS" = [yY] ]]; then
         echo
         echo "time ninja-build run_tests"
@@ -1398,8 +1466,9 @@ aws_lc_build() (
     echo "time DESTDIR=${stage} ninja-build install"
     time DESTDIR="$stage" ninja-build install || exit 1
     # nginx compiles against include/ and links -lssl -lcrypto from lib64
-    [[ -f "${stage}${prefix}/include/openssl/ssl.h" && -e "${stage}${prefix}/lib64/libssl.so" && -e "${stage}${prefix}/lib64/libcrypto.so" ]] || exit 1
+    [[ -s "${stage}${prefix}/include/openssl/ssl.h" && -s "${stage}${prefix}/lib64/libssl.so" && -s "${stage}${prefix}/lib64/libcrypto.so" ]] || exit 1
     mkdir -p "${prefix%/*}" && cp -a "${stage}${prefix}" "${prefix}.new" || exit 1
+    aws_lc_write_stamp "${prefix}.new" "$prefix" || exit 1
     if [[ -e "$prefix" ]]; then
         rm -rf "${prefix}.old" && mv "$prefix" "${prefix}.old" || exit 1
     fi
@@ -1947,25 +2016,34 @@ fi
     elif [[ "$AWS_LC_SWITCH" = [yY] && "$BORINGSSL_SWITCH" = [nN] ]]; then
         aws_lc_installstarttime=$(TZ=UTC date +%s.%N)
         OPENSSL_SYSTEM_USE='n'
+        # also sets the compiler flags nginx's configure inherits, so it runs
+        # whether or not AWS-LC is compiled
         crypto_gcc || exit 1
-        if ! dnf install -y cmake3 ninja-build clang perl golang; then
-            echo "ERROR: could not install the AWS-LC build tools (cmake3 ninja-build clang perl golang)" >&2
-            return 1
-        fi
-        if command -v figlet >/dev/null 2>&1; then
-            figlet -ckf standard "Compiling AWS-LC"
-        fi
+        if aws_lc_source_current; then
+            aws_lc_method=skip
+            echo "Skip AWS-LC compile: ${AWS_LC_DIR:-/opt}/aws-lc-install already has AWS-LC ${AWS_LC_VERSION} (AWS_LC_FORCECOMPILE='y' rebuilds it)" | tee "${CENTMINLOGDIR}/centminmod_aws_lc_install_skipped_${DT}.log"
+        else
+            aws_lc_method=source
+            if ! dnf install -y cmake3 ninja-build perl golang; then
+                echo "ERROR: could not install the AWS-LC build tools (cmake3 ninja-build perl golang)" >&2
+                return 1
+            fi
+            if command -v figlet >/dev/null 2>&1; then
+                figlet -ckf standard "Compiling AWS-LC"
+            fi
 
-        echo "Compiling AWS-LC..."
-        cmake_alternatives
-        if ! aws_lc_build; then
-            echo "ERROR: AWS-LC ${AWS_LC_VERSION} build or install failed; ${AWS_LC_DIR}/aws-lc-install was not changed" >&2
-            return 1
+            echo "Compiling AWS-LC..."
+            cmake_alternatives
+            if ! aws_lc_build; then
+                echo "ERROR: AWS-LC ${AWS_LC_VERSION} build or install failed; ${AWS_LC_DIR}/aws-lc-install was not changed" >&2
+                return 1
+            fi
         fi
         aws_lc_installendtime=$(TZ=UTC date +%s.%N)
         AWS_LC_INSTALLTIME=$(echo "scale=2;$aws_lc_installendtime - $aws_lc_installstarttime"|bc )
 
         echo "" >> ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
+        echo "AWS-LC Install Method: $aws_lc_method" >> ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
         echo "AWS-LC Install Time: $AWS_LC_INSTALLTIME seconds" >> ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
         ls -lah ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
     elif [[ "$BORINGSSL_SWITCH" = [yY] && "$AWS_LC_SWITCH" = [nN] ]]; then

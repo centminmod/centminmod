@@ -45,7 +45,7 @@
 # - Test changes on non-production systems first
 #
 # ==============================================================================
-# TOTAL VARIABLES DOCUMENTED: 575
+# TOTAL VARIABLES DOCUMENTED: 576
 # CATEGORIES: 53
 # BRANCH: 141.00beta01
 # LAST UPDATED: 2025-10-25 (part 5 - fixed typo, added missing variables)
@@ -73,7 +73,7 @@
 # 16. OpenResty Modules (36 variables)
 # 17. Lua/LuaJIT Settings (5 variables)
 # 18. SSL/TLS OpenSSL Settings (21 variables)
-# 19. SSL/TLS Alternative Libraries (9 variables)
+# 19. SSL/TLS Alternative Libraries (10 variables)
 # 20. SSL/TLS Protocol Settings (7 variables)
 # 21. Cloudflare Integration (2 variables)
 # 22. PHP Compilation Settings (24 variables)
@@ -3943,6 +3943,14 @@
 # Run AWS-LC build tests during compilation
 # Git History: Added 2024-06-10 (304dd425)
 #AWS_LC_SWITCH_BUILD_TESTS='n'
+
+# AWS-LC Force Compile
+# 'y' builds AWS-LC from source on every nginx install and upgrade (menu 4).
+# With 'n', a source build is skipped when ${AWS_LC_DIR}/aws-lc-install
+# already holds AWS_LC_VERSION built with the current cmake options and its libraries are
+# unchanged (recorded in ${AWS_LC_DIR}/aws-lc-install/.centminmod-aws-lc). Only release tags
+# (vX.Y.Z) are skipped; a branch or commit in AWS_LC_VERSION always builds.
+#AWS_LC_FORCECOMPILE='n'
 
 ################################################################################
 # 20. SSL/TLS PROTOCOL SETTINGS

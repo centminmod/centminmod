@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run the actual upgrade body with isolated paths and mocked build/service commands."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -207,40 +208,111 @@ with tempfile.TemporaryDirectory(prefix="nginx-recompile-") as tmp:
     assert (work / "opt/aws-lc-install/lib64/libssl.so").read_text() == "old\n"
     assert (work / "opt/aws-lc-install.failed-autoupdate/lib64/libssl.so").read_text() == "new\n"
 
-    # The AWS-LC build stops on any failed step, leaves the installed prefix alone
-    # unless the whole staged install worked, and keeps the caller's cwd and TMPDIR.
+    # The AWS-LC build stops on any failed step, leaves the installed prefix and its
+    # stamp alone unless the whole staged install worked, keeps the caller's cwd,
+    # TMPDIR and compiler flags, and builds without the flags exported for nginx.
     openssl = (root / "inc/openssl_install.inc").read_text()
-    start = openssl.index("aws_lc_build() (")
-    awslc = openssl[start:openssl.index("\n)\n", start) + 3]
+    start = openssl.index("aws_lc_cmake_args() {")
+    end = openssl.index("aws_lc_build() (")
+    awslc = openssl[start:openssl.index("\n)\n", end) + 3]
     for mode, status, lib in (("clonefail", 1, "old"), ("cmakefail", 1, "old"), ("testsfail", 1, "old"),
-                              ("installfail", 1, "old"), ("nocrypto", 1, "old"), ("built", 0, "new"), ("fresh", 0, "new")):
+                              ("installfail", 1, "old"), ("nocrypto", 1, "old"), ("emptyssl", 1, "old"),
+                              ("built", 0, "new"), ("fresh", 0, "new"), ("commit", 0, "new")):
         work = Path(tmp) / ("awslc-build-" + mode)
         (work / "src").mkdir(parents=True)
         (work / "tmp0").mkdir()
         if mode != "fresh":
             (work / "opt/aws-lc-install/lib64").mkdir(parents=True)
             (work / "opt/aws-lc-install/lib64/libssl.so").write_text("old\n")
+            (work / "opt/aws-lc-install/.centminmod-aws-lc").write_text("version=old\n")
         result = run(awslc.replace("/home/buildtmp", str(work / "buildtmp")), r'''
 DIR_TMP="$work/src" AWS_LC_DIR="$work/opt" AWS_LC_VERSION=v5.15.0 AWS_LC_SWITCH_BUILD_TESTS=y TMPDIR="$work/tmp0"
-git() { [[ "$mode" != clonefail ]] || return 128; [[ "$1" != clone ]] || mkdir aws-lc; }
-cmake3() { [[ "$mode" != cmakefail ]]; }
+[[ "$mode" != commit ]] || AWS_LC_VERSION=0123abcd
+gcc() { echo 15.2.1; }
+git() {
+  echo "git $*" >> "$work/trace"
+  [[ "$mode" != clonefail ]] || return 128
+  # a commit is not a tag: the shallow --branch clone fails and the full clone runs
+  [[ "$mode" != commit || "$2" != --depth ]] || return 128
+  [[ "$1" != clone ]] || mkdir aws-lc
+}
+cmake3() {
+  echo "cmake3 $*" >> "$work/trace"
+  [[ -z "${CFLAGS+x}${CXXFLAGS+x}${CPPFLAGS+x}${LDFLAGS+x}" && "$CC" = gcc ]] || return 5
+  [[ "$mode" != cmakefail ]]
+}
 ninja-build() {
   case "$1" in
     run_tests) [[ "$mode" != testsfail ]] ;;
     install) [[ "$mode" != installfail ]] || return 1
       mkdir -p "$DESTDIR$AWS_LC_DIR/aws-lc-install/include/openssl" "$DESTDIR$AWS_LC_DIR/aws-lc-install/lib64"
-      touch "$DESTDIR$AWS_LC_DIR/aws-lc-install/include/openssl/ssl.h"
-      echo new > "$DESTDIR$AWS_LC_DIR/aws-lc-install/lib64/libssl.so"
-      [[ "$mode" = nocrypto ]] || echo new > "$DESTDIR$AWS_LC_DIR/aws-lc-install/lib64/libcrypto.so" ;;
+      echo ssl > "$DESTDIR$AWS_LC_DIR/aws-lc-install/include/openssl/ssl.h"
+      if [[ "$mode" = emptyssl ]]; then : > "$DESTDIR$AWS_LC_DIR/aws-lc-install/lib64/libssl.so"; else echo new > "$DESTDIR$AWS_LC_DIR/aws-lc-install/lib64/libssl.so"; fi
+      [[ "$mode" = nocrypto ]] || echo crypto > "$DESTDIR$AWS_LC_DIR/aws-lc-install/lib64/libcrypto.so" ;;
   esac
 }
+export CFLAGS=-O3 CXXFLAGS=-march=native LDFLAGS=-Wl,-zexample
 before=$PWD; CC=outer-cc; aws_lc_build; rc=$?
-[[ "$PWD" = "$before" && "$TMPDIR" = "$work/tmp0" && "$CC" = outer-cc ]] || exit 99
+[[ "$PWD" = "$before" && "$TMPDIR" = "$work/tmp0" && "$CC" = outer-cc && "$CXXFLAGS" = -march=native && "$LDFLAGS" = -Wl,-zexample ]] || exit 99
 exit "$rc"
 ''', mode, work)
         assert result.returncode == status, (mode, result.returncode, result.stdout, result.stderr)
         assert (work / "opt/aws-lc-install/lib64/libssl.so").read_text() == lib + "\n", mode
         assert not (work / "opt/aws-lc-install.new").exists() and not (work / "opt/aws-lc-install.old").exists(), mode
+        stamp = (work / "opt/aws-lc-install/.centminmod-aws-lc").read_text()
+        if lib == "old":
+            assert stamp == "version=old\n", (mode, stamp)
+            continue
+        fields = dict(line.split("=", 1) for line in stamp.splitlines())
+        assert fields["version"] == ("0123abcd" if mode == "commit" else "5.15.0") and fields["method"] == "source", fields
+        assert fields["tests"] == "y" and fields["gcc"] == "15.2.1", fields
+        assert fields["libssl"] == hashlib.sha256(b"new\n").hexdigest(), fields
+        assert fields["libcrypto"] == hashlib.sha256(b"crypto\n").hexdigest(), fields
+        trace = (work / "trace").read_text()
+        assert "-DCMAKE_INSTALL_RPATH=" + str(work / "opt/aws-lc-install/lib64") in trace, trace
+        if mode == "commit":
+            assert "git clone https://github.com/aws/aws-lc\n" in trace and "checkout 0123abcd -b 0123abcd" in trace, trace
+        else:
+            assert "git clone --depth 1 --branch v5.15.0 https://github.com/aws/aws-lc\n" in trace and "checkout" not in trace, trace
+
+    # The source skip needs a release tag, AWS_LC_FORCECOMPILE off, non-empty key
+    # files, and a stamp whose version, method, flags, tests and library hashes all
+    # match, plus base.h reporting the version. A different gcc does not force a
+    # rebuild: it is recorded for information only.
+    helpers = openssl[start:end]
+    for case, expected in (("match", 0), ("othergcc", 0), ("force", 1), ("commit", 1), ("newversion", 1),
+                           ("libchanged", 1), ("cryptochanged", 1), ("headernewer", 1), ("restored", 1),
+                           ("flags", 1), ("tests", 1), ("emptycrypto", 1), ("nostamp", 1), ("noheader", 1)):
+        work = Path(tmp) / ("awslc-skip-" + case)
+        prefix = work / "opt/aws-lc-install"
+        (prefix / "lib64").mkdir(parents=True)
+        (prefix / "include/openssl").mkdir(parents=True)
+        (prefix / "include/openssl/ssl.h").write_text("ssl\n")
+        (prefix / "include/openssl/base.h").write_text('#define AWSLC_VERSION_NUMBER_STRING "%s"\n' % ("5.16.0" if case == "headernewer" else "5.15.0"))
+        (prefix / "lib64/libssl.so").write_text("ssl\n")
+        (prefix / "lib64/libcrypto.so").write_text("crypto\n")
+        result = run(helpers, r'''
+AWS_LC_DIR="$work/opt" AWS_LC_VERSION=v5.15.0 AWS_LC_SWITCH_BUILD_TESTS=n AWS_LC_FORCECOMPILE=n
+prefix="$AWS_LC_DIR/aws-lc-install"
+gcc() { echo 14.4.1; }
+aws_lc_write_stamp "$prefix" "$prefix" || exit 90
+case "$mode" in
+  othergcc) sed -i 's/^gcc=.*/gcc=15.2.1/' "$prefix/.centminmod-aws-lc" ;;
+  force) AWS_LC_FORCECOMPILE=y ;;
+  commit) AWS_LC_VERSION=0123abcd ;;
+  newversion) AWS_LC_VERSION=v5.16.0 ;;
+  libchanged) echo other > "$prefix/lib64/libssl.so" ;;
+  cryptochanged) echo other > "$prefix/lib64/libcrypto.so" ;;
+  restored) sed -i 's/^method=.*/method=restored/' "$prefix/.centminmod-aws-lc" ;;
+  flags) sed -i 's/^flags=.*/flags=0000/' "$prefix/.centminmod-aws-lc" ;;
+  tests) AWS_LC_SWITCH_BUILD_TESTS=y ;;
+  emptycrypto) : > "$prefix/lib64/libcrypto.so" ;;
+  nostamp) rm -f "$prefix/.centminmod-aws-lc" ;;
+  noheader) rm -f "$prefix/include/openssl/base.h" ;;
+esac
+aws_lc_source_current
+''', case, work)
+        assert result.returncode == expected, (case, result.returncode, result.stdout, result.stderr)
 
     # Real PCRE caches survive an offline run unchanged, for both versions.
     work = Path(tmp) / "pcre-cache"
