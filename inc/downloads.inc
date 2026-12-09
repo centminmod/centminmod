@@ -1463,6 +1463,9 @@ else
 echo ""
   fi
 
+# only NGINX_STICKY='y' builds the sticky module; downloading it always made a dead source
+# (Bitbucket HTTP 410, 2026-12) abort every install and menu 4 run
+if [[ "$NGINX_STICKY" = [yY] ]]; then
         cecho "Download ${NGX_STICKYLINKFILE} ..." $boldyellow
     if [[ -s "${NGX_STICKYLINKFILE}" && "$(tar -tzf ${NGX_STICKYLINKFILE} >/dev/null 2>&1; echo $?)" -eq '0' ]]; then
         cecho "${NGX_STICKYLINKFILE} Archive found, skipping download..." $boldgreen
@@ -1491,9 +1494,12 @@ else
          cecho "${NGX_STICKYLINKFILE} valid file." $boldyellow
          # a directory left by an earlier build would make mv nest or fail, reusing stale source
          rm -rf "nginx-sticky-module-${NGINX_STICKYVER}"
-         mv nginx-goodies-nginx-sticky-module-ng-* "nginx-sticky-module-${NGINX_STICKYVER}"
+         # the top directory depends on the source: nginx-goodies-nginx-sticky-module-ng-<hash>
+         # (cached Bitbucket tarballs) or nginx-sticky-module-ng-<ref> (GitHub)
+         mv "$(tar -tzf "${NGX_STICKYLINKFILE}" | head -1 | cut -f1 -d"/")" "nginx-sticky-module-${NGINX_STICKYVER}"
 echo ""
   fi
+fi
 
         cecho "Download ${NGX_UPSTREAMCHECKLINKFILE} ..." $boldyellow
     if [[ -s "${NGX_UPSTREAMCHECKLINKFILE}" && "$(tar -tzf ${NGX_UPSTREAMCHECKLINKFILE} >/dev/null 2>&1; echo $?)" -eq '0' ]]; then
