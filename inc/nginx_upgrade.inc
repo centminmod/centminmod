@@ -29,7 +29,7 @@ nginx_maintenance_off(){
 # files before compiling. It is kept after a successful upgrade as the
 # previous build.
 nginx_upgrade_snapshot() {
-    local snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" d awslc
+    local snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" d awslc nvr hdr rpmfile
     rm -rf -- "$snap" || return 1
     mkdir -p -- "$snap" || return 1
     cp -a /usr/local/sbin/nginx "$snap/nginx" || return 1
@@ -40,10 +40,25 @@ nginx_upgrade_snapshot() {
     # rebuilds AWS-LC: keep the current ones with the binary that uses them.
     # The path is recorded here so nginx_upgrade_restore needs no settings
     # (tools/autoupdate.sh extracts only that function).
-    awslc="${AWS_LC_DIR:-/opt}/aws-lc-install"
+    awslc="${AWS_LC_DIR:-/opt}"
+    awslc="${awslc%/}/aws-lc-install"
     if [[ -d "$awslc" ]]; then
         mkdir "$snap/aws-lc-install" && cp -a "$awslc/." "$snap/aws-lc-install/" || return 1
         printf '%s\n' "$awslc" > "$snap/aws-lc-prefix" || return 1
+        # the aws-lc-custom RPM record that describes these files (none for a
+        # source build), and the RPM itself when its cached copy is the
+        # installed package (same header digest: after an AWS-LC version bump
+        # AWS_LC_RPMS may no longer list it), so a restore can make the record
+        # match the restored files
+        if [[ "$awslc" = /opt/aws-lc-install ]] && declare -F aws_lc_rpm_installed >/dev/null && aws_lc_rpm_installed; then
+            nvr=${AWS_LC_RPM_INSTALLED:+aws-lc-custom-$AWS_LC_RPM_INSTALLED}
+            printf '%s\n' "${nvr:-none}" > "$snap/aws-lc-rpm" || return 1
+            rpmfile="${DIR_TMP:-/svr-setup}/aws-lc-rpms/$nvr.x86_64.rpm"
+            hdr=$(rpm -q --qf '%{SHA256HEADER}' aws-lc-custom 2>/dev/null)
+            if [[ -n "$nvr" && "$hdr" =~ ^[0-9a-f]{64}$ && -f "$rpmfile" && "$(rpm -qp --qf '%{SHA256HEADER}' "$rpmfile" 2>/dev/null)" = "$hdr" ]]; then
+                cp -a "$rpmfile" "$snap/aws-lc.rpm" || return 1
+            fi
+        fi
     fi
     # configure installs the Lua libraries (lua-resty-core, lua-resty-lock, ...) before
     # the build: keep the ones matching the current binary's Lua modules
@@ -57,7 +72,7 @@ nginx_upgrade_snapshot() {
 # Put the snapshot back by renaming whole directories, so nginx never reads a
 # half-restored module set or config. Replaced copies are kept as .failed-DT.
 nginx_upgrade_restore() {
-    local snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" d awslc lua
+    local snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" d awslc lua rec now
     local failed=".failed-${DT:-$(date +%d%m%y-%H%M%S)}"
     [[ "$nginx_snapshot_ready" = y && -f "$snap/nginx" ]] || return 1
     # the AWS-LC libraries saved with the build, before the binary that loads them
@@ -73,6 +88,19 @@ nginx_upgrade_restore() {
             if ! mv -- "$awslc.restore" "$awslc"; then
                 [[ ! -e "$awslc$failed" && ! -L "$awslc$failed" ]] || mv -- "$awslc$failed" "$awslc"
                 return 1
+            fi
+            # make the aws-lc-custom record match the restored files; a failure
+            # only warns, so nginx recovery goes on
+            if [[ -f "$snap/aws-lc-rpm" ]]; then
+                rec=$(head -n1 "$snap/aws-lc-rpm")
+                now=$(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}' aws-lc-custom 2>/dev/null) || now=none
+                if [[ "$now" != "$rec" && "$rec" != none && -f "$snap/aws-lc.rpm" ]]; then
+                    rpm -U --oldpackage --replacepkgs --justdb --nodeps --noscripts "$snap/aws-lc.rpm" ||
+                        echo "WARNING: could not restore the $rec package record: run rpm -e --justdb --nodeps aws-lc-custom"
+                elif [[ "$now" != "$rec" && "$now" != none ]]; then
+                    rpm -e --justdb --nodeps --noscripts aws-lc-custom ||
+                        echo "WARNING: could not remove the $now package record: run rpm -e --justdb --nodeps aws-lc-custom"
+                fi
             fi
         fi
     fi
@@ -162,7 +190,7 @@ nginx_upgrade_recover() {
 # Report a failed menu 4 run, restore the previous build when nginx files
 # changed, and leave maintenance mode once the previous nginx is serving.
 nginx_upgrade_failed() {
-    local status=$1 snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" serving=n
+    local status=$1 snap="${NGINXBACKUPDIR:-/usr/local/nginxbackup}/upgrade-snapshot" serving=n out
     [[ "$nginx_upgrade_reported" = y ]] && return 0
     nginx_upgrade_reported=y
     [[ "$status" -eq 0 && "$nginx_maintenance_active" != y ]] && return 0
@@ -173,11 +201,14 @@ nginx_upgrade_failed() {
             serving=y
             cecho "  nginx was not changed." $boldyellow ;;
         configure)
-            # configure edits the live config and modules before compiling
-            if nginx_upgrade_restore >/dev/null 2>&1; then
+            # configure edits the live config and modules before compiling;
+            # after a restore that worked, show only its warnings (aws-lc-custom record)
+            if out=$(nginx_upgrade_restore 2>&1); then
                 serving=y
+                printf '%s\n' "$out" | grep '^WARNING'
                 cecho "  nginx config and modules restored; the running nginx was not changed." $boldyellow
             else
+                printf '%s\n' "$out"
                 cecho "  Could not restore nginx config and modules from $snap" $boldyellow
             fi ;;
         install|swap)
@@ -190,6 +221,9 @@ nginx_upgrade_failed() {
                 cecho "  Automatic restore failed. The previous build is in $snap" $boldyellow
                 cecho "  (nginx binary, conf and modules, plus aws-lc-install for the path in aws-lc-prefix" $boldyellow
                 cecho "  and nginx-dep-lua for /usr/local/nginx-dep/lib/lua when present); restore them and start nginx." $boldyellow
+                cecho "  After restoring aws-lc-install, compare rpm -q aws-lc-custom (without .x86_64) with the snapshot's" $boldyellow
+                cecho "  aws-lc-rpm. If they differ, run rpm -U --justdb --nodeps --oldpackage --replacepkgs $snap/aws-lc.rpm" $boldyellow
+                cecho "  when that file exists, else rpm -e --justdb --nodeps aws-lc-custom" $boldyellow
             fi ;;
         live)
             serving=y

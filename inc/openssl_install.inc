@@ -1480,6 +1480,215 @@ aws_lc_build() (
     echo "AWS-LC ${AWS_LC_VERSION} installed in ${prefix}"
 )
 
+# Centmin Mod aws-lc-custom RPMs, installed in /opt/aws-lc-install. One line per RPM:
+#   <version>-<release> el<N> <sha256 of aws-lc-custom-<version>-<release>.el<N>.x86_64.rpm>
+# For AWS_LC_VERSION and this EL version, the last line not in
+# AWS_LC_RPM_REVOKED is used; with none, AWS-LC builds from source. Add lines
+# only after the RPMs are uploaded.
+AWS_LC_RPMS='
+5.16.0-1 el8 6da64971631ee1c08b00ddac115f2bd5bdcca9d970b63f7c9c39e237b45b4989
+5.16.0-1 el9 cdf1f2a0549ef940049f2d2672f69ffa511d168c85fc6cce1a4198cbdab7a0b4
+5.16.0-1 el10 1d30656cbc0bee3d65e92aa49a69556df6a2d722ad76bcb8de5a17bfb02ad459
+'
+# Withdrawn RPMs as <version>-<release>.el<N> (5.16.0-1.el10): never installed,
+# and replaced when found installed. Only ever add lines.
+AWS_LC_RPM_REVOKED='
+'
+
+# The active pin for AWS-LC version $1 on EL $2: prints "<version>-<release> <sha256>".
+aws_lc_rpm_pin() {
+    local vr el sha pin=''
+    while read -r vr el sha; do
+        [[ "$el" = "el$2" && "${vr%-*}" = "$1" && "${vr##*-}" =~ ^[0-9]+$ && "$sha" =~ ^[0-9a-f]{64}$ ]] || continue
+        grep -qxF "${vr}.el$2" <<< "$AWS_LC_RPM_REVOKED" || pin="$vr $sha"
+    done <<< "$AWS_LC_RPMS"
+    [[ -n "$pin" ]] && echo "$pin"
+}
+
+# Set AWS_LC_RPM_INSTALLED to the installed aws-lc-custom <version>-<release>,
+# or empty when none is. Returns 1 when the RPM database gives no clear answer.
+aws_lc_rpm_installed() {
+    local out
+    AWS_LC_RPM_INSTALLED=''
+    if out=$(LC_ALL=C rpm -q --qf '%{VERSION}-%{RELEASE}\n' aws-lc-custom 2>&1); then
+        [[ "$out" =~ ^[0-9][^[:space:]]*$ ]] || return 1
+        AWS_LC_RPM_INSTALLED=$out
+    else
+        [[ "$out" = 'package aws-lc-custom is not installed' ]]
+    fi
+}
+
+# Drop the aws-lc-custom package record but keep its files: the prefix now
+# holds files the record does not describe. A failure only warns.
+aws_lc_rpm_drop_record() {
+    echo "Removing the aws-lc-custom package record ($1); its files in /opt/aws-lc-install stay"
+    rpm -e --justdb --nodeps --noscripts aws-lc-custom ||
+        echo "WARNING: could not remove the aws-lc-custom package record: run rpm -e --justdb --nodeps aws-lc-custom" >&2
+}
+
+# 0 when /opt/aws-lc-install holds AWS-LC $1 exactly as aws-lc-custom installed it.
+aws_lc_rpm_verify() {
+    local prefix=/opt/aws-lc-install f
+    rpm -V aws-lc-custom || return 1
+    for f in include/openssl/ssl.h lib64/libssl.so lib64/libcrypto.so; do
+        [[ -s "$prefix/$f" ]] || return 1
+    done
+    [[ "$(env -u LD_LIBRARY_PATH "$prefix/bin/bssl" version 2>/dev/null)" = "$1" && "$(aws_lc_header_version "$prefix")" = "$1" ]]
+}
+
+# Install pinned RPM aws-lc-custom-<version>-<release>.el<N> ($1 = version,
+# $2 = <version>-<release>, $3 = N, $4 = sha256) in /opt/aws-lc-install.
+# rpm -U replaces each file by a rename, so running nginx processes keep the
+# libraries they mapped. On failure, AWS_LC_RPM_REASON says why and the
+# previous install (source build or RPM) is put back.
+aws_lc_rpm_install() {
+    local want=$1 vr=$2 el=$3 sha=$4 prefix=/opt/aws-lc-install
+    local file="aws-lc-custom-$2.el$3.x86_64.rpm" base="${AWS_LC_RPM_MIRROR:-${LOCALCENTMINMOD_MIRROR%/}/centminmodparts/rpms/aws-lc}"
+    local dir="${DIR_TMP:-/svr-setup}/aws-lc-rpms" tmp undo='' existed=n before got now
+    before=$AWS_LC_RPM_INSTALLED base=${base%/}
+    mkdir -p "$dir" || { AWS_LC_RPM_REASON="could not create $dir"; return 1; }
+    # cached files are kept for menu 4 rollback; reuse one only if it still matches its pin
+    got=''
+    [[ ! -f "$dir/$file" ]] || got=$(sha256sum < "$dir/$file" | cut -d' ' -f1)
+    if [[ "$got" != "$sha" ]]; then
+        [[ -z "$got" ]] || echo "Cached $dir/$file does not match its pin: downloading it again"
+        tmp="$dir/$file.tmp-${DT:-$$}"
+        echo "Downloading $base/$file"
+        if ! curl -fsSL --connect-timeout 30 --max-time 300 --retry 2 -o "$tmp" "$base/$file"; then
+            rm -f "$tmp"
+            AWS_LC_RPM_REASON="download of $base/$file failed"
+            return 1
+        fi
+        got=$(sha256sum < "$tmp" | cut -d' ' -f1)
+        if [[ "$got" != "$sha" ]]; then
+            rm -f "$tmp"
+            AWS_LC_RPM_REASON="$file sha256 $got does not match its pin $sha"
+            return 1
+        fi
+        mv -f "$tmp" "$dir/$file" || { rm -f "$tmp"; AWS_LC_RPM_REASON="could not save $dir/$file"; return 1; }
+    fi
+    if ! rpm -U --test --oldpackage --replacepkgs "$dir/$file"; then
+        AWS_LC_RPM_REASON="rpm -U --test rejected $file"
+        return 1
+    fi
+    [[ ! -e "$prefix" && ! -L "$prefix" ]] || existed=y
+    if [[ "$existed" = y ]]; then
+        # keep a copy to put back if the RPM fails, and drop a source build's
+        # stamp, which stops describing the files once rpm -U starts
+        undo="${prefix}.undo-${DT:-$(date +%d%m%y-%H%M%S)}"
+        if ! { rm -rf -- "$undo" && cp -a -- "$prefix" "$undo" && rm -f -- "$prefix/.centminmod-aws-lc"; }; then
+            rm -rf -- "$undo"
+            AWS_LC_RPM_REASON="could not copy $prefix to $undo"
+            return 1
+        fi
+    fi
+    echo "rpm -U --oldpackage --replacepkgs $dir/$file"
+    if rpm -U --oldpackage --replacepkgs "$dir/$file" && aws_lc_rpm_installed &&
+       [[ "$AWS_LC_RPM_INSTALLED" = "$vr.el$el" ]] && aws_lc_rpm_verify "$want"; then
+        [[ -z "$undo" ]] || rm -rf -- "$undo"
+        echo "AWS-LC $want installed in $prefix from $file"
+        return 0
+    fi
+    AWS_LC_RPM_REASON="$file did not install or verify"
+    # a new or changed record no longer matches the files: drop it
+    if aws_lc_rpm_installed; then
+        now=$AWS_LC_RPM_INSTALLED
+        [[ -z "$now" || "$now" = "$before" ]] || aws_lc_rpm_drop_record "aws-lc-custom-$now failed to install"
+    fi
+    if [[ -n "$undo" ]]; then
+        rm -rf -- "$prefix.rpm-failed"
+        if { [[ ! -e "$prefix" && ! -L "$prefix" ]] || mv -T -- "$prefix" "$prefix.rpm-failed"; } && mv -T -- "$undo" "$prefix"; then
+            rm -rf -- "$prefix.rpm-failed"
+            echo "Put the previous AWS-LC install back in $prefix"
+        else
+            [[ -e "$prefix" || -L "$prefix" || ! -e "$prefix.rpm-failed" ]] || mv -T -- "$prefix.rpm-failed" "$prefix"
+            echo "WARNING: could not put the previous AWS-LC install back from $undo" >&2
+            AWS_LC_RPM_REASON+="; the previous install was not put back (copy in $undo)"
+        fi
+    elif [[ "$existed" = n ]]; then
+        rm -rf -- "$prefix"
+    fi
+    return 1
+}
+
+# Install AWS_LC_VERSION in ${AWS_LC_DIR}/aws-lc-install: keep an install that
+# is current, else use the pinned aws-lc-custom RPM when AWS_LC_RPM='y', else
+# build from source. Sets AWS_LC_METHOD (rpm, rpm-skip, source or
+# source-skip) and AWS_LC_RPM_REASON (why the RPM was not used). Returns 1 when the source build
+# fails; the previous install is then unchanged, unless AWS_LC_RPM_REASON says it was not put back.
+aws_lc_install() {
+    local prefix="${AWS_LC_DIR:-/opt}" want="${AWS_LC_VERSION#v}" el='' pin='' rpmdb=n
+    prefix="${prefix%/}/aws-lc-install"
+    AWS_LC_METHOD='' AWS_LC_RPM_REASON='' AWS_LC_RPM_INSTALLED=''
+    [[ "$CENTOS_EIGHT" != 8 ]] || el=8
+    [[ "$CENTOS_NINE" != 9 ]] || el=9
+    [[ "$CENTOS_TEN" != 10 ]] || el=10
+    # only /opt/aws-lc-install is RPM-managed: never query or change the RPM
+    # database for another prefix
+    if [[ "$prefix" = /opt/aws-lc-install ]]; then
+        if aws_lc_rpm_installed; then
+            rpmdb=y
+        else
+            AWS_LC_RPM_REASON="the RPM database gave no clear answer for aws-lc-custom"
+        fi
+        if [[ -n "$AWS_LC_RPM_INSTALLED" ]] && grep -qxF "$AWS_LC_RPM_INSTALLED" <<< "$AWS_LC_RPM_REVOKED"; then
+            echo "The installed aws-lc-custom-$AWS_LC_RPM_INSTALLED was withdrawn: replacing it"
+        fi
+    fi
+    if [[ "$AWS_LC_RPM" != [yY] ]]; then
+        AWS_LC_RPM_REASON="AWS_LC_RPM='n'"
+    elif [[ "$AWS_LC_FORCECOMPILE" = [yY] ]]; then
+        AWS_LC_RPM_REASON="AWS_LC_FORCECOMPILE='y'"
+    elif [[ -z "$el" || "$(uname -m)" != x86_64 ]]; then
+        AWS_LC_RPM_REASON="no aws-lc-custom RPM for this OS or architecture"
+    elif [[ "$el" = 10 ]] && ! /lib64/ld-linux-x86-64.so.2 --help 2>/dev/null | grep -q 'x86-64-v3 (supported'; then
+        AWS_LC_RPM_REASON="the EL10 RPM needs an x86-64-v3 CPU"
+    elif [[ "$prefix" != /opt/aws-lc-install ]]; then
+        AWS_LC_RPM_REASON="AWS_LC_DIR=${AWS_LC_DIR}: the RPM installs in /opt only"
+    elif [[ "$rpmdb" = y ]] && ! pin=$(aws_lc_rpm_pin "$want" "$el"); then
+        AWS_LC_RPM_REASON="no aws-lc-custom RPM pinned for AWS-LC $want on EL$el"
+    fi
+    if [[ -n "$pin" ]]; then
+        if [[ "$AWS_LC_RPM_INSTALLED" = "${pin% *}.el$el" ]] && aws_lc_rpm_verify "$want" >/dev/null 2>&1; then
+            AWS_LC_METHOD=rpm-skip
+            echo "Skip AWS-LC install: aws-lc-custom-${pin% *}.el$el is installed and verified (AWS_LC_FORCECOMPILE='y' compiles from source)" | tee "${CENTMINLOGDIR}/centminmod_aws_lc_install_skipped_${DT}.log"
+            return 0
+        fi
+        if aws_lc_rpm_install "$want" "${pin% *}" "$el" "${pin#* }"; then
+            AWS_LC_METHOD=rpm
+            return 0
+        fi
+        echo "WARNING: AWS-LC RPM not used: $AWS_LC_RPM_REASON; falling back to a source build" >&2
+    elif [[ "$AWS_LC_RPM" = [yY] ]]; then
+        echo "AWS-LC RPM not used: $AWS_LC_RPM_REASON; falling back to a source build"
+    fi
+    if aws_lc_source_current; then
+        AWS_LC_METHOD=source-skip
+        echo "Skip AWS-LC compile: $prefix already has AWS-LC ${AWS_LC_VERSION} (AWS_LC_FORCECOMPILE='y' rebuilds it)" | tee "${CENTMINLOGDIR}/centminmod_aws_lc_install_skipped_${DT}.log"
+    else
+        AWS_LC_METHOD=source
+        if ! dnf install -y cmake3 ninja-build perl golang; then
+            echo "ERROR: could not install the AWS-LC build tools (cmake3 ninja-build perl golang)" >&2
+            return 1
+        fi
+        if command -v figlet >/dev/null 2>&1; then
+            figlet -ckf standard "Compiling AWS-LC"
+        fi
+        echo "Compiling AWS-LC..."
+        cmake_alternatives
+        if ! aws_lc_build; then
+            echo "ERROR: AWS-LC ${AWS_LC_VERSION} build or install failed; $prefix was not changed" >&2
+            return 1
+        fi
+    fi
+    # the prefix holds a source build now: an aws-lc-custom record left from
+    # before describes other files
+    if [[ "$rpmdb" = y ]] && aws_lc_rpm_installed && [[ -n "$AWS_LC_RPM_INSTALLED" ]]; then
+        aws_lc_rpm_drop_record "replaced by a source build"
+    fi
+    return 0
+}
+
 installopenssl() {
     perl_ipc_cmd_install || exit 1
 
@@ -2019,31 +2228,15 @@ fi
         # also sets the compiler flags nginx's configure inherits, so it runs
         # whether or not AWS-LC is compiled
         crypto_gcc || exit 1
-        if aws_lc_source_current; then
-            aws_lc_method=skip
-            echo "Skip AWS-LC compile: ${AWS_LC_DIR:-/opt}/aws-lc-install already has AWS-LC ${AWS_LC_VERSION} (AWS_LC_FORCECOMPILE='y' rebuilds it)" | tee "${CENTMINLOGDIR}/centminmod_aws_lc_install_skipped_${DT}.log"
-        else
-            aws_lc_method=source
-            if ! dnf install -y cmake3 ninja-build perl golang; then
-                echo "ERROR: could not install the AWS-LC build tools (cmake3 ninja-build perl golang)" >&2
-                return 1
-            fi
-            if command -v figlet >/dev/null 2>&1; then
-                figlet -ckf standard "Compiling AWS-LC"
-            fi
-
-            echo "Compiling AWS-LC..."
-            cmake_alternatives
-            if ! aws_lc_build; then
-                echo "ERROR: AWS-LC ${AWS_LC_VERSION} build or install failed; ${AWS_LC_DIR}/aws-lc-install was not changed" >&2
-                return 1
-            fi
-        fi
+        aws_lc_install || return 1
         aws_lc_installendtime=$(TZ=UTC date +%s.%N)
         AWS_LC_INSTALLTIME=$(echo "scale=2;$aws_lc_installendtime - $aws_lc_installstarttime"|bc )
 
         echo "" >> ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
-        echo "AWS-LC Install Method: $aws_lc_method" >> ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
+        echo "AWS-LC Install Method: $AWS_LC_METHOD" >> ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
+        if [[ "$AWS_LC_METHOD" = source* && "$AWS_LC_RPM" = [yY] ]]; then
+            echo "AWS-LC RPM not used: $AWS_LC_RPM_REASON" >> ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
+        fi
         echo "AWS-LC Install Time: $AWS_LC_INSTALLTIME seconds" >> ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
         ls -lah ${CENTMINLOGDIR}/centminmod_aws_lc_installtime_${DT}.log
     elif [[ "$BORINGSSL_SWITCH" = [yY] && "$AWS_LC_SWITCH" = [nN] ]]; then

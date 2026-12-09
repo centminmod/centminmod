@@ -45,7 +45,7 @@
 # - Test changes on non-production systems first
 #
 # ==============================================================================
-# TOTAL VARIABLES DOCUMENTED: 576
+# TOTAL VARIABLES DOCUMENTED: 578
 # CATEGORIES: 53
 # BRANCH: 141.00beta01
 # LAST UPDATED: 2025-10-25 (part 5 - fixed typo, added missing variables)
@@ -73,7 +73,7 @@
 # 16. OpenResty Modules (36 variables)
 # 17. Lua/LuaJIT Settings (5 variables)
 # 18. SSL/TLS OpenSSL Settings (21 variables)
-# 19. SSL/TLS Alternative Libraries (10 variables)
+# 19. SSL/TLS Alternative Libraries (12 variables)
 # 20. SSL/TLS Protocol Settings (7 variables)
 # 21. Cloudflare Integration (2 variables)
 # 22. PHP Compilation Settings (24 variables)
@@ -3907,7 +3907,10 @@
 #   - nginx built with AWS-LC rejects every ssl_conf_command directive
 # PERFORMANCE IMPACT:
 #   - Runtime: 5-15% faster crypto operations vs OpenSSL 3.x (AWS optimizations)
-#   - Compilation: Similar to OpenSSL builds
+#   - Build time (Xeon E-2288G, EL10): a source build of AWS-LC takes about 100 s, plus about
+#     80 s more the first time to install its build tools (cmake3, ninja-build, perl, golang); the
+#     aws-lc-custom RPM (AWS_LC_RPM below) installs in under 1 s. Menu 4 nginx upgrade: about
+#     36 s with the RPM, 134-162 s with a source build
 # CRYPTOGRAPHIC FEATURES:
 #   - Post-quantum hybrid key exchange (X25519MLKEM768) on by default; with
 #     ssl_prefer_server_ciphers on (Centmin Mod vhost default) clients that send an
@@ -3933,7 +3936,7 @@
 # AWS-LC version tag
 # Reference: https://github.com/aws/aws-lc/tags
 # Git History: Added 2024-06-21 (13e367fa)
-#AWS_LC_VERSION='v5.15.0'
+#AWS_LC_VERSION='v5.16.0'
 
 # AWS-LC Directory
 # Git History: Added 2024-06-10 (304dd425)
@@ -3945,12 +3948,33 @@
 #AWS_LC_SWITCH_BUILD_TESTS='n'
 
 # AWS-LC Force Compile
-# 'y' builds AWS-LC from source on every nginx install and upgrade (menu 4).
-# With 'n', a source build is skipped when ${AWS_LC_DIR}/aws-lc-install
+# 'y' builds AWS-LC from source on every nginx install and upgrade (menu 4), and never uses the
+# aws-lc-custom RPM. With 'n', a source build is skipped when ${AWS_LC_DIR}/aws-lc-install
 # already holds AWS_LC_VERSION built with the current cmake options and its libraries are
 # unchanged (recorded in ${AWS_LC_DIR}/aws-lc-install/.centminmod-aws-lc). Only release tags
 # (vX.Y.Z) are skipped; a branch or commit in AWS_LC_VERSION always builds.
 #AWS_LC_FORCECOMPILE='n'
+
+# AWS-LC RPM
+# 'y' installs AWS-LC from the Centmin Mod aws-lc-custom RPM instead of compiling it, into the
+# same /opt/aws-lc-install prefix. The RPM is used only when all of these hold; otherwise
+# AWS-LC builds from source and the log says why:
+#   - AWS_LC_SWITCH='y', AWS_LC_FORCECOMPILE='n' and AWS_LC_DIR="/opt" (the RPM is not relocatable)
+#   - EL8, EL9 or EL10 on x86_64; on EL10 the CPU must support x86-64-v3 (the EL10 RPM is
+#     built for it, like EL10 itself), older CPUs build from source
+#   - inc/openssl_install.inc has a sha256 pin for AWS_LC_VERSION and the EL version
+#     (AWS_LC_RPMS) that is not withdrawn (AWS_LC_RPM_REVOKED)
+#   - the RPM database answers the aws-lc-custom query without errors
+# The download is checked against the pin, and a failed download, check or install falls back
+# to a source build. An installed aws-lc-custom with the pinned version-release that passes
+# rpm -V is skipped (the sha256 is checked on download, not on the installed package). The package
+# provides no libssl/libcrypto to other packages and does not touch the system OpenSSL.
+#AWS_LC_RPM='y'
+
+# AWS-LC RPM Mirror
+# Base URL the aws-lc-custom RPMs are downloaded from. Empty means
+# ${LOCALCENTMINMOD_MIRROR}/centminmodparts/rpms/aws-lc; a file:///path base works too.
+#AWS_LC_RPM_MIRROR=''
 
 ################################################################################
 # 20. SSL/TLS PROTOCOL SETTINGS

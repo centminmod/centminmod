@@ -199,14 +199,94 @@ with tempfile.TemporaryDirectory(prefix="nginx-recompile-") as tmp:
 
     # tools/autoupdate.sh extracts only nginx_upgrade_restore: it restores the AWS-LC
     # libraries from the recorded path with no AWS_LC_* settings.
+    def autoupdate_restore(work):
+        """nginx_upgrade_restore as tools/autoupdate.sh loads it (its literal sed)."""
+        (work / "nginx_upgrade.inc").write_text(upgrade.replace("/usr/local/", str(work / "local") + "/"))
+        return subprocess.run(["sed", "-n", "/^nginx_upgrade_restore() {/,/^}/p", str(work / "nginx_upgrade.inc")],
+                              capture_output=True, text=True, check=True).stdout
+
     work = Path(tmp) / "awslcsuccess"
-    source = upgrade.replace("/usr/local/", str(work / "local") + "/")
-    start = source.index("nginx_upgrade_restore() {")
-    restore = source[start:source.index("\n}\n", start) + 3]
+    restore = autoupdate_restore(work)
     result = run(restore, "unset AWS_LC_DIR\nnginx_snapshot_ready=y DT=autoupdate\nnginx_upgrade_restore\n", "autoupdate-restore", work)
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert (work / "opt/aws-lc-install/lib64/libssl.so").read_text() == "old\n"
     assert (work / "opt/aws-lc-install.failed-autoupdate/lib64/libssl.so").read_text() == "new\n"
+
+    # A file-backed rpm mock: $work/rpmdb holds the installed aws-lc-custom
+    # <version>-<release>, a fake .rpm file holds the <version>-<release> it installs.
+    rpm_mock = r'''
+RP="$work/opt/aws-lc-install"
+rpm() {
+  echo "rpm $*" >> "$work/trace"
+  local vr v last="${*: -1}"
+  if [[ -f "$work/rpmdberror" ]]; then echo "error: rpmdb: damaged header" >&2; return 1; fi
+  case "$1" in
+    -q)
+      if [[ ! -s "$work/rpmdb" ]]; then [[ "$*" = *--quiet* ]] || echo "package aws-lc-custom is not installed"; return 1; fi
+      [[ "$*" != *--quiet* ]] || return 0
+      # header digest: the sha256 of the <version>-<release> (as for -qp)
+      if [[ "$*" = *SHA256HEADER* ]]; then printf '%s' "$(cat "$work/rpmdb")" | sha256sum | cut -d' ' -f1; return 0; fi
+      if [[ "$*" = *'%{NAME}'* ]]; then printf 'aws-lc-custom-%s' "$(cat "$work/rpmdb")"; else cat "$work/rpmdb"; fi ;;
+    -qp) printf '%s' "$(head -n1 "$last")" | sha256sum | cut -d' ' -f1 ;;
+    -V) [[ -s "$work/rpmdb" && "$(cat "$RP/lib64/libssl.so" 2>/dev/null)" = "rpm-$(cat "$work/rpmdb")" ]] ;;
+    -e) [[ "$mode" != erasefail ]] || return 1; rm -f "$work/rpmdb" ;;
+    -U)
+      if [[ "$*" = *--test* ]]; then [[ "$mode" != testfail ]]; return; fi
+      vr=$(cat "$last") v=${vr%%-*}
+      if [[ "$*" = *--justdb* ]]; then [[ "$mode" != justdbfail ]] || return 1; echo "$vr" > "$work/rpmdb"; return 0; fi
+      mkdir -p "$RP/include/openssl" "$RP/lib64" "$RP/bin" "$RP/share/doc/aws-lc"
+      echo ssl > "$RP/include/openssl/ssl.h"
+      echo "#define AWSLC_VERSION_NUMBER_STRING \"$v\"" > "$RP/include/openssl/base.h"
+      echo "rpm-$vr" > "$RP/lib64/libssl.so"
+      echo crypto > "$RP/lib64/libcrypto.so"
+      printf '#!/bin/bash\necho %s\n' "$v" > "$RP/bin/bssl" && chmod 0755 "$RP/bin/bssl"
+      echo "$vr" > "$work/rpmdb"
+      [[ "$mode" != *failafter* ]] ;;
+  esac
+}
+'''
+
+    # A menu 4 rollback that swaps the AWS-LC prefix back makes the aws-lc-custom
+    # record match the restored files; rpm failures only warn. No swap, no record
+    # change. Cases: (snapshot aws-lc-rpm, snapshot has aws-lc.rpm, record now,
+    # prefix changed since the snapshot, expected record, mode)
+    for case, rec, rpmfile, now, changed, after, mode in (
+            ("srctorpm", "none", False, "5.15.0-1.el10", True, "", "ok"),
+            ("rpmtosrc", "aws-lc-custom-5.15.0-1.el10", True, "", True, "5.15.0-1.el10", "ok"),
+            ("rpmatob", "aws-lc-custom-5.15.0-1.el10", True, "5.15.0-2.el10", True, "5.15.0-1.el10", "ok"),
+            ("norpmfile", "aws-lc-custom-5.15.0-1.el10", False, "5.15.0-2.el10", True, "", "ok"),
+            ("unchanged", "none", False, "5.15.0-1.el10", False, "5.15.0-1.el10", "ok"),
+            ("erasefail", "none", False, "5.15.0-1.el10", True, "5.15.0-1.el10", "erasefail"),
+            ("justdbfail", "aws-lc-custom-5.15.0-1.el10", True, "", True, "", "justdbfail"),
+            ("absent", None, False, "5.15.0-2.el10", True, "5.15.0-2.el10", "ok")):
+        work = Path(tmp) / ("awslc-restore-" + case)
+        snap = work / "local/nginxbackup/upgrade-snapshot"
+        (snap / "aws-lc-install/lib64").mkdir(parents=True)
+        (work / "local/sbin").mkdir(parents=True)
+        (work / "opt/aws-lc-install/lib64").mkdir(parents=True)
+        for binary in (snap / "nginx", work / "local/sbin/nginx"):
+            binary.write_text("#!/bin/bash\n")
+            binary.chmod(0o700)
+        (snap / "aws-lc-install/lib64/libssl.so").write_text("old\n")
+        (work / "opt/aws-lc-install/lib64/libssl.so").write_text("new\n" if changed else "old\n")
+        if rec is not None:
+            (snap / "aws-lc-prefix").write_text(str(work / "opt/aws-lc-install") + "\n")
+            (snap / "aws-lc-rpm").write_text(rec + "\n")
+        if rpmfile:
+            (snap / "aws-lc.rpm").write_text("5.15.0-1.el10\n")
+        if now:
+            (work / "rpmdb").write_text(now + "\n")
+        result = run(autoupdate_restore(work), rpm_mock + "nginx_snapshot_ready=y DT=t\nnginx_upgrade_restore\n", mode, work)
+        assert result.returncode == 0, (case, result.stdout, result.stderr)
+        db = (work / "rpmdb").read_text().strip() if (work / "rpmdb").exists() else ""
+        assert db == after, (case, db)
+        trace = (work / "trace").read_text() if (work / "trace").exists() else ""
+        if case in ("unchanged", "absent"):
+            assert "rpm " not in trace, (case, trace)
+        if mode != "ok":
+            assert "WARNING: could not" in result.stdout, (case, result.stdout)
+        expected_lib = "old\n" if rec is not None and changed else ("new\n" if changed else "old\n")
+        assert (work / "opt/aws-lc-install/lib64/libssl.so").read_text() == expected_lib, case
 
     # The AWS-LC build stops on any failed step, leaves the installed prefix and its
     # stamp alone unless the whole staged install worked, keeps the caller's cwd,
@@ -313,6 +393,219 @@ esac
 aws_lc_source_current
 ''', case, work)
         assert result.returncode == expected, (case, result.returncode, result.stdout, result.stderr)
+
+    # aws_lc_install picks skip, RPM or source and leaves the files and the
+    # aws-lc-custom record in agreement. Fake RPMs install into the test prefix.
+    installer = openssl[start:openssl.index("installopenssl() {")]
+    rpm_names = {vr: "aws-lc-custom-%s.el10.x86_64.rpm" % vr for vr in ("5.15.0-1", "5.15.0-2")}
+    pins = {vr: hashlib.sha256(("%s.el10\n" % vr).encode()).hexdigest() for vr in rpm_names}
+    install_mocks = rpm_mock + r'''
+gcc() { echo 15.2.1; }
+dnf() { echo "dnf $*" >> "$work/trace"; }
+cmake_alternatives() { :; }
+uname() { echo x86_64; }
+# mvfail: putting the undo copy back fails
+mv() { [[ "$mode" != *mvfail* || "$*" != *aws-lc-install.undo-* ]] || return 1; command mv "$@"; }
+curl() {
+  local out='' prev='' a url="${*: -1}"
+  for a in "$@"; do [[ "$prev" != -o ]] || out=$a; prev=$a; done
+  echo "curl $url" >> "$work/trace"
+  [[ "$url" = file://* && -f "${url#file://}" ]] || return 37
+  cp "${url#file://}" "$out"
+}
+aws_lc_build() {
+  echo build >> "$work/trace"
+  [[ "$mode" != *buildfail* ]] || return 1
+  local p="$AWS_LC_DIR/aws-lc-install"
+  rm -rf "$p.new" && mkdir -p "$p.new/include/openssl" "$p.new/lib64" || return 1
+  echo ssl > "$p.new/include/openssl/ssl.h"
+  echo '#define AWSLC_VERSION_NUMBER_STRING "5.15.0"' > "$p.new/include/openssl/base.h"
+  echo src > "$p.new/lib64/libssl.so"
+  echo crypto > "$p.new/lib64/libcrypto.so"
+  aws_lc_write_stamp "$p.new" "$p" && rm -rf "$p" && mv "$p.new" "$p"
+}
+printf '#!/bin/bash\n[[ "$mode" = nov3 ]] || echo "  x86-64-v3 (supported, searched)"\n' > "$work/ldso"; chmod 0755 "$work/ldso"
+DIR_TMP="$work/src" CENTMINLOGDIR="$work/logs" DT=test AWS_LC_DIR="$work/opt" AWS_LC_VERSION=v5.15.0
+AWS_LC_SWITCH_BUILD_TESTS=n AWS_LC_FORCECOMPILE=n AWS_LC_RPM=y AWS_LC_RPM_MIRROR="file://$work/mirror"
+LOCALCENTMINMOD_MIRROR=https://parts.invalid CENTOS_EIGHT='' CENTOS_NINE='' CENTOS_TEN=10
+case "$setup" in
+  source) mode=setup aws_lc_build ;;
+  rpm1|rpm2) mode=setup rpm -U "$work/mirror/aws-lc-custom-5.15.0-${setup#rpm}.el10.x86_64.rpm" ;;
+esac
+rm -f "$work/trace"
+'''
+    # (case, setup, extra settings, mode, return code, method, record after, libssl.so after)
+    for case, setup, settings, mode, status, method, after, lib in (
+            ("fresh", "none", "", "ok", 0, "rpm", "5.15.0-1.el10", "rpm-5.15.0-1.el10"),
+            ("rpmskip", "rpm1", "", "ok", 0, "rpm-skip", "5.15.0-1.el10", "rpm-5.15.0-1.el10"),
+            ("rpmtamper", "rpm1", 'echo changed > "$RP/lib64/libssl.so"', "ok", 0, "rpm", "5.15.0-1.el10", "rpm-5.15.0-1.el10"),
+            ("srctorpm", "source", "", "ok", 0, "rpm", "5.15.0-1.el10", "rpm-5.15.0-1.el10"),
+            ("rpmtosrc", "rpm1", "AWS_LC_RPM=n", "ok", 0, "source", "", "src"),
+            ("force", "rpm1", "AWS_LC_FORCECOMPILE=y", "ok", 0, "source", "", "src"),
+            ("releaseup", "rpm1", "PINS2", "ok", 0, "rpm", "5.15.0-2.el10", "rpm-5.15.0-2.el10"),
+            ("downgrade", "rpm2", "PINS2\nAWS_LC_RPM_REVOKED='5.15.0-2.el10'", "ok", 0, "rpm", "5.15.0-1.el10", "rpm-5.15.0-1.el10"),
+            ("shamismatch", "none", "BADSHA", "ok", 0, "source", "", "src"),
+            ("cachedtamper", "none", 'mkdir -p "$DIR_TMP/aws-lc-rpms" && echo bad > "$DIR_TMP/aws-lc-rpms/aws-lc-custom-5.15.0-1.el10.x86_64.rpm"', "ok", 0, "rpm", "5.15.0-1.el10", "rpm-5.15.0-1.el10"),
+            ("nomirror", "none", 'AWS_LC_RPM_MIRROR="file://$work/missing"', "ok", 0, "source", "", "src"),
+            ("localmirror", "none", 'AWS_LC_RPM_MIRROR=\'\' LOCALCENTMINMOD_MIRROR="file://$work/lm"', "ok", 0, "rpm", "5.15.0-1.el10", "rpm-5.15.0-1.el10"),
+            ("nopinel9", "none", "CENTOS_TEN='' CENTOS_NINE=9", "ok", 0, "source", "", "src"),
+            ("revokedpin", "none", "AWS_LC_RPM_REVOKED='5.15.0-1.el10'", "ok", 0, "source", "", "src"),
+            ("revokedinstalled", "rpm1", "PINS2\nAWS_LC_RPM_REVOKED='5.15.0-1.el10'", "ok", 0, "rpm", "5.15.0-2.el10", "rpm-5.15.0-2.el10"),
+            ("failaftersrc", "source", "", "failafter", 0, "source-skip", "", "src"),
+            ("failafterfresh", "none", "", "failafter", 0, "source", "", "src"),
+            ("testfail", "source", "", "testfail", 0, "source-skip", "", "src"),
+            ("nov3", "none", "", "nov3", 0, "source", "", "src"),
+            ("rpmdberror", "none", 'touch "$work/rpmdberror"', "ok", 0, "source", "", "src"),
+            ("otherdir", "rpm1", 'AWS_LC_DIR="$work/other"', "ok", 0, "source", "5.15.0-1.el10", "rpm-5.15.0-1.el10"),
+            ("buildfail", "none", "AWS_LC_RPM=n", "buildfail", 1, "source", "", None),
+            # a failed RPM-to-RPM upgrade puts the installed RPM's files back
+            ("rpmtorpmfail", "rpm1", "PINS2", "failafter+buildfail", 1, "source", "", "rpm-5.15.0-1.el10"),
+            ("rpmtorpmfailsrc", "rpm1", "PINS2", "failafter", 0, "source", "", "src"),
+            ("undomvfail", "source", "", "failafter+mvfail", 0, "source", "", "src"),
+            # a trailing slash in AWS_LC_DIR or a mirror setting changes nothing
+            ("optslash", "rpm1", 'AWS_LC_DIR="$work/opt/"', "ok", 0, "rpm-skip", "5.15.0-1.el10", "rpm-5.15.0-1.el10"),
+            ("mirrorslash", "none", 'AWS_LC_RPM_MIRROR="file://$work/mirror/"', "ok", 0, "rpm", "5.15.0-1.el10", "rpm-5.15.0-1.el10"),
+            ("localmirrorslash", "none", 'AWS_LC_RPM_MIRROR=\'\' LOCALCENTMINMOD_MIRROR="file://$work/lm/"', "ok", 0, "rpm", "5.15.0-1.el10", "rpm-5.15.0-1.el10")):
+        work = Path(tmp) / ("awslc-install-" + case)
+        for directory in ("mirror", "lm/centminmodparts/rpms/aws-lc", "src", "logs"):
+            (work / directory).mkdir(parents=True)
+        for vr, name in rpm_names.items():
+            (work / "mirror" / name).write_text("%s.el10\n" % vr)
+            (work / "lm/centminmodparts/rpms/aws-lc" / name).write_text("%s.el10\n" % vr)
+        pinlines = "%s el10 %s\n" % ("5.15.0-1", pins["5.15.0-1"])
+        if "PINS2" in settings:
+            pinlines += "%s el10 %s\n" % ("5.15.0-2", pins["5.15.0-2"])
+        if "BADSHA" in settings:
+            pinlines = "5.15.0-1 el10 %s\n" % ("0" * 64)
+        extra = settings.replace("PINS2", "").replace("BADSHA", "")
+        source = installer.replace("/opt/aws-lc-install", str(work / "opt/aws-lc-install")).replace("/lib64/ld-linux-x86-64.so.2", str(work / "ldso"))
+        result = run(source, "setup=%s\n" % setup + install_mocks + "AWS_LC_RPMS='%s'\n%s\n" % (pinlines, extra) + r'''
+aws_lc_install; rc=$?
+echo "METHOD=$AWS_LC_METHOD"
+echo "REASON=$AWS_LC_RPM_REASON"
+exit "$rc"
+''', mode, work)
+        out = result.stdout
+        assert result.returncode == status, (case, result.returncode, out, result.stderr)
+        assert "METHOD=%s\n" % method in out, (case, out, result.stderr)
+        db = (work / "rpmdb").read_text().strip() if (work / "rpmdb").exists() else ""
+        assert db == after, (case, db, out)
+        prefix = work / ("other" if case == "otherdir" else "opt") / "aws-lc-install"
+        if case == "otherdir":
+            assert (prefix / "lib64/libssl.so").read_text() == "src\n", case
+            prefix = work / "opt/aws-lc-install"
+        if lib is not None:
+            assert (prefix / "lib64/libssl.so").read_text() == lib + "\n", (case, out)
+        trace = (work / "trace").read_text() if (work / "trace").exists() else ""
+        stamp = prefix / ".centminmod-aws-lc"
+        # files and record agree: an RPM tree has no stamp, a source tree has one and no record
+        if lib and lib.startswith("rpm-"):
+            assert not stamp.exists(), (case, stamp.read_text())
+        elif lib == "src":
+            assert "method=source" in stamp.read_text() and db == "", case
+        # no undo copies, failed trees or nested prefixes are left behind; an undo
+        # copy that could not be put back stays, and the log names it
+        left = sorted(path.name for path in (work / "opt").glob("aws-lc-install.*"))
+        assert left == (["aws-lc-install.undo-test"] if case == "undomvfail" else []), (case, left)
+        assert not (prefix / "aws-lc-install").exists(), case
+        assert "parts.invalid" not in trace, (case, trace)
+        assert "mirror//" not in trace and "lm//" not in trace and "aws-lc//" not in trace, (case, trace)
+        if case == "undomvfail":
+            assert "could not put the previous AWS-LC install back" in result.stderr, result.stderr
+        if case in ("rpmtorpmfail", "rpmtorpmfailsrc"):
+            assert "Put the previous AWS-LC install back" in out, (case, out)
+        if method.startswith("source") and case not in ("rpmtosrc", "force", "buildfail", "otherdir"):
+            assert "REASON=\n" not in out, (case, out)
+        if case == "rpmskip":
+            assert "rpm -U" not in trace and "build" not in trace, trace
+        if case in ("failaftersrc", "testfail"):
+            assert "build" not in trace, (case, trace)
+        if case == "testfail":
+            assert "rpm -U --oldpackage" not in trace.replace("rpm -U --test --oldpackage", ""), trace
+        if case == "cachedtamper":
+            assert "does not match its pin: downloading it again" in out, out
+        if case in ("downgrade", "revokedinstalled"):
+            assert "was withdrawn: replacing it" in out, out
+        if case in ("rpmdberror", "otherdir"):
+            assert "rpm -U" not in trace and "rpm -e" not in trace, (case, trace)
+        if case == "otherdir":
+            assert "rpm " not in trace, trace
+        if case == "nov3":
+            assert "x86-64-v3" in out and "curl" not in trace, (case, out)
+        if case in ("fresh", "srctorpm", "releaseup"):
+            # the downloaded RPM stays cached for menu 4 rollback
+            assert list((work / "src/aws-lc-rpms").glob("*.x86_64.rpm")), case
+
+    # Menu 4's snapshot records the aws-lc-custom NVR (or none), and copies the
+    # cached RPM only when it is the installed package (same header digest),
+    # also when AWS_LC_RPMS no longer lists it (rpmunpinned: after a version bump).
+    snapshot_src = upgrade[upgrade.index("nginx_upgrade_snapshot() {"):]
+    snapshot_src = snapshot_src[:snapshot_src.index("\n}\n") + 3]
+    rpm_helpers = openssl[openssl.index("aws_lc_rpm_installed() {"):openssl.index("aws_lc_rpm_drop_record() {")]
+    for case, setup, cached, rec, copied in (("rpm", "rpm1", "good", "aws-lc-custom-5.15.0-1.el10", True),
+                                             ("rpmunpinned", "rpm1", "good", "aws-lc-custom-5.15.0-1.el10", True),
+                                             ("rpmslash", "rpm1", "good", "aws-lc-custom-5.15.0-1.el10", True),
+                                             ("rpmtampered", "rpm1", "bad", "aws-lc-custom-5.15.0-1.el10", False),
+                                             ("rpmnocache", "rpm1", None, "aws-lc-custom-5.15.0-1.el10", False),
+                                             ("source", "source", None, "none", False),
+                                             ("absent", "none", None, None, False),
+                                             ("rpmdberror", "rpm1", "good", None, False)):
+        work = Path(tmp) / ("awslc-snapshot-" + case)
+        for directory in ("local/sbin", "src/aws-lc-rpms", "opt"):
+            (work / directory).mkdir(parents=True)
+        (work / "local/sbin/nginx").write_text("nginx\n")
+        (work / "fake.rpm").write_text("5.15.0-1.el10\n")
+        if cached:
+            (work / "src/aws-lc-rpms/aws-lc-custom-5.15.0-1.el10.x86_64.rpm").write_text("5.15.0-1.el10\n" if cached == "good" else "bad\n")
+        source = (snapshot_src + rpm_helpers).replace("/usr/local/", str(work / "local") + "/").replace("/opt/aws-lc-install", str(work / "opt/aws-lc-install"))
+        result = run(source, "setup=%s\n" % setup + rpm_mock + r'''
+DIR_TMP="$work/src" AWS_LC_DIR="$work/opt" AWS_LC_RPMS="5.15.0-1 el10 %s"
+[[ "$mode" != rpmunpinned ]] || AWS_LC_RPMS="5.16.0-1 el10 $(printf '%%064d' 0)"
+[[ "$mode" != rpmslash ]] || AWS_LC_DIR="$work/opt/"
+case "$setup" in
+  rpm1) rpm -U "$work/fake.rpm" ;;
+  source) mkdir -p "$RP/lib64" && echo src > "$RP/lib64/libssl.so" ;;
+esac
+[[ "$mode" != rpmdberror ]] || touch "$work/rpmdberror"
+nginx_upgrade_snapshot
+''' % pins["5.15.0-1"], case, work)
+        assert result.returncode == 0, (case, result.stdout, result.stderr)
+        snap = work / "local/nginxbackup/upgrade-snapshot"
+        assert ((snap / "aws-lc-rpm").read_text().strip() if (snap / "aws-lc-rpm").exists() else None) == rec, case
+        assert (snap / "aws-lc.rpm").exists() == copied, case
+        assert (snap / "aws-lc-install").exists() == (setup != "none"), case
+
+    # tools/nginx-binary-backup.sh: only a restore that worked and wrote an AWS-LC
+    # lib64 (a complete backup, with FORMAT) drops that prefix's stamp and, for
+    # /opt/aws-lc-install only, the aws-lc-custom record; a failed rpm -e only warns.
+    tool = (root / "tools/nginx-binary-backup.sh").read_text()
+    assert tool.count('awslc_restored "$backup_path"') == 1
+    assert 'if bin_apply "$backup_path" && bin_check_restart; then\n      awslc_restored "$backup_path"\n' in tool
+    restored = tool[tool.index("awslc_restored() {"):]
+    restored = restored[:restored.index("\n}\n") + 3]
+    for case, where, record, mode in (("opt-rpm", "opt", True, "ok"), ("opt-source", "opt", False, "ok"),
+                                      ("other-prefix", "alt", True, "ok"), ("not-awslc", "dep", True, "ok"),
+                                      ("erasefail", "opt", True, "erasefail"), ("noformat", "opt", True, "ok")):
+        work = Path(tmp) / ("awslc-binrestore-" + case)
+        for prefix in ("opt", "alt"):
+            (work / prefix / "aws-lc-install/lib64").mkdir(parents=True)
+            (work / prefix / "aws-lc-install/.centminmod-aws-lc").write_text("version=5.15.0\n")
+        libdir = {"opt": work / "opt/aws-lc-install/lib64", "alt": work / "alt/aws-lc-install/lib64",
+                  "dep": work / "nginx-dep/lib"}[where]
+        (work / "backup/libdirs").mkdir(parents=True)
+        (work / "backup/libdirs/1.path").write_text(str(libdir) + "\n")
+        if case != "noformat":
+            (work / "backup/FORMAT").write_text("2\n")
+        if record:
+            (work / "rpmdb").write_text("5.15.0-1.el10\n")
+        source = restored.replace("/opt/aws-lc-install", str(work / "opt/aws-lc-install"))
+        result = run(source, rpm_mock + 'awslc_restored "$work/backup"\n', mode, work)
+        assert result.returncode == 0, (case, result.stdout, result.stderr)
+        for prefix in ("opt", "alt"):
+            assert (work / prefix / "aws-lc-install/.centminmod-aws-lc").exists() == (where != prefix or case == "noformat"), (case, prefix)
+        db = (work / "rpmdb").exists()
+        assert db == (record and (where != "opt" or mode == "erasefail" or case == "noformat")), (case, db)
+        assert ("WARNING: could not remove" in result.stdout) == (mode == "erasefail"), (case, result.stdout)
 
     # Real PCRE caches survive an offline run unchanged, for both versions.
     work = Path(tmp) / "pcre-cache"

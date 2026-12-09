@@ -374,6 +374,27 @@ bin_apply() {
   cp -a "$b/bin/nginx" "$NGINXBIN_PATH.restore-tmp" && mv -f "$NGINXBIN_PATH.restore-tmp" "$NGINXBIN_PATH" || return 1
 }
 
+# After a restore from backup directory $1 that wrote an AWS-LC lib64: the
+# prefix's headers and other files were not restored, so remove the
+# source-build stamp and, for /opt/aws-lc-install, the aws-lc-custom RPM
+# record. The next menu 4 then rebuilds or reinstalls AWS-LC instead of
+# skipping it. A failure only warns.
+awslc_restored() {
+  local n path
+  # bin_apply restores libraries only from a complete backup
+  [[ -f "$1/FORMAT" ]] || return 0
+  for n in "$1"/libdirs/*.path; do
+    [[ -f "$n" ]] || continue
+    path=$(head -n1 "$n")
+    [[ "$path" = */aws-lc-install/lib64 ]] || continue
+    rm -f "${path%/lib64}/.centminmod-aws-lc"
+    if [[ "$path" = /opt/aws-lc-install/lib64 ]] && rpm -q --quiet aws-lc-custom 2>/dev/null; then
+      echo "WARNING: AWS-LC libraries restored over the aws-lc-custom RPM: removing its package record (files stay); the next nginx upgrade reinstalls AWS-LC"
+      rpm -e --justdb --nodeps --noscripts aws-lc-custom || echo "WARNING: could not remove the record: run rpm -e --justdb --nodeps aws-lc-custom"
+    fi
+  done
+}
+
 # nginx -t, then a restart; 0 once the master has the same set of worker
 # processes two seconds apart (workers that fail to start keep exiting)
 bin_check_restart() {
@@ -442,6 +463,7 @@ bin_restore() {
     echo
     echo "restoring from $backup_path ..."
     if bin_apply "$backup_path" && bin_check_restart; then
+      awslc_restored "$backup_path"
       echo "--------------------------------------------------------"
       echo "Restored Nginx binary/modules from"
       echo "$backup_path"

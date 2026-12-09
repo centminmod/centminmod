@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='586'
+SCRIPT_INCREMENTVER='587'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -1107,10 +1107,12 @@ BORINGSSL_DIR="/opt"
 
 # AWS-LC
 AWS_LC_SWITCH='n'             # if set to 'y' overrides OpenSSL as default for Nginx https://github.com/aws/aws-lc
-AWS_LC_VERSION='v5.15.0'       # version as per https://github.com/aws/aws-lc/tags
+AWS_LC_VERSION='v5.16.0'       # version as per https://github.com/aws/aws-lc/tags
 AWS_LC_DIR="/opt"
 AWS_LC_SWITCH_BUILD_TESTS='n' # run AWS-LC build tests
 AWS_LC_FORCECOMPILE='n'       # 'y' compiles AWS-LC even when the installed build already matches AWS_LC_VERSION
+AWS_LC_RPM='y'                # 'y' installs AWS-LC from the Centmin Mod aws-lc-custom RPM (EL8/9/10 x86_64, AWS_LC_DIR=/opt); falls back to a source build
+AWS_LC_RPM_MIRROR=''          # base URL of the aws-lc-custom RPMs; empty = ${LOCALCENTMINMOD_MIRROR}/centminmodparts/rpms/aws-lc
 ##################################
 
 # Choose whether to compile Nginx --with-google_perftools_module
