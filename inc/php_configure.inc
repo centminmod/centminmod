@@ -3302,7 +3302,13 @@ if [[ "$PHP_LIBZIP" = [yY] ]] && [[ "$PHPMVER" = '7.2' || "$PHPMUVER" = '7.2' ||
   # if [[ ! -f /usr/include/zip.h ]]; then
   #   time $YUMDNFBIN${CACHESKIP} -q -y install libzip5 libzip5-devel --enablerepo=remi
   # fi
-  if [[ ! -f /usr/local/include/zip.h || ! -d "${DIR_TMP}/libzip-${LIBZIP_VER}" ]]; then
+  # rebuild a libzip whose libraries no longer resolve: on EL9 a PHP 7.4/8.0 build links it to
+  # OpenSSL 1.1.1 in /opt/openssl, which a later PHP 8.1+ build cannot link
+  LIBZIP_MISSING_LIBS=$(ldd "/usr/local/${LIBDIR_LIBZIP}/libzip.so" 2>/dev/null | awk '/=> not found/ {printf "%s ", $1}')
+  if [[ -n "$LIBZIP_MISSING_LIBS" ]]; then
+    echo "/usr/local/${LIBDIR_LIBZIP}/libzip.so needs ${LIBZIP_MISSING_LIBS}(not found): rebuilding libzip ${LIBZIP_VER}"
+  fi
+  if [[ ! -f /usr/local/include/zip.h || ! -d "${DIR_TMP}/libzip-${LIBZIP_VER}" || -n "$LIBZIP_MISSING_LIBS" ]]; then
     libzip_install
   fi
   if [[ "$(uname -m)" = 'x86_64' ]]; then
