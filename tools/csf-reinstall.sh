@@ -20,15 +20,15 @@
 # variables
 #############
 DT=`date +"%d%m%y-%H%M%S"`
-# restoredata adds back csf.allow, csf.deny and ignore list entries from the backups in
-# the root-only /etc/csf-backups, never from /tmp, where a local user could pre-create
-# a list and add IPs to csf.allow/csf.deny
-CSF_TEMPIPS="/etc/csf-backups/csf-tempips-${DT}.txt"
 CENTMINLOGDIR='/root/centminlogs'
 DIR_TMP='/svr-setup'
+# restoredata adds back csf.allow, csf.deny and ignore list entries and temporary bans
+# and allows from the backups in the root-only /etc/csf-backups, never from /tmp, where
+# a local user could pre-create a list and add IPs to csf.allow/csf.deny
 RESTORE_DENYIPS='y'
 RESTORE_ALLOWIPS='y'
 RESTORE_IGNORELISTS='y'
+RESTORE_TEMPIPS='y'
 FIREWALLD_DISABLE='y'
 CMSDEBUG='n'
 FORCE_IPVFOUR='y' # curl/wget commands through script force IPv4
@@ -588,16 +588,22 @@ backupdata() {
         echo "cp -a /var/lib/csf/backup /etc/csf-backups/profile-backups-${DT}"
         cp -a /var/lib/csf/backup /etc/csf-backups/profile-backups-${DT}
     fi
+    # temporary bans and allows from csf -td/-ta and lfd, with their expiry times; the
+    # shared lock waits for a csf or lfd rewrite of the file to finish. A list that
+    # cannot be copied stops the reinstall before CSF Firewall is removed
+    for l in csf.tempban csf.tempallow; do
+        if [ -f "/var/lib/csf/$l" ]; then
+            echo "cp -a /var/lib/csf/$l /etc/csf-backups/$l-${DT}"
+            if ! flock -s -w 30 "/var/lib/csf/$l" cp -a "/var/lib/csf/$l" "/etc/csf-backups/$l-${DT}"; then
+                echo "Error: unable to back up /var/lib/csf/$l, CSF Firewall reinstall aborted"
+                exit 1
+            fi
+        fi
+    done
 
     echo
     echo "file backups at /etc/csf-backups"
     ls -lahrt /etc/csf-backups | grep "$DT"
-
-    # backup temp ip bans
-    # echo
-    # echo "---------------------------------------------------------------------"
-    # echo "backup temp ips ban to $CSF_TEMPIPS"
-    (umask 077; csf -t | awk '/DENY  / {print $2}' > "$CSF_TEMPIPS")
 
     echo
     echo "---------------------------------------------------------------------"
@@ -637,6 +643,33 @@ csf_merge_list() {
         cat "$missing" >> "$list"
     fi
     rm -f "$missing"
+}
+
+csf_restore_temp() {
+    # add back temporary entries of /var/lib/csf/$1 from its backup that the reinstalled
+    # CSF Firewall file does not have for the same IP, ports and direction, under the
+    # lock csf and lfd take on that file. csf -ra loads the ones that have not expired.
+    local list="/var/lib/csf/$1"
+    local backup="/etc/csf-backups/$1-${DT}"
+    local missing="/etc/csf-backups/$1-missing-${DT}"
+    if [ ! -s "$backup" ]; then
+        return
+    fi
+    (
+        umask 077
+        mkdir -p /var/lib/csf
+        (
+            flock -x -w 30 9 || exit 1
+            awk -F'|' 'NF < 5 { next }
+                FILENAME == ARGV[1] { seen[$2 FS $3 FS $4] = 1; next }
+                !seen[$2 FS $3 FS $4]' "$list" "$backup" > "$missing"
+            if [ -s "$missing" ]; then
+                echo "restore $(wc -l < "$missing") temporary entries to $list from $backup"
+                cat "$missing" >&9
+            fi
+            rm -f "$missing"
+        ) 9>>"$list"
+    ) || echo "Error: unable to restore temporary entries to $list, backup kept at $backup"
 }
 
 csf_restore_missing() {
@@ -723,6 +756,10 @@ restoredata() {
             csf_merge_list "$l"
         done
     fi
+    if [[ "$RESTORE_TEMPIPS" = [yY] ]]; then
+        csf_restore_temp csf.tempban
+        csf_restore_temp csf.tempallow
+    fi
     if [[ -f "/etc/csf-backups/csf.conf-tweakbak-${DT}" && ! -f /etc/csf/csf.conf-tweakbak ]]; then
         cp -a "/etc/csf-backups/csf.conf-tweakbak-${DT}" /etc/csf/csf.conf-tweakbak
     fi
@@ -791,6 +828,12 @@ restoredata() {
     echo
     echo "---------------------------------------------------------------------"
     echo "RESTORE_IGNORELISTS is disabled skipped restore of ignore lists"
+    echo "---------------------------------------------------------------------"
+    fi
+    if [[ "$RESTORE_TEMPIPS" != [yY] ]]; then
+    echo
+    echo "---------------------------------------------------------------------"
+    echo "RESTORE_TEMPIPS is disabled skipped restore of temporary bans and allows"
     echo "---------------------------------------------------------------------"
     fi
     echo
@@ -902,12 +945,6 @@ additional_blocks() {
   csf --profile list
 }
 
-cleanup() {
-    echo "cleaning up temp files"
-    rm -f "$CSF_TEMPIPS"
-}
-
-trap cleanup SIGHUP SIGINT SIGTERM
 ######################################################
 {
 csf_installer || exit 1
@@ -926,7 +963,6 @@ fi
     echo
 restoredata
 additional_blocks
-cleanup
 } 2>&1 | tee "${CENTMINLOGDIR}/csf-reinstall_${DT}.log"
 CSF_REINSTALL_STATUS=${PIPESTATUS[0]}
 echo

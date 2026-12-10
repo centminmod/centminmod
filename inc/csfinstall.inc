@@ -223,7 +223,8 @@ CSFPIGNORECHECK=`grep -E '(user:nginx|user:nsd|exe:/usr/local/bin/memcached)' /e
 if [[ -z $CSFPIGNORECHECK ]]; then
 
     echo "Adding Applications/Users to CSF ignore list..."
-cat >>/etc/csf/csf.pignore<<EOF
+# skip entries CSF Firewall's own csf.pignore already lists
+grep -vxF -f /etc/csf/csf.pignore >>/etc/csf/csf.pignore<<EOF
 pexe:/usr/local/lsws/bin/lshttpd.*
 pexe:/usr/local/lsws/fcgi-bin/lsphp.*
 exe:/usr/local/bin/memcached
@@ -231,7 +232,7 @@ cmd:/usr/local/bin/memcached
 exe:/usr/libexec/openssh/sftp-server
 cmd:/usr/libexec/openssh/sftp-server
 user:mysql
-exe:/usr/sbin/mysqld 
+exe:/usr/sbin/mysqld
 cmd:/usr/sbin/mysqld
 user:varnish
 exe:/usr/sbin/varnishd
