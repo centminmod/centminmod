@@ -195,6 +195,10 @@ compile_custom_curl() {
          [[ "$PHPVER_ID" -ge 80000 && "$PHPVER_ID" -lt 80100 ]] ); then
         local PHP_CUSTOM_CURL='y'
     fi
+    # CentOS 7 libcurl 7.29.0 is older than the libcurl 7.61.0 PHP 8.4+ requires
+    if [[ "$CENTOS_SEVEN" -eq 7 && "$PHPVER_ID" -ge 80400 ]]; then
+        local PHP_CUSTOM_CURL='y'
+    fi
 
     [ "${PHP_CUSTOM_CURL}" = 'y' ] || return 0
     # curl's --with-openssl uses the OpenSSL pkg-config finds: system OpenSSL 1.0.2/1.1.1 on
@@ -4234,7 +4238,7 @@ else
   LIBGD_EXT_OPT=''
 fi
 
-if [[ "$CENTOS_SEVEN" -eq '7' ]] && [[ "$PHP_LIBXML" = [yY] ]] && [[ "$PHPMVER" = '8.4' || "$PHPMUVER" = '8.4' || "$PHPMVER" = '8.5' || "$PHPMUVER" = '8.5' || "$PHPVER_ID" -ge '80000' ]]; then
+if [[ "$CENTOS_SEVEN" -eq '7' ]] && [[ "$PHP_LIBXML" = [yY] || "$PHPVER_ID" -ge '80400' ]] && [[ "$PHPMVER" = '8.4' || "$PHPMUVER" = '8.4' || "$PHPMVER" = '8.5' || "$PHPMUVER" = '8.5' || "$PHPVER_ID" -ge '80000' ]]; then
   libxml_install
 fi
 

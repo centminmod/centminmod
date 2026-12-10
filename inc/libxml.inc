@@ -1,5 +1,6 @@
 libxml_install() {
-  if [[ "$CENTOS_SEVEN" -eq '7' ]] && [[ "$PHP_LIBXML" = [yY] ]] && [[ "$PHPMVER" = '8.4' || "$PHPMUVER" = '8.4' || "$PHPVER_ID" -ge '80000' ]]; then
+  # PHP 8.4+ requires libxml 2.9.4+ and CentOS 7 ships 2.9.1, so PHP 8.4+ builds it even when PHP_LIBXML is unset
+  if [[ "$CENTOS_SEVEN" -eq '7' ]] && [[ "$PHP_LIBXML" = [yY] || "$PHPVER_ID" -ge '80400' ]] && [[ "$PHPMVER" = '8.4' || "$PHPMUVER" = '8.4' || "$PHPVER_ID" -ge '80000' ]]; then
     # https://www.php.net/manual/en/libxml.requirements.php
     # https://github.com/GNOME/libxml2/tags
     # https://gitlab.gnome.org/GNOME/libxml2/-/issues
@@ -23,13 +24,16 @@ libxml_install() {
       echo "PKG_CHECK_VAR already patched."
     fi
     ./autogen.sh
-    ./configure --prefix="${PHP_XML_PREFIX}"
+    # PHP needs no Python bindings, and building them fails make install without python-devel
+    ./configure --prefix="${PHP_XML_PREFIX}" --without-python
     make -j$(nproc)
     make install
     check_libxml_external=$?
     if [[ "$check_libxml_external" -eq '0' ]]; then
-      echo "export LIBXML_CFLAGS='-I/usr/local/libxml/${LIBXML_VER}/include'"
-      export LIBXML_CFLAGS="-I/usr/local/libxml/${LIBXML_VER}/include"
+      # headers install to include/libxml2; with include/ PHP compiles against the system
+      # libxml 2.9.1 headers (via libxslt's pkg-config), which PHP 8.4's ext/dom fails to build with
+      echo "export LIBXML_CFLAGS='-I/usr/local/libxml/${LIBXML_VER}/include/libxml2'"
+      export LIBXML_CFLAGS="-I/usr/local/libxml/${LIBXML_VER}/include/libxml2"
       echo "export LIBXML_LIBS='-L/usr/local/libxml/${LIBXML_VER}/lib -lxml2'"
       export LIBXML_LIBS="-L/usr/local/libxml/${LIBXML_VER}/lib -lxml2"
       PHP_LIBXML_PKG_CONFIG_PATH="${PHP_XML_PREFIX}/lib/pkgconfig:"
