@@ -616,7 +616,7 @@ fi
 }
 
 cleanup() {
-	rm -rf /tmp/mysqladminshell_userpass.txt
+	rm -f /tmp/mysqladminshell_userpass.txt
 }
 
 help() {
