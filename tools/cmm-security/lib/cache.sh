@@ -133,7 +133,17 @@ $(grep -lE '^[[:space:]]*(install[[:space:]]+(esp4|esp6|rxrpc)[[:space:]]+/bin/f
   local state
   state="$(printf '%s|%s|%s|%s|%s|%s|%s|%s' \
     "$kernel" "$os_identity" "$cmdline_mitig" "$sysctl_ptrace_scope" "$livepatch_digest" "$script_sha" "$baseline_sha" "$modprobe_dirtyfrag_digest")"
-  # Checks that cmsec can hide (CMSEC_DISPLAY_GATED: CVE-2026-99362, shown
+  # CVE-2026-143532 (CMSEC_GATE_STATE="boot-kernels") is hidden until a fix
+  # exists for the host, and an installed kernel that lists the fix shows it
+  # (reboot needed). Its key adds the /boot/vmlinuz-* names instead of the
+  # NFS state below, so installing or removing a kernel re-runs it.
+  if [ -n "$check_script" ] && grep -q '^CMSEC_GATE_STATE="boot-kernels"' "$check_script" 2>/dev/null; then
+    local boot_kernels="" _bk
+    for _bk in /boot/vmlinuz-*; do
+      [ -e "$_bk" ] && boot_kernels="$boot_kernels|${_bk##*/}"
+    done
+    state="$state|$boot_kernels"
+  # Other checks that cmsec can hide (CMSEC_DISPLAY_GATED: CVE-2026-99362, shown
   # only when an NFS server is in use) also key on the NFS server state, so
   # starting, stopping, enabling or reconfiguring it re-runs them. Other
   # checks keep their keys, so NFS changes never re-run them. Inputs: nfsd
@@ -143,7 +153,7 @@ $(grep -lE '^[[:space:]]*(install[[:space:]]+(esp4|esp6|rxrpc)[[:space:]]+/bin/f
   # nfs-server unit state, boot links, and the nfs.conf / CSF files behind
   # the reported fields. One -o per ps column: procps before 3.3.15
   # (EL6/EL7) reads "pid=,ppid=,comm=" as a single column.
-  if [ -n "$check_script" ] && grep -q '^CMSEC_DISPLAY_GATED="true"' "$check_script" 2>/dev/null; then
+  elif [ -n "$check_script" ] && grep -q '^CMSEC_DISPLAY_GATED="true"' "$check_script" 2>/dev/null; then
     local nfsd_state="" _nf
     for _nf in /proc/fs/nfsd/threads /proc/fs/nfsd/versions; do
       if [ -r "$_nf" ]; then
