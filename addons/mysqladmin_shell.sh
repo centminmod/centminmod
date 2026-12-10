@@ -93,7 +93,10 @@ if [ ! -f "$MYSQLEXTRA_FILE" ]; then
 	if [[ "$rootset" = [yY] ]]; then
 		read -ep " Enter your mysql root username i.e. root: " myrootuser
 		read -ep " Enter your mysql root password: " myrootpass
-		MYSQLOPTS="-u$myrootuser -p$myrootpass"
+		# the mysql client reads the root password from its environment, never from
+		# its command line
+		export MYSQL_PWD="$myrootpass"
+		MYSQLOPTS="-u$myrootuser"
 	else
 		rootset='n'
 	fi
@@ -131,73 +134,48 @@ fi
 if [[ "$rootset" = [yY] && -f "$dbfile" ]]; then
 	# the previous entry's MySQL user and pass stay in shell variables for the whole loop,
 	# never in a fixed /tmp file that any local user could read or pre-create
-	local PREV_USER='' PREV_PASS=''
+	local PREV_USER='' PREV_PASS='' MULTIDB_ERROR
 	sort -k2 $dbfile | while read -r db u p; do
+		# SQL goes to the mysql client on stdin, so passwords never show in its command line
+		MULTIDB_ERROR=''
 		echo "CREATE DATABASE \`$db\`;" | mysql ${MYSQLOPTS} >/dev/null 2>&1
-		DBCHECK=$?
-		if [[ "$DBCHECK" = '0' ]]; then
-			if [[ "$PREV_USER" != "$u" && "$PREV_PASS" != "$p" ]]; then
-				# if PREV_USER not equal to $u AND PREV_PASS not equal to $p
-				# then it's not the same mysql username and pass so create the
-				# mysql username
-				mysql ${MYSQLOPTS} -e "CREATE USER '$u'@'$MYSQLHOSTNAME' IDENTIFIED BY '$p';" >/dev/null 2>&1
-				USERCHECK=$?
-			elif [[ "$PREV_USER" != "$u" && "$PREV_PASS" = "$p" ]]; then
-				# if PREV_USER not equal to $u AND PREV_PASS equal to $p
-				# then it's not the same mysql username and pass so create the
-				# mysql username
-				mysql ${MYSQLOPTS} -e "CREATE USER '$u'@'$MYSQLHOSTNAME' IDENTIFIED BY '$p';" >/dev/null 2>&1
-				USERCHECK=$?
-			elif [[ "$PREV_USER" = "$u" && "$PREV_PASS" = "$p" ]]; then
-				# if PREV_USER equal to $u AND PREV_PASS equal to $p
-				# then it's same mysql username and pass so skip
-				# mysql user creation
-				USERCHECK=0
-			elif [[ -z "$u" && -z "$p" ]]; then
-				# if mysql username and password empty
-				# skip mysql user creation
-				USERCHECK=0
-			fi
-		else
-			cecho "Error: unable to create DATABASE = $db" $boldgreen
-			USERCHECK=1
-		fi
-		if [[ "$USERCHECK" = '0' ]]; then
-			if [[ "$PREV_USER" = "$u" && "$PREV_PASS" = "$p" ]]; then
-				# if PREV_USER equal to $u AND PREV_PASS equal to $p
-				# then it's same mysql username and pass so add database
-				# to existing mysql user and pass
-				echo "GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$db\`.* TO '$u'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$u'@'$MYSQLHOSTNAME';" | mysql ${MYSQLOPTS} >/dev/null 2>&1
-			elif [[ "$PREV_USER" != "$u" && "$PREV_PASS" = "$p" ]]; then
-				# if PREV_USER not equal to $u AND PREV_PASS equal to $p
-				echo "GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$db\`.* TO '$u'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$u'@'$MYSQLHOSTNAME';" | mysql ${MYSQLOPTS} >/dev/null 2>&1
-				PREV_USER="$u"
-				PREV_PASS="$p"
+		if [[ "$?" != '0' ]]; then
+			MULTIDB_ERROR="unable to create DATABASE = $db"
+		elif [[ -z "$u" ]]; then
+			# database only entry: no MySQL user to create or grant
+			echo ""
+			cecho "---------------------------------" $boldgreen
+			cecho "Ok: MySQL user: skipped MySQL database: $db created successfully" $boldyellow
+			echo
+			continue
+		elif [[ -z "$p" ]]; then
+			MULTIDB_ERROR="no password for MySQL USER = $u, MySQL database $db not granted"
+		elif [[ "$PREV_USER" = "$u" && "$PREV_PASS" != "$p" ]]; then
+			# never change the password of a MySQL user this run already created
+			MULTIDB_ERROR="MySQL USER = $u is listed with a different password, MySQL database $db not granted"
+		elif [[ "$PREV_USER" != "$u" ]]; then
+			echo "CREATE USER '$u'@'$MYSQLHOSTNAME' IDENTIFIED BY '$p';" | mysql ${MYSQLOPTS} >/dev/null 2>&1
+			if [[ "$?" != '0' ]]; then
+				MULTIDB_ERROR="unable to create MySQL USER = $u"
 			else
-				# if PREV_USER not equal to $u AND PREV_PASS not equal to $p
-				echo "GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$db\`.* TO '$u'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$u'@'$MYSQLHOSTNAME';" | mysql ${MYSQLOPTS} >/dev/null 2>&1
 				PREV_USER="$u"
 				PREV_PASS="$p"
 			fi
-		elif [[ "$DBCHECK" = '0' && "$USERCHECK" != '0' ]]; then
-			cecho "Error: unable to create MySQL USER = $u with PASSWORD = $p" $boldgreen
-			USERCHECK=1
 		fi
-
-		ERROR=$(echo "$DBCHECK+$USERCHECK"|bc)
-		if [[ "$ERROR" != '0' ]]; then
-			# echo ""
+		if [[ -z "$MULTIDB_ERROR" ]]; then
+			echo "GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$db\`.* TO '$u'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$u'@'$MYSQLHOSTNAME';" | mysql ${MYSQLOPTS} >/dev/null 2>&1
+			if [[ "$?" != '0' ]]; then
+				MULTIDB_ERROR="unable to grant MySQL database $db to MySQL USER = $u"
+			fi
+		fi
+		if [[ -n "$MULTIDB_ERROR" ]]; then
+			cecho "Error: $MULTIDB_ERROR" $boldgreen
 			cecho "Error: $0 multidb run was unsuccessful" $boldgreen
 			echo
-		else 
+		else
 			echo ""
-			if [[ -z "$u" && -z "$p" ]]; then
-				cecho "---------------------------------" $boldgreen
-				cecho "Ok: MySQL user: skipped MySQL database: $db created successfully" $boldyellow
-			else
-				cecho "---------------------------------" $boldgreen
-				cecho "Ok: MySQL user: $u MySQL database: $db created successfully" $boldyellow
-			fi
+			cecho "---------------------------------" $boldgreen
+			cecho "Ok: MySQL user: $u MySQL database: $db created successfully" $boldyellow
 			echo
 		fi
 	done
@@ -214,7 +192,7 @@ createuserglobal() {
 	read -ep " Enter new MySQL username you want to create: " globalnewmysqluser
 	read -ep " Enter new MySQL username's password: " globalnewmysqluserpass
 
-	mysql ${MYSQLOPTS} -e "CREATE USER '$globalnewmysqluser'@'$MYSQLHOSTNAME' IDENTIFIED BY '$globalnewmysqluserpass';" >/dev/null 2>&1
+	echo "CREATE USER '$globalnewmysqluser'@'$MYSQLHOSTNAME' IDENTIFIED BY '$globalnewmysqluserpass';" | mysql ${MYSQLOPTS} >/dev/null 2>&1
 	GLOBALUSERCHECK=$?
 	if [[ "$GLOBALUSERCHECK" = '0' ]]; then
 		mysql ${MYSQLOPTS} -e "GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON *.* TO '$globalnewmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$globalnewmysqluser'@'$MYSQLHOSTNAME';"
@@ -222,7 +200,7 @@ createuserglobal() {
 		cecho "Ok: MySQL global user: $globalnewmysqluser created successfully" $boldyellow
 		echo
 	else
-			cecho "Error: unable to create MySQL USER = $u with PASSWORD = $p" $boldgreen
+			cecho "Error: unable to create MySQL USER = $globalnewmysqluser" $boldgreen
 			# GLOBALUSERCHECK=1
 	fi
 }
@@ -416,7 +394,7 @@ read -ep " Enter MySQL username's new password to change to: " changenewmysqlpas
 
 if [[ "$rootset" = [yY] ]]; then
 
-mysql ${MYSQLOPTS} -e "set password for '$changemysqluserpass'@'$MYSQLHOSTNAME' = password('$changenewmysqlpass');"
+echo "set password for '$changemysqluserpass'@'$MYSQLHOSTNAME' = password('$changenewmysqlpass');" | mysql ${MYSQLOPTS}
 
 ERROR=$?
 	if [[ "$ERROR" != '0' ]]; then
@@ -431,7 +409,7 @@ ERROR=$?
 
 else
 
-mysql -e "set password for '$changemysqluserpass'@'$MYSQLHOSTNAME' = password('$changenewmysqlpass');"
+echo "set password for '$changemysqluserpass'@'$MYSQLHOSTNAME' = password('$changenewmysqlpass');" | mysql
 
 ERROR=$?
 	if [[ "$ERROR" != '0' ]]; then
