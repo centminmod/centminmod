@@ -199,7 +199,16 @@ elif [[ "$MDB_COUNTRY" = 'CN' ]]; then
     echo "rpm --import https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY"
     rpm --import https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY
 else
-    MDB_MIRROR_BASEURL='https://yum.mariadb.org'
+    # yum/rpm.mariadb.org redirect to mirror.mariadb.org, which can pick a
+    # mirror that refuses yum (HTTP 403), so try a fixed mirror first
+    MDB_MIRROR_BASEURL='https://mirror.rackspace.com/mariadb/yum'
+    MDB_REPOMD_URL="${MDB_MIRROR_BASEURL}/${MDB_REPO_DIR}/repodata/repomd.xml"
+    curl -sL "$MDB_REPOMD_URL" -o repomd.xml
+    MDB_REPOMD_URL_CHECK=$(xmllint --format repomd.xml >/dev/null 2>&1 ; echo $?)
+    rm -f repomd.xml
+    if [[ "$MDB_REPOMD_URL_CHECK" -ne '0' ]]; then
+        MDB_MIRROR_BASEURL='https://yum.mariadb.org'
+    fi
     echo "rpm --import ${MDB_MIRROR_BASEURL}/RPM-GPG-KEY-MariaDB"
     rpm --import "${MDB_MIRROR_BASEURL}/RPM-GPG-KEY-MariaDB"
     # https://mariadb.com/kb/en/gpg/#rpm-source-key-pre-2023
