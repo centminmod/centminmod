@@ -20,15 +20,15 @@
 # variables
 #############
 DT=`date +"%d%m%y-%H%M%S"`
-# IP lists that restoredata adds back go in the root-only /etc/csf-backups, never in
-# /tmp, where a local user could pre-create them and add IPs to csf.allow/csf.deny
+# restoredata adds back csf.allow, csf.deny and ignore list entries from the backups in
+# the root-only /etc/csf-backups, never from /tmp, where a local user could pre-create
+# a list and add IPs to csf.allow/csf.deny
 CSF_TEMPIPS="/etc/csf-backups/csf-tempips-${DT}.txt"
-CSF_ALLOWIPS="/etc/csf-backups/csf-allowips-${DT}.txt"
-CSF_DENYIPS="/etc/csf-backups/csf-denyips-${DT}.txt"
 CENTMINLOGDIR='/root/centminlogs'
 DIR_TMP='/svr-setup'
 RESTORE_DENYIPS='y'
 RESTORE_ALLOWIPS='y'
+RESTORE_IGNORELISTS='y'
 FIREWALLD_DISABLE='y'
 CMSDEBUG='n'
 FORCE_IPVFOUR='y' # curl/wget commands through script force IPv4
@@ -574,10 +574,20 @@ backupdata() {
     cp -a /etc/csf/csf.signore /etc/csf-backups/csf.signore-${DT}
     echo "cp -a /etc/csf/csf.suignore /etc/csf-backups/csf.suignore-${DT}"
     cp -a /etc/csf/csf.suignore /etc/csf-backups/csf.suignore-${DT}
+    echo "cp -a /etc/csf/csf.pignore /etc/csf-backups/csf.pignore-${DT}"
+    cp -a /etc/csf/csf.pignore /etc/csf-backups/csf.pignore-${DT}
+    if [ -f /etc/csf/csf.conf-tweakbak ]; then
+        echo "cp -a /etc/csf/csf.conf-tweakbak /etc/csf-backups/csf.conf-tweakbak-${DT}"
+        cp -a /etc/csf/csf.conf-tweakbak /etc/csf-backups/csf.conf-tweakbak-${DT}
+    fi
     echo "cp -a /usr/local/csf/tpl /etc/csf-backups/tpl-${DT}"
     cp -a /usr/local/csf/tpl /etc/csf-backups/tpl-${DT}
     echo "cp -a /usr/local/csf/profiles /etc/csf-backups/profiles-${DT}"
     cp -a /usr/local/csf/profiles/ /etc/csf-backups/profiles-${DT}
+    if [ -d /var/lib/csf/backup ]; then
+        echo "cp -a /var/lib/csf/backup /etc/csf-backups/profile-backups-${DT}"
+        cp -a /var/lib/csf/backup /etc/csf-backups/profile-backups-${DT}
+    fi
 
     echo
     echo "file backups at /etc/csf-backups"
@@ -588,18 +598,6 @@ backupdata() {
     # echo "---------------------------------------------------------------------"
     # echo "backup temp ips ban to $CSF_TEMPIPS"
     (umask 077; csf -t | awk '/DENY  / {print $2}' > "$CSF_TEMPIPS")
-
-    # backup allowed ip whitelist
-    # echo
-    # echo "---------------------------------------------------------------------"
-    # echo "backup whitelisted ips to $CSF_ALLOWIPS"
-    (umask 077; awk '/\ #\ / {print $1}' /etc/csf/csf.allow > "$CSF_ALLOWIPS")
-
-    # backup denied ip ban list
-    # echo
-    # echo "---------------------------------------------------------------------"
-    # echo "backup denied ips to $CSF_DENYIPS"
-    (umask 077; awk '/\ #\ / {print $1}' /etc/csf/csf.deny > "$CSF_DENYIPS")
 
     echo
     echo "---------------------------------------------------------------------"
@@ -613,6 +611,48 @@ backupdata() {
     UDP_OUTBACKUP=$(awk '/^UDP_OUT/ {print $3}' /etc/csf/csf.conf)
     UDP6_INBACKUP=$(awk '/^UDP6_IN/ {print $3}' /etc/csf/csf.conf)
     UDP6_OUTBACKUP=$(awk '/^UDP6_OUT/ {print $3}' /etc/csf/csf.conf)
+    PORTFLOODBACKUP=$(awk '/^PORTFLOOD =/ {print $3}' /etc/csf/csf.conf)
+}
+
+csf_merge_list() {
+    # add back the entries of /etc/csf/$1 from its backup that the reinstalled CSF Firewall
+    # file does not have, whole lines with their comments. IP lists ($2 = ip) match entries
+    # by IP or Include path as comments differ, other lists match whole lines.
+    local list="/etc/csf/$1"
+    local backup="/etc/csf-backups/$1-${DT}"
+    local missing="/etc/csf-backups/$1-missing-${DT}"
+    if [[ ! -f "$backup" || ! -f "$list" ]]; then
+        return
+    fi
+    (umask 077; awk -v bykey="$2" '
+        function entry(  s) {
+            if (bykey == "ip") return ($1 == "Include") ? $1 " " $2 : $1
+            s = $0; gsub(/^[ \t]+|[ \t]+$/, "", s); return s
+        }
+        $1 ~ /^#/ || NF == 0 { next }
+        FILENAME == ARGV[1] { seen[entry()] = 1; next }
+        !seen[entry()]++' "$list" "$backup" > "$missing")
+    if [ -s "$missing" ]; then
+        echo "restore $(wc -l < "$missing") entries to $list from $backup"
+        cat "$missing" >> "$list"
+    fi
+    rm -f "$missing"
+}
+
+csf_restore_missing() {
+    # copy back files from backup directory $1 that directory $2 of the reinstalled
+    # CSF Firewall does not have, never replacing the new files
+    local f
+    if [ ! -d "$1" ]; then
+        return
+    fi
+    mkdir -p "$2"
+    for f in "$1"/*; do
+        if [[ -e "$f" && ! -e "$2/${f##*/}" ]]; then
+            echo "restore $2/${f##*/}"
+            cp -a "$f" "$2/"
+        fi
+    done
 }
 
 csf_installer() {
@@ -667,12 +707,28 @@ restoredata() {
     sed -i "s|^UDP_OUT = .*|UDP_OUT = $UDP_OUTBACKUP|" /etc/csf/csf.conf
     sed -i "s|^UDP6_IN = .*|UDP6_IN = $UDP6_INBACKUP|" /etc/csf/csf.conf
     sed -i "s|^UDP6_OUT = .*|UDP6_OUT = $UDP6_OUTBACKUP|" /etc/csf/csf.conf
+    # PORTFLOOD is set when pure-ftpd is installed, not by csfinstalls
+    if [ -n "$PORTFLOODBACKUP" ]; then
+        sed -i "s|^PORTFLOOD = .*|PORTFLOOD = $PORTFLOODBACKUP|" /etc/csf/csf.conf
+    fi
     if [[ "$RESTORE_DENYIPS" = [yY] ]]; then
-        cat "$CSF_DENYIPS" >> /etc/csf/csf.deny
+        csf_merge_list csf.deny ip
     fi
     if [[ "$RESTORE_ALLOWIPS" = [yY] ]]; then
-        cat "$CSF_ALLOWIPS" >> /etc/csf/csf.allow
+        csf_merge_list csf.allow ip
     fi
+    if [[ "$RESTORE_IGNORELISTS" = [yY] ]]; then
+        csf_merge_list csf.ignore ip
+        for l in csf.pignore csf.fignore csf.mignore csf.rignore csf.signore csf.suignore; do
+            csf_merge_list "$l"
+        done
+    fi
+    if [[ -f "/etc/csf-backups/csf.conf-tweakbak-${DT}" && ! -f /etc/csf/csf.conf-tweakbak ]]; then
+        cp -a "/etc/csf-backups/csf.conf-tweakbak-${DT}" /etc/csf/csf.conf-tweakbak
+    fi
+    # custom CSF profiles and csf --profile backup snapshots
+    csf_restore_missing "/etc/csf-backups/profiles-${DT}" /usr/local/csf/profiles
+    csf_restore_missing "/etc/csf-backups/profile-backups-${DT}" /var/lib/csf/backup
 
     echo
     echo "---------------------------------------------------------------------"
@@ -729,6 +785,12 @@ restoredata() {
     echo
     echo "---------------------------------------------------------------------"
     echo "RESTORE_ALLOWPS is disabled skipped restore of allow ips"
+    echo "---------------------------------------------------------------------"
+    fi
+    if [[ "$RESTORE_IGNORELISTS" != [yY] ]]; then
+    echo
+    echo "---------------------------------------------------------------------"
+    echo "RESTORE_IGNORELISTS is disabled skipped restore of ignore lists"
     echo "---------------------------------------------------------------------"
     fi
     echo
@@ -842,7 +904,7 @@ additional_blocks() {
 
 cleanup() {
     echo "cleaning up temp files"
-    rm -f "$CSF_TEMPIPS" "$CSF_ALLOWIPS" "$CSF_DENYIPS"
+    rm -f "$CSF_TEMPIPS"
 }
 
 trap cleanup SIGHUP SIGINT SIGTERM
