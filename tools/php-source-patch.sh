@@ -34,7 +34,11 @@
 #     --patch-dir DIR    patches/php of a Centmin Mod checkout or release bundle
 #                        (default: the checkout or bundle this script is in)
 #     --inc FILE         php_patch.inc (default: inc/php_patch.inc beside patches/)
-#     --os OS            other, el7, el8, el9 or el10 (default: detected)
+#     --os OS            other, el7, el8, el9 or el10 (default: detected).
+#                        el7 PHP 8.4+: php_patches() also edits pdo_sqlite.c and
+#                        ffi.c in place with sed (php_el7_src_shims), which this
+#                        script does not do: --src on such a tree stops (exit 2)
+#                        and --list/--manifest do not show those edits
 #     --set NAME=y|n     PHP_PATCH, PHP_MYSQLND_PATCH_FIX, FPM_WAKEUP_PATCH or
 #                        PHP_PATCH_OPENSSL_THREE. Defaults are Centmin Mod's,
 #                        then /etc/centminmod/custom_config.inc when this runs
