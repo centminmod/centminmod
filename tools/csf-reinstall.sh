@@ -68,6 +68,21 @@ else
     echo "/usr/local/src/centminmod/tools"
     exit
 fi
+# csfinstalls and csftweaks also call sar_call (centmin.sh) and functions from
+# inc/cpcheck.inc; csf_loadalert copies ${SCRIPT_DIR}/config/csf/load.sh
+if [ -f ../inc/cpcheck.inc ]; then
+  . ../inc/cpcheck.inc
+else
+    echo "can not find ../inc/cpcheck.inc"
+    echo "$0 needs to be ran from"
+    echo "/usr/local/src/centminmod/tools"
+    exit 1
+fi
+SCRIPT_DIR=$(readlink -f ..)
+SARCALL='/usr/lib64/sa/sa1'
+sar_call() {
+  $SARCALL 1 1
+}
 NOTICE='y'
 ###############################################################
 # Setup Colours
@@ -534,6 +549,11 @@ cmservice() {
       if [[ "$CMSDEBUG" = [nN] ]]; then
         systemctl "$action" "${servicename}.service"
       fi
+    else
+      echo "systemctl $action ${servicename}.service"
+      if [[ "$CMSDEBUG" = [nN] ]]; then
+        systemctl "$action" "${servicename}.service"
+      fi
     fi
   fi
 }
@@ -631,6 +651,35 @@ backupdata() {
     UDP_OUTBACKUP=$(awk '/^UDP_OUT/ {print $3}' /etc/csf/csf.conf)
     UDP6_INBACKUP=$(awk '/^UDP6_IN/ {print $3}' /etc/csf/csf.conf)
     UDP6_OUTBACKUP=$(awk '/^UDP6_OUT/ {print $3}' /etc/csf/csf.conf)
+}
+
+csf_installer() {
+    # csfinstalls runs $DIR_TMP/csf/install.sh, but a finished Centmin Mod install
+    # removes that directory and keeps only $DIR_TMP/csf.tgz, so extract csf.tgz
+    # again: the download a Centmin Mod install uses, else the local csf.tgz.
+    # CSF Firewall is never uninstalled unless install.sh is in place.
+    local csf_link='https://download.centminmod.com/csf.tgz'
+    local ipv=''
+    if [[ "$FORCE_IPVFOUR" = [yY] ]]; then
+        ipv='4'
+    fi
+    cd "$DIR_TMP" || return 1
+    echo "download $csf_link"
+    if curl -${ipv}sfL --connect-timeout 15 --max-time 300 -o csf.tgz.download "$csf_link" && tar -tzf csf.tgz.download >/dev/null 2>&1; then
+        mv -f csf.tgz.download csf.tgz
+    else
+        rm -f csf.tgz.download
+        echo "download failed, using $DIR_TMP/csf.tgz if it is valid"
+    fi
+    if [ -s csf.tgz ] && tar -tzf csf.tgz >/dev/null 2>&1; then
+        rm -rf "$DIR_TMP/csf"
+        tar xzf csf.tgz
+    fi
+    if [ ! -f "$DIR_TMP/csf/install.sh" ]; then
+        echo "Error: no CSF Firewall installer at $DIR_TMP/csf/install.sh"
+        echo "CSF Firewall has not been uninstalled"
+        return 1
+    fi
 }
 
 delcsf() {
@@ -837,9 +886,15 @@ cleanup() {
 trap cleanup SIGHUP SIGINT SIGTERM
 ######################################################
 {
+csf_installer || exit 1
 backupdata
 delcsf
 csfinstalls
+if [[ ! -x /usr/sbin/csf || ! -f /etc/csf/csf.conf ]]; then
+    echo
+    echo "Error: CSF Firewall reinstall failed, backups are in /etc/csf-backups"
+    exit 1
+fi
     echo
     echo "---------------------------------------------------------------------"
     echo "CSF Firewall reinstalled"
@@ -849,7 +904,9 @@ restoredata
 additional_blocks
 cleanup
 } 2>&1 | tee "${CENTMINLOGDIR}/csf-reinstall_${DT}.log"
+CSF_REINSTALL_STATUS=${PIPESTATUS[0]}
 echo
 echo "---------------------------------------------------------------------"
 echo "saved log: ${CENTMINLOGDIR}/csf-reinstall_${DT}.log"
 echo "---------------------------------------------------------------------"
+exit "$CSF_REINSTALL_STATUS"
