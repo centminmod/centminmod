@@ -66,6 +66,36 @@ php_patch_news_only_reject() {
   [[ "$news_reject" = 'y' ]]
 }
 
+# CentOS 7 compat shims for PHP 8.4+ sources (content-based, so each one stops
+# applying once upstream changes the code):
+# - ext/pdo_sqlite/pdo_sqlite.c: Pdo\Sqlite::loadExtension() uses
+#   SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION (SQLite 3.13+) while configure accepts
+#   SQLite 3.7.17; without the constant, use sqlite3_enable_load_extension() as
+#   ext/sqlite3 does
+# - ext/ffi/ffi.c: glibc 2.17 bits/string2.h makes strncmp() a 3-argument macro
+#   when optimizing, so strncmp(p, ZEND_STRL("...")) fails to build; (strncmp)
+#   calls the function instead
+php_el7_src_shims() {
+  local src="$1" f calls fixed
+  f="${src}/ext/pdo_sqlite/pdo_sqlite.c"
+  if [[ -f "$f" ]] && grep -q 'SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION' "$f" && ! grep -q '#ifdef SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION' "$f"; then
+    calls=$(grep -cE '^[[:space:]]*sqlite3_db_config\(sqlite_handle, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, [01], NULL\);' "$f")
+    sed -i -E 's/^([[:space:]]*)sqlite3_db_config\(sqlite_handle, SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, ([01]), NULL\);/#ifdef SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION\n&\n#else\n\1sqlite3_enable_load_extension(sqlite_handle, \2);\n#endif/' "$f"
+    fixed=$(grep -c 'sqlite3_enable_load_extension(sqlite_handle' "$f")
+    if [[ "$calls" -gt 0 && "$fixed" -eq "$calls" ]]; then
+      echo "Applied CentOS 7 pdo_sqlite SQLite 3.7.17 shim (${calls} calls)."
+    else
+      echo "Warning: pdo_sqlite.c load extension calls not in the expected form, SQLite 3.7.17 shim not applied."
+    fi
+  fi
+  f="${src}/ext/ffi/ffi.c"
+  if [[ -f "$f" ]] && grep -qE '\bstrncmp\([A-Za-z_][A-Za-z0-9_]*, ZEND_STRL\(' "$f"; then
+    calls=$(grep -cE '\bstrncmp\([A-Za-z_][A-Za-z0-9_]*, ZEND_STRL\(' "$f")
+    sed -i -E 's/\bstrncmp\(([A-Za-z_][A-Za-z0-9_]*), ZEND_STRL\(/(strncmp)(\1, ZEND_STRL(/g' "$f"
+    echo "Applied CentOS 7 ffi strncmp macro shim (${calls} lines)."
+  fi
+}
+
 php_patches() {
   {
   if [[ "$PHP_PATCH" = [yY] ]]; then
@@ -1562,6 +1592,8 @@ php_patches() {
 
       rm -f "$patch_target"
     fi
+
+    php_el7_src_shims "${DIR_TMP}/php-${C7_OPENSSL_PHP_VERSION}"
   fi
 
   # backport PHP 8.0 OpenSSL 3 compatibility for PHP 7.4
