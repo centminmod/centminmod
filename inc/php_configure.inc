@@ -230,12 +230,12 @@ check_libzip_openssl_dependency() {
 
 # ------------------------------------------------------------------
 # Function : compile_custom_curl
-# Purpose  : Build & install cURL 8.23.0 (8.17.0 with OpenSSL 1.1.1 or older) in /opt/curl_php when
+# Purpose  : Build & install cURL 8.24.0 (8.17.0 with OpenSSL 1.1.1 or older) in /opt/curl_php when
 #            PHP_CUSTOM_CURL='y' is set.  Leaves system curl untouched.
 # ------------------------------------------------------------------
 compile_custom_curl() {
     local ORIG_DIR=$(pwd)
-    local CURL_VER="8.23.0"
+    local CURL_VER="8.24.0"
     # curl 8.18.0+ requires OpenSSL 3.0+, builds against OpenSSL 1.1.1 or older use this version
     local CURL_VER_OSSL11="8.17.0"
     local CURL_PREFIX="/opt/curl_php"
