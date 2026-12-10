@@ -280,8 +280,9 @@ parse_payload() {
   PARSE_JSON="$(printf '%s\n' "$payload" | awk 'NR>1')"
   PARSE_STATUS="$(printf '%s' "$PARSE_JSON" | awk -F'"' '/"final_status"/ {print $4; exit}')"
   PARSE_KERNEL="$(printf '%s' "$PARSE_JSON" | awk -F'"' '/"running_kernel_full"/ {print $4; exit}')"
-  # "hidden" = the check does not apply to this host (e.g. CVE-2026-99362
-  # with no NFS server in use); it is left out of the dmotd and full-run output.
+  # "hidden" = the check does not apply to this host (CVE-2026-99362 with no
+  # NFS server in use) or no fix exists for it yet (CVE-2026-143532); it is
+  # left out of the dmotd and full-run output and the run's exit code.
   PARSE_DISPLAY="$(printf '%s' "$PARSE_JSON" | awk -F'"' '/"display"/ {print $4; exit}')"
   [ -z "$PARSE_STATUS" ] && case "${PARSE_EXIT:-3}" in
     0) PARSE_STATUS="patched" ;;
@@ -412,9 +413,10 @@ do_one_check_full() {
     payload="$(run_check_cached "$cve_id" "$check_path")"
     parse_payload "$payload"
     # dmotd consumers (compact tally, silent mode, Pushover) skip hidden
-    # checks, the same as the banner lines; plain --json keeps them.
+    # checks, the same as the banner lines; plain --json keeps them (do_run
+    # leaves them out of its exit code).
     if [ "$DMOTD_MODE" -eq 1 ] && [ "$PARSE_DISPLAY" = "hidden" ]; then
-      return "${PARSE_EXIT:-0}"
+      return 0
     fi
     if [ -n "$PARSE_JSON" ]; then
       printf '%s\n' "$PARSE_JSON"
@@ -450,7 +452,7 @@ do_one_check_dmotd() {
 
   payload="$(run_check_cached "$cve_id" "$check_path")"
   parse_payload "$payload"
-  [ "$PARSE_DISPLAY" = "hidden" ] && return "${PARSE_EXIT:-0}"
+  [ "$PARSE_DISPLAY" = "hidden" ] && return 0
 
   local extra=""
   case "$CMSEC_KERNEL_TRACK" in
@@ -526,8 +528,13 @@ do_run() {
     if [ "$JSON_OUT" -ne 1 ]; then
       header "===== cmsec: $cve_id ====="
     fi
+    # Reset so a value parsed for an earlier check is never read for this one.
+    PARSE_DISPLAY=""
     do_one_check_full "$cve_id"
     rc=$?
+    # A hidden result's document stays in plain --json output, but it does not
+    # set the run's exit code (`cmsec check <id>` still returns the check's).
+    [ "$JSON_OUT" -eq 1 ] && [ "$PARSE_DISPLAY" = "hidden" ] && continue
     case "$rc" in
       1) exit_aggregate=1 ;;
       # rc=2 is a usage / resolve failure (e.g. check-*.sh present in checks/
