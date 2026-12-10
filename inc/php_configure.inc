@@ -98,6 +98,46 @@ php_customssl_openssl_ensure() {
 }
 
 # ------------------------------------------------------------------
+# Function : php_el7_zlib_ensure
+# Purpose  : PHP 8.4+ configure needs zlib >= 1.2.11 (ext/zlib, gd, mysqlnd)
+#            but CentOS 7 zlib-devel is 1.2.7. Build the NGINX_ZLIBVER zlib in
+#            /opt/zlib_php and point PHP's zlib checks at it with an rpath, so
+#            php-fpm loads that libz. The system zlib is left untouched.
+# ------------------------------------------------------------------
+php_el7_zlib_ensure() {
+    local prefix='/opt/zlib_php' saved_pwd builddir pcver
+    if [[ "$CENTOS_SEVEN" != '7' || "$PHPVER_ID" -lt '80400' ]]; then
+        # drop the exports of a PHP 8.4+ build earlier in this run
+        if [[ "$ZLIB_LIBS" = *"${prefix}/lib"* ]]; then
+            unset ZLIB_CFLAGS ZLIB_LIBS
+        fi
+        return 0
+    fi
+    pcver=$(awk '/^Version:/ {print $2}' "${prefix}/lib/pkgconfig/zlib.pc" 2>/dev/null)
+    if [[ "$pcver" != "$NGINX_ZLIBVER" || ! -e "${prefix}/lib/libz.so.1" ]]; then
+        echo "PHP ${PHPVER_ID} on CentOS 7: building zlib ${NGINX_ZLIBVER} in ${prefix} (system zlib is too old)"
+        saved_pwd="$(pwd)"
+        builddir="${DIR_TMP}/zlib-php-build"
+        nginxzlibtarball || return 1
+        rm -rf "$builddir"
+        mkdir -p "$builddir"
+        if ! tar xzf "${DIR_TMP}/${NGX_ZLIBLINKFILE}" -C "$builddir" || ! cd "${builddir}/zlib-${NGINX_ZLIBVER}"; then
+            cd "$saved_pwd"
+            return 1
+        fi
+        # gnu99: under the GCC 4.8 default (gnu90) zlib 1.4 builds gzprintf() as an error stub
+        if ! { CFLAGS='-O3 -std=gnu99' LDFLAGS='' ./configure --prefix="$prefix" && make${MAKETHREADS} && make install; }; then
+            cd "$saved_pwd"
+            return 1
+        fi
+        cd "$saved_pwd" || return 1
+    fi
+    export ZLIB_CFLAGS="-I${prefix}/include"
+    export ZLIB_LIBS="-L${prefix}/lib -Wl,-rpath,${prefix}/lib -lz"
+    echo "PHP zlib: ZLIB_CFLAGS='${ZLIB_CFLAGS}' ZLIB_LIBS='${ZLIB_LIBS}'"
+}
+
+# ------------------------------------------------------------------
 # Function : check_libzip_openssl_dependency
 # Purpose  : Detect libzip compiled against OpenSSL 1.0.2 on CentOS 7
 #            and force rebuild with custom OpenSSL 1.1.1w
@@ -1260,6 +1300,11 @@ fi
 
 if ! php_customssl_openssl_ensure; then
   echo "ERROR: OpenSSL ${OPENSSL_VERSION} for PHP_CUSTOMSSL could not be built in ${OPENSSL_CUSTOMPATH}" >&2
+  return 1
+fi
+
+if ! php_el7_zlib_ensure; then
+  echo "ERROR: zlib ${NGINX_ZLIBVER} for PHP ${PHPVER_ID} could not be built in /opt/zlib_php" >&2
   return 1
 fi
 
