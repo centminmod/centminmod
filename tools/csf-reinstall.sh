@@ -20,6 +20,11 @@
 # variables
 #############
 DT=`date +"%d%m%y-%H%M%S"`
+# IP lists that restoredata adds back go in the root-only /etc/csf-backups, never in
+# /tmp, where a local user could pre-create them and add IPs to csf.allow/csf.deny
+CSF_TEMPIPS="/etc/csf-backups/csf-tempips-${DT}.txt"
+CSF_ALLOWIPS="/etc/csf-backups/csf-allowips-${DT}.txt"
+CSF_DENYIPS="/etc/csf-backups/csf-denyips-${DT}.txt"
 CENTMINLOGDIR='/root/centminlogs'
 DIR_TMP='/svr-setup'
 RESTORE_DENYIPS='y'
@@ -568,6 +573,7 @@ backupdata() {
     echo "---------------------------------------------------------------------"
     echo "create /etc/csf-backups directory"
     mkdir -p /etc/csf-backups
+    chmod 0700 /etc/csf-backups
     echo "cp -a /etc/csf/csf.conf /etc/csf-backups/csf.conf-${DT}"
     cp -a /etc/csf/csf.conf /etc/csf-backups/csf.conf-${DT}
     echo "cp -a /etc/csf/csf.allow /etc/csf-backups/csf.allow-${DT}"
@@ -598,20 +604,20 @@ backupdata() {
     # backup temp ip bans
     # echo
     # echo "---------------------------------------------------------------------"
-    # echo "backup temp ips ban to /tmp/csf-tempips.txt"
-    csf -t | awk '/DENY  / {print $2}' > /tmp/csf-tempips.txt
+    # echo "backup temp ips ban to $CSF_TEMPIPS"
+    (umask 077; csf -t | awk '/DENY  / {print $2}' > "$CSF_TEMPIPS")
 
     # backup allowed ip whitelist
     # echo
     # echo "---------------------------------------------------------------------"
-    # echo "backup whitelisted ips to /tmp/csf-allowips.txt"
-    awk '/\ #\ / {print $1}' /etc/csf/csf.allow > /tmp/csf-allowips.txt
+    # echo "backup whitelisted ips to $CSF_ALLOWIPS"
+    (umask 077; awk '/\ #\ / {print $1}' /etc/csf/csf.allow > "$CSF_ALLOWIPS")
 
     # backup denied ip ban list
     # echo
     # echo "---------------------------------------------------------------------"
-    # echo "backup denied ips to /tmp/csf-denyips.txt"
-    awk '/\ #\ / {print $1}' /etc/csf/csf.deny > /tmp/csf-denyips.txt
+    # echo "backup denied ips to $CSF_DENYIPS"
+    (umask 077; awk '/\ #\ / {print $1}' /etc/csf/csf.deny > "$CSF_DENYIPS")
 
     echo
     echo "---------------------------------------------------------------------"
@@ -651,10 +657,10 @@ restoredata() {
     sed -i "s|^UDP6_IN = .*|UDP6_IN = $UDP6_INBACKUP|" /etc/csf/csf.conf
     sed -i "s|^UDP6_OUT = .*|UDP6_OUT = $UDP6_OUTBACKUP|" /etc/csf/csf.conf
     if [[ "$RESTORE_DENYIPS" = [yY] ]]; then
-        cat /tmp/csf-denyips.txt >> /etc/csf/csf.deny
+        cat "$CSF_DENYIPS" >> /etc/csf/csf.deny
     fi
     if [[ "$RESTORE_ALLOWIPS" = [yY] ]]; then
-        cat /tmp/csf-allowips.txt >> /etc/csf/csf.allow
+        cat "$CSF_ALLOWIPS" >> /etc/csf/csf.allow
     fi
 
     echo
@@ -825,9 +831,7 @@ additional_blocks() {
 
 cleanup() {
     echo "cleaning up temp files"
-    rm -rf /tmp/csf-tempips.txt
-    rm -rf /tmp/csf-allowips.txt
-    rm -rf /tmp/csf-denyips.txt
+    rm -f "$CSF_TEMPIPS" "$CSF_ALLOWIPS" "$CSF_DENYIPS"
 }
 
 trap cleanup SIGHUP SIGINT SIGTERM

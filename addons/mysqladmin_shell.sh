@@ -205,14 +205,13 @@ if [[ "$dbfile" = [xX] || -z "$dbfile" ]]; then
 fi
 
 if [[ "$rootset" = [yY] && -f "$dbfile" ]]; then
+	# the previous entry's MySQL user and pass stay in shell variables for the whole loop,
+	# never in a fixed /tmp file that any local user could read or pre-create
+	local PREV_USER='' PREV_PASS=''
 	sort -k2 $dbfile | while read -r db u p; do
 		echo "CREATE DATABASE \`$db\`;" | ${ALIAS_MYSQL} ${MYSQLOPTS} >/dev/null 2>&1
 		DBCHECK=$?
 		if [[ "$DBCHECK" = '0' ]]; then
-			if [ -f /tmp/mysqladminshell_userpass.txt ]; then
-				PREV_USER=$(awk '{print $1}' /tmp/mysqladminshell_userpass.txt)
-				PREV_PASS=$(awk '{print $2}' /tmp/mysqladminshell_userpass.txt)
-			fi
 			if [[ "$PREV_USER" != "$u" && "$PREV_PASS" != "$p" ]]; then
 				# if PREV_USER not equal to $u AND PREV_PASS not equal to $p
 				# then it's not the same mysql username and pass so create the
@@ -240,10 +239,6 @@ if [[ "$rootset" = [yY] && -f "$dbfile" ]]; then
 			USERCHECK=1
 		fi
 		if [[ "$USERCHECK" = '0' ]]; then
-			if [ -f /tmp/mysqladminshell_userpass.txt ]; then
-				PREV_USER=$(awk '{print $1}' /tmp/mysqladminshell_userpass.txt)
-				PREV_PASS=$(awk '{print $2}' /tmp/mysqladminshell_userpass.txt)
-			fi
 			if [[ "$PREV_USER" = "$u" && "$PREV_PASS" = "$p" ]]; then
 				# if PREV_USER equal to $u AND PREV_PASS equal to $p
 				# then it's same mysql username and pass so add database
@@ -252,11 +247,13 @@ if [[ "$rootset" = [yY] && -f "$dbfile" ]]; then
 			elif [[ "$PREV_USER" != "$u" && "$PREV_PASS" = "$p" ]]; then
 				# if PREV_USER not equal to $u AND PREV_PASS equal to $p
 				echo "GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$db\`.* TO '$u'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$u'@'$MYSQLHOSTNAME';" | ${ALIAS_MYSQL} ${MYSQLOPTS} >/dev/null 2>&1
-				echo "$u $p" > /tmp/mysqladminshell_userpass.txt
+				PREV_USER="$u"
+				PREV_PASS="$p"
 			else
 				# if PREV_USER not equal to $u AND PREV_PASS not equal to $p
 				echo "GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$db\`.* TO '$u'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$u'@'$MYSQLHOSTNAME';" | ${ALIAS_MYSQL} ${MYSQLOPTS} >/dev/null 2>&1
-				echo "$u $p" > /tmp/mysqladminshell_userpass.txt
+				PREV_USER="$u"
+				PREV_PASS="$p"
 			fi
 		elif [[ "$DBCHECK" = '0' && "$USERCHECK" != '0' ]]; then
 			cecho "Error: unable to create MySQL USER = $u with PASSWORD = $p" $boldgreen
@@ -280,7 +277,8 @@ if [[ "$rootset" = [yY] && -f "$dbfile" ]]; then
 			echo
 		fi
 	done
-	rm -rf /tmp/mysqladminshell_userpass.txt
+	# remove a credentials file that older versions left in /tmp
+	rm -f /tmp/mysqladminshell_userpass.txt
 fi
 }
 
