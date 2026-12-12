@@ -1056,7 +1056,7 @@ mysql_backup() {
       if [[ "$mode" = 'all' ]]; then
         mysqlbackup_binlog_filename=$($MYSQL_CMD_PREFIX -e "SHOW MASTER LOGS;" | grep "mysql-bin" | awk '{print $1}' | xargs)
         startpos=$(awk -F ',' '{print $2}' $MASTERINFO_LOG_FILE)
-        echo "mysqlbinlog --start-position=${startpos} $mysqlbackup_binlog_filename | mysql" >> "$MASTERINFO_LOG_FILE"
+        echo "${ALIAS_MYSQLBINLOG} --start-position=${startpos} $mysqlbackup_binlog_filename | ${ALIAS_MYSQL}" >> "$MASTERINFO_LOG_FILE"
       fi
     fi
     # Sync with AWS S3
