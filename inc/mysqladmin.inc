@@ -172,7 +172,7 @@ delete_mysql_database() {
   if [[ "$rootset" = [yY] ]]; then
     db_exists=$(${ALIAS_MYSQL} ${MYSQLOPTS} -Nse "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '$db_to_delete'")
   else
-    db_exists=$(mysql -Nse "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '$db_to_delete'")
+    db_exists=$(${ALIAS_MYSQL} -Nse "SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '$db_to_delete'")
   fi
 
   if [[ -z "$db_exists" ]]; then
@@ -194,7 +194,7 @@ delete_mysql_database() {
     echo "DROP DATABASE \`$db_to_delete\`;" | ${ALIAS_MYSQL} ${MYSQLOPTS}
     ERROR=$?
   else
-    echo "DROP DATABASE \`$db_to_delete\`;" | mysql
+    echo "DROP DATABASE \`$db_to_delete\`;" | ${ALIAS_MYSQL}
     ERROR=$?
   fi
 
@@ -323,7 +323,7 @@ create_mysql_user_and_db() {
   if [[ "$rootset" = [yY] ]]; then
     echo "CREATE DATABASE \`$newdbname\`; USE \`$newdbname\`; CREATE USER '$newmysqluser'@'$MYSQLHOSTNAME' IDENTIFIED BY '$newmysqluserpass'; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$newdbname\`.* TO '$newmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$newmysqluser'@'$MYSQLHOSTNAME';" | ${ALIAS_MYSQL} ${MYSQLOPTS}
   else
-    echo "CREATE DATABASE \`$newdbname\`; USE \`$newdbname\`; CREATE USER '$newmysqluser'@'$MYSQLHOSTNAME' IDENTIFIED BY '$newmysqluserpass'; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$newdbname\`.* TO '$newmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$newmysqluser'@'$MYSQLHOSTNAME';" | mysql
+    echo "CREATE DATABASE \`$newdbname\`; USE \`$newdbname\`; CREATE USER '$newmysqluser'@'$MYSQLHOSTNAME' IDENTIFIED BY '$newmysqluserpass'; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$newdbname\`.* TO '$newmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$newmysqluser'@'$MYSQLHOSTNAME';" | ${ALIAS_MYSQL}
   fi
 
   ERROR=$?
@@ -354,7 +354,7 @@ add_db_to_existing_mysql_user() {
   if [[ "$rootset" = [yY] ]]; then
     echo "CREATE DATABASE \`$newdbname\`; USE \`$newdbname\`; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$newdbname\`.* TO '$existingmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$existingmysqluser'@'$MYSQLHOSTNAME';" | ${ALIAS_MYSQL} ${MYSQLOPTS}
   else
-    echo "CREATE DATABASE \`$newdbname\`; USE \`$newdbname\`; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$newdbname\`.* TO '$existingmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$existingmysqluser'@'$MYSQLHOSTNAME';" | mysql
+    echo "CREATE DATABASE \`$newdbname\`; USE \`$newdbname\`; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$newdbname\`.* TO '$existingmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$existingmysqluser'@'$MYSQLHOSTNAME';" | ${ALIAS_MYSQL}
   fi
 
   ERROR=$?
@@ -379,7 +379,7 @@ add_existing_db_to_existing_mysql_user() {
   if [[ "$rootset" = [yY] ]]; then
     echo "USE \`$existingmysqldbname\`; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$existingmysqldbname\`.* TO '$existingmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$existingmysqluser'@'$MYSQLHOSTNAME';" | ${ALIAS_MYSQL} ${MYSQLOPTS}
   else
-    echo "USE \`$existingmysqldbname\`; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$existingmysqldbname\`.* TO '$existingmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$existingmysqluser'@'$MYSQLHOSTNAME';" | mysql
+    echo "USE \`$existingmysqldbname\`; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$existingmysqldbname\`.* TO '$existingmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$existingmysqluser'@'$MYSQLHOSTNAME';" | ${ALIAS_MYSQL}
   fi
 
   ERROR=$?
@@ -405,7 +405,7 @@ add_existing_db_to_new_mysql_user() {
   if [[ "$rootset" = [yY] ]]; then
     echo "USE \`$existingmysqldbname\`; CREATE USER '$newmysqluser'@'$MYSQLHOSTNAME' IDENTIFIED BY '$newmysqluserpass'; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$existingmysqldbname\`.* TO '$newmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$newmysqluser'@'$MYSQLHOSTNAME';" | ${ALIAS_MYSQL} ${MYSQLOPTS}
   else
-    echo "USE \`$existingmysqldbname\`; CREATE USER '$newmysqluser'@'$MYSQLHOSTNAME' IDENTIFIED BY '$newmysqluserpass'; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$existingmysqldbname\`.* TO '$newmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$newmysqluser'@'$MYSQLHOSTNAME';" | mysql
+    echo "USE \`$existingmysqldbname\`; CREATE USER '$newmysqluser'@'$MYSQLHOSTNAME' IDENTIFIED BY '$newmysqluserpass'; GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON \`$existingmysqldbname\`.* TO '$newmysqluser'@'$MYSQLHOSTNAME'; flush privileges; show grants for '$newmysqluser'@'$MYSQLHOSTNAME';" | ${ALIAS_MYSQL}
   fi
 
   ERROR=$?
@@ -501,7 +501,7 @@ delusername() {
       echo
     fi
   else
-    echo "drop user '$delmysqluser'@'$MYSQLHOSTNAME'; flush privileges;" | mysql
+    echo "drop user '$delmysqluser'@'$MYSQLHOSTNAME'; flush privileges;" | ${ALIAS_MYSQL}
     ERROR=$?
     if [[ "$ERROR" != '0' ]]; then
       echo ""
@@ -535,7 +535,7 @@ listgrants() {
       echo
     fi
   else
-    echo "SHOW GRANTS for '$showmysqluser'@'$MYSQLHOSTNAME';" | mysql
+    echo "SHOW GRANTS for '$showmysqluser'@'$MYSQLHOSTNAME';" | ${ALIAS_MYSQL}
     ERROR=$?
     if [[ "$ERROR" != '0' ]]; then
       echo ""

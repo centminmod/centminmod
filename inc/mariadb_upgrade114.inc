@@ -1591,6 +1591,7 @@ fi # centos5 check
 mariadb114_postinstall() {
 # Refresh client command aliases for newly installed MariaDB version
 set_mariadb_client_commands
+mariadb_logrotate_clientfix
 \cp -af /etc/my.cnf /etc/my.cnf-newold-mariadb10-2
 echo ""
     echo "*************************************************"

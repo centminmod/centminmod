@@ -898,6 +898,9 @@ needrestart_check() {
             _reboot_required=1   # EL8/9/10 wording
         fi
         if [[ "$_reboot_required" -eq 1 ]]; then
+            # MariaDB 11.4+ RPMs ship mariadb-admin without the mysqladmin name
+            local _mdbadmin=mysqladmin
+            command -v mysqladmin >/dev/null 2>&1 || _mdbadmin=mariadb-admin
             if [[ "$_DMOTD_COMPACT_EFFECTIVE" = [yY] && "$ENABLEMOTD_NEEDRESTARTCOMPACT" != [nN] ]]; then
                 # Name the updated packages: EL8+ lists "  * glibc", EL7
                 # "  kernel -> 3.10.0-...". kernel-* and dbus-* fold into kernel
@@ -911,7 +914,7 @@ needrestart_check() {
                     for (i = 1; i <= t; i++) { x = (i > 1 ? s ", " : "") l[i]; if (i > 1 && length(x) > 29) break; s = x }
                     if (i <= t) s = s " +" (t - i + 1); print s }')
                 _dmotd_push_status warn " ! Reboot pending — updated since boot: ${_pkgs:-core packages}"
-                _dmotd_push_status info "   before reboot: mysqladmin flush-tables && sleep 180"
+                _dmotd_push_status info "   before reboot: ${_mdbadmin} flush-tables && sleep 180"
             else
                 modified_output=$(echo "$output" | sed 's/Reboot/Server Reboot/')
                 echo
@@ -919,7 +922,7 @@ needrestart_check() {
                 echo "$modified_output"
                 echo -e "\nRather than reboot server for each YUM update, you can schedule a specific time\n  i.e. on weekends"
                 echo -e "\nTo ensure all MySQL data in memory buffers is written to disk before reboot"
-                echo -e "Run this command & wait 180 seconds before rebooting server:\n  mysqladmin flush-tables && sleep 180"
+                echo -e "Run this command & wait 180 seconds before rebooting server:\n  ${_mdbadmin} flush-tables && sleep 180"
                 cecho "===============================================================================" $boldgreen
             fi
         fi

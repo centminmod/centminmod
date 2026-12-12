@@ -748,8 +748,8 @@ install_cfzlib() {
                 echo
                 echo "restarting service due to zlib changes"
                 if [[ "$systemd_yes" = 'y' && "$i" = 'mysqld' ]]; then
-                    echo "mysqladmin flush-tables"
-                    mysqladmin flush-tables
+                    echo "${ALIAS_MYSQLADMIN} flush-tables"
+                    ${ALIAS_MYSQLADMIN} flush-tables
                     sleep 10s
                     cmservice mysql status;
                     cmservice mysql restart;
@@ -908,8 +908,8 @@ install_stdzlib() {
                 echo
                 echo "restarting service due to zlib changes"
                 if [[ "$systemd_yes" != 'y' && "$i" = 'mysqld' ]]; then
-                    echo "mysqladmin flush-tables"
-                    mysqladmin flush-tables
+                    echo "${ALIAS_MYSQLADMIN} flush-tables"
+                    ${ALIAS_MYSQLADMIN} flush-tables
                     sleep 10s
                     service mysqld status;
                     service mysql restart;

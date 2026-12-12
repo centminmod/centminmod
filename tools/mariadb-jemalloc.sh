@@ -62,11 +62,12 @@ done
 
 # Function to get MariaDB version
 get_mariadb_version() {
-    # Try mariadb command first (MariaDB 11.4+), fall back to mysql
-    if command -v mariadb >/dev/null 2>&1; then
-        local version=$(mariadb -V 2>&1 | awk '{print $5}' | awk -F. '{print $1"."$2}')
-    else
-        local version=$(mysql -V 2>&1 | awk '{print $5}' | awk -F. '{print $1"."$2}')
+    # MariaDB 11.4+ RPMs ship only the mariadb client name, mysql needs
+    # MariaDB-client-compat; take the server version after Distrib or from
+    local client version
+    client=$(command -v mariadb || command -v mysql)
+    if [ -n "$client" ]; then
+        version=$("$client" -V 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "Distrib" || $i == "from") { split($(i+1), v, "."); print v[1] "." v[2]; exit }}')
     fi
     echo $version
 }
@@ -162,14 +163,14 @@ cmservice() {
 
 switch_malloc() {
   switchback=$1
-  JEMALLOC_MARIADBVER=$(mysqladmin -V | awk '{print $5}' | sed -e 's|,||g' -e 's|-||g' -e 's|MariaDB||' | cut -d . -f1,2)
+  JEMALLOC_MARIADBVER=$(${ALIAS_MYSQLADMIN} -V | awk '{print $5}' | sed -e 's|,||g' -e 's|-||g' -e 's|MariaDB||' | cut -d . -f1,2)
   if [[ "$JEMALLOC_MARIADBVER" = 10.[56] ]]; then
     jemalloc_mariadb_bin='mariadbd'
   elif [[ "$JEMALLOC_MARIADBVER" = 10.4 ]]; then
     jemalloc_mariadb_bin='mysqld'
   fi
   if [[ "$JEMALLOC_MARIADBVER" = 10.[456] ]]; then
-    if [[ "$JEMALLOC" = [yY] && "$(mysqladmin ping -s >/dev/null 2>&1; echo $?)" -eq '0' && "$switchback" != 'back' ]]; then
+    if [[ "$JEMALLOC" = [yY] && "$(${ALIAS_MYSQLADMIN} ping -s >/dev/null 2>&1; echo $?)" -eq '0' && "$switchback" != 'back' ]]; then
       echo
       cecho "check existing $jemalloc_mariadb_bin memory usage" $boldyellow
       pidstat -rh -C $jemalloc_mariadb_bin | sed -e "s|$(hostname)|hostname|g"
@@ -220,7 +221,7 @@ switch_malloc() {
         cecho "check existing $jemalloc_mariadb_bin memory usage after switch" $boldyellow
         pidstat -rh -C $jemalloc_mariadb_bin | sed -e "s|$(hostname)|hostname|g"
       fi
-    elif [[ "$(mysqladmin ping -s >/dev/null 2>&1; echo $?)" -ne '0' && "$switchback" != 'back' ]]; then
+    elif [[ "$(${ALIAS_MYSQLADMIN} ping -s >/dev/null 2>&1; echo $?)" -ne '0' && "$switchback" != 'back' ]]; then
       echo
       cecho "MariaDB MySQL server is not running" $boldyellow
       cecho "aborting run..." $boldyellow

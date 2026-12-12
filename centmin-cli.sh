@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='599'
+SCRIPT_INCREMENTVER='600'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -1445,11 +1445,11 @@ stop_mariadb() {
         [[ "$quiet" != "true" ]] && echo "Container environment detected, stopping MariaDB directly..."
         
         # Try graceful shutdown first
-        if command -v mysqladmin >/dev/null 2>&1; then
+        if command -v "${ALIAS_MYSQLADMIN}" >/dev/null 2>&1; then
             if [[ "$quiet" == "true" ]]; then
-                mysqladmin shutdown >/dev/null 2>&1 || true
+                ${ALIAS_MYSQLADMIN} shutdown >/dev/null 2>&1 || true
             else
-                mysqladmin shutdown 2>/dev/null || true
+                ${ALIAS_MYSQLADMIN} shutdown 2>/dev/null || true
             fi
         fi
         
@@ -1572,12 +1572,12 @@ status_mariadb() {
         if pgrep -x "mariadbd" > /dev/null; then
             if [[ "$quiet" == "true" ]]; then
                 # In quiet mode, just return success/failure
-                mysql -u root -e "SELECT 1;" &>/dev/null
+                ${ALIAS_MYSQL} -u root -e "SELECT 1;" &>/dev/null
                 return $?
             else
                 echo "MariaDB is running (PID: $(pgrep -x mariadbd))"
                 # Try to connect to verify it's responding
-                if mysql -u root -e "SELECT 1;" &>/dev/null; then
+                if ${ALIAS_MYSQL} -u root -e "SELECT 1;" &>/dev/null; then
                     echo "MariaDB is accepting connections"
                 else
                     echo "MariaDB is running but not accepting connections"

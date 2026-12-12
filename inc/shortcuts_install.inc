@@ -236,7 +236,7 @@ quiet=false
 
 if is_container; then
     [[ "$quiet" != "true" ]] && echo "Container environment detected, stopping MariaDB directly..."
-    command -v mysqladmin >/dev/null 2>&1 && mysqladmin shutdown 2>/dev/null || true
+    mdbadmin=$(command -v mariadb-admin || command -v mysqladmin) && "$mdbadmin" shutdown 2>/dev/null || true
     pkill mysqld_safe 2>/dev/null || true
     pkill mariadbd 2>/dev/null || true
 else
@@ -340,11 +340,11 @@ quiet=false
 if is_container; then
     if pgrep -x "mariadbd" > /dev/null; then
         if [[ "$quiet" == "true" ]]; then
-            mysql -u root -e "SELECT 1;" &>/dev/null
+            "$(command -v mariadb || command -v mysql)" -u root -e "SELECT 1;" &>/dev/null
             exit $?
         else
             echo "MariaDB is running (PID: $(pgrep -x mariadbd))"
-            mysql -u root -e "SELECT 1;" &>/dev/null && echo "MariaDB is accepting connections" || echo "MariaDB is running but not accepting connections"
+            "$(command -v mariadb || command -v mysql)" -u root -e "SELECT 1;" &>/dev/null && echo "MariaDB is accepting connections" || echo "MariaDB is running but not accepting connections"
         fi
     else
         [[ "$quiet" != "true" ]] && echo "MariaDB is not running"

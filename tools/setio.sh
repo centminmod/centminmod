@@ -21,11 +21,12 @@ TIME='n'
 
 # Function to get MariaDB version
 get_mariadb_version() {
-    # Try mariadb command first (MariaDB 11.4+), fall back to mysql
-    if command -v mariadb >/dev/null 2>&1; then
-        local version=$(mariadb -V 2>&1 | awk '{print $5}' | awk -F. '{print $1"."$2}')
-    else
-        local version=$(mysql -V 2>&1 | awk '{print $5}' | awk -F. '{print $1"."$2}')
+    # MariaDB 11.4+ RPMs ship only the mariadb client name, mysql needs
+    # MariaDB-client-compat; take the server version after Distrib or from
+    local client version
+    client=$(command -v mariadb || command -v mysql)
+    if [ -n "$client" ]; then
+        version=$("$client" -V 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "Distrib" || $i == "from") { split($(i+1), v, "."); print v[1] "." v[2]; exit }}')
     fi
     echo $version
 }
@@ -390,11 +391,11 @@ stop_mariadb() {
         [[ "$quiet" != "true" ]] && echo "Container environment detected, stopping MariaDB directly..."
         
         # Try graceful shutdown first
-        if command -v mysqladmin >/dev/null 2>&1; then
+        if command -v "${ALIAS_MYSQLADMIN}" >/dev/null 2>&1; then
             if [[ "$quiet" == "true" ]]; then
-                mysqladmin shutdown >/dev/null 2>&1 || true
+                ${ALIAS_MYSQLADMIN} shutdown >/dev/null 2>&1 || true
             else
-                mysqladmin shutdown 2>/dev/null || true
+                ${ALIAS_MYSQLADMIN} shutdown 2>/dev/null || true
             fi
         fi
         
@@ -517,12 +518,12 @@ status_mariadb() {
         if pgrep -x "mariadbd" > /dev/null; then
             if [[ "$quiet" == "true" ]]; then
                 # In quiet mode, just return success/failure
-                mysql -u root -e "SELECT 1;" &>/dev/null
+                ${ALIAS_MYSQL} -u root -e "SELECT 1;" &>/dev/null
                 return $?
             else
                 echo "MariaDB is running (PID: $(pgrep -x mariadbd))"
                 # Try to connect to verify it's responding
-                if mysql -u root -e "SELECT 1;" &>/dev/null; then
+                if ${ALIAS_MYSQL} -u root -e "SELECT 1;" &>/dev/null; then
                     echo "MariaDB is accepting connections"
                 else
                     echo "MariaDB is running but not accepting connections"

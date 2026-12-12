@@ -1111,6 +1111,10 @@ elif [[ "$CENTOS_TEN" = '10' ]]; then
     cp -a /etc/my.cnf /etc/my.cnf-newold
 fi
 
+# refresh client command names for the MariaDB version just installed;
+# MariaDB 11.4+ RPMs ship only the mariadb-* names
+set_mariadb_client_commands
+
     if command -v figlet >/dev/null 2>&1; then
         figlet -ckf standard "/etc/my.cnf compat checks"
     fi
@@ -1467,7 +1471,7 @@ fi
     cecho "* Starting MariaDB Server Installation" $boldgreen
     echo "*************************************************"
 
-mysql_upgrade --force --verbose
+${ALIAS_MYSQL_UPGRADE} --force --verbose
 
 mysqlproclimit
 
@@ -1533,7 +1537,7 @@ chmod 600 /var/log/mysqld.log
 ls -lah /var/log/mysqld.log
 echo
 
-mysql_upgrade --force --verbose
+${ALIAS_MYSQL_UPGRADE} --force --verbose
 mjemalloc
 cmservice mysql restart
 #mysql_secure_installation
