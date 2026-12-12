@@ -58,7 +58,7 @@ cat > "/etc/logrotate.d/mysql" <<END
   compress
   sharedscripts
   postrotate
-  if test -x /usr/bin/mysqladmin && /usr/bin/mysqladmin ping &>/dev/null       
+  if test -x /usr/bin/${ALIAS_MYSQLADMIN} && /usr/bin/${ALIAS_MYSQLADMIN} ping &>/dev/null       
   then
     env HOME=/root/ /usr/bin/${ALIAS_MYSQL} -e 'select @@global.long_query_time into @lqt_save; set global long_query_time=2000; select sleep(2); FLUSH LOGS; select sleep(2); set global long_query_time=@lqt_save;'
   fi
@@ -77,7 +77,7 @@ cat > "/etc/logrotate.d/mysql" <<END
   compress
   sharedscripts
   postrotate
-  if test -x /usr/bin/mysqladmin && /usr/bin/mysqladmin ping &>/dev/null       
+  if test -x /usr/bin/${ALIAS_MYSQLADMIN} && /usr/bin/${ALIAS_MYSQLADMIN} ping &>/dev/null       
   then
     env HOME=/root/ /usr/bin/${ALIAS_MYSQL} -e 'select @@global.long_query_time into @lqt_save; set global long_query_time=2000; select sleep(2); FLUSH LOGS; select sleep(2); set global long_query_time=@lqt_save;'
   fi
@@ -109,8 +109,8 @@ cat > "/etc/logrotate.d/mysql-slowlog" <<END
   sharedscripts
   postrotate
   # just if mysqld is really running
-  if test -x /usr/bin/mysqladmin &&  
-    /usr/bin/mysqladmin ping &>/dev/null       
+  if test -x /usr/bin/${ALIAS_MYSQLADMIN} &&  
+    /usr/bin/${ALIAS_MYSQLADMIN} ping &>/dev/null       
   then
     env HOME=/root/ /usr/bin/${ALIAS_MYSQL} -e 'select @@global.long_query_time into @lqt_save; set global long_query_time=2000; set global slow_query_log = 0; select sleep(2); FLUSH LOGS; select sleep(2); set global long_query_time=@lqt_save; set global slow_query_log = 1;' > /var/log/mysqladmin.flush-logs 2>&1
   fi   
@@ -130,8 +130,8 @@ cat > "/etc/logrotate.d/mysql-slowlog" <<END
   sharedscripts
   postrotate
   # just if mysqld is really running
-  if test -x /usr/bin/mysqladmin &&  
-    /usr/bin/mysqladmin ping &>/dev/null       
+  if test -x /usr/bin/${ALIAS_MYSQLADMIN} &&  
+    /usr/bin/${ALIAS_MYSQLADMIN} ping &>/dev/null       
   then
     env HOME=/root/ /usr/bin/${ALIAS_MYSQL} -e 'select @@global.long_query_time into @lqt_save; set global long_query_time=2000; set global slow_query_log = 0; select sleep(2); FLUSH LOGS; select sleep(2); set global long_query_time=@lqt_save; set global slow_query_log = 1;' > /var/log/mysqladmin.flush-logs 2>&1
   fi   

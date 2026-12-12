@@ -219,6 +219,18 @@ check_sshd_config() {
     fi
 }
 
+# MariaDB 11.4+ RPMs drop /usr/bin/mysqladmin and /usr/bin/mysql, so logrotate
+# files written before an upgrade skip FLUSH LOGS; switch them to mariadb names
+mariadb_logrotate_clientfix() {
+  if [[ ! -x /usr/bin/mysqladmin && -x /usr/bin/mariadb-admin ]]; then
+    for lrf in /etc/logrotate.d/mysql /etc/logrotate.d/mysql-slowlog; do
+      if [ -f "$lrf" ] && grep -qE '/usr/bin/mysql(admin)? ' "$lrf"; then
+        sed -i -e 's|/usr/bin/mysqladmin |/usr/bin/mariadb-admin |g' -e 's|/usr/bin/mysql |/usr/bin/mariadb |g' "$lrf"
+      fi
+    done
+  fi
+}
+
 apply_terrapin_fix() {
     # Files to check
     SSH_CONFIG_CIPHERS="/etc/ssh/ssh_config"
@@ -3334,8 +3346,8 @@ multiphpcheck() {
 }
 
 mjemalloc() {
-    if [ -f /usr/bin/mysqladmin ]; then
-      JEMALLOC_MARIADBVER=$(mysqladmin -V | awk '{print $5}' | sed -e 's|,||g' -e 's|-||g' -e 's|MariaDB||' | cut -d . -f1,2)
+    if [ -f /usr/bin/mysqladmin ] || [ -f /usr/bin/mariadb-admin ]; then
+      JEMALLOC_MARIADBVER=$(${ALIAS_MYSQLADMIN} -V | awk '{print $5}' | sed -e 's|,||g' -e 's|-||g' -e 's|MariaDB||' | cut -d . -f1,2)
     fi
     if [[ "$JEMALLOC_MARIADBVER" = 10.[56] ]]; then
       jemalloc_mariadb_bin='mariadbd'
@@ -5115,6 +5127,7 @@ normalize_accept_encoding
 rsync_backport_install
 apply_terrapin_fix
 apply_iconv_fix
+mariadb_logrotate_clientfix
 update_ius_repo silent
 
 if [[ "$INITIALINSTALL" != [yY] ]]; then

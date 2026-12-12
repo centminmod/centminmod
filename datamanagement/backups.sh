@@ -278,7 +278,13 @@ fi
 
 # Function to get MariaDB version
 get_mariadb_version() {
-    local version=$(mysql -V 2>&1 | awk '{print $5}' | awk -F. '{print $1"."$2}')
+    # MariaDB 11.4+ RPMs ship only the mariadb client name, mysql needs
+    # MariaDB-client-compat; take the server version after Distrib or from
+    local client version
+    client=$(command -v mariadb || command -v mysql)
+    if [ -n "$client" ]; then
+        version=$("$client" -V 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "Distrib" || $i == "from") { split($(i+1), v, "."); print v[1] "." v[2]; exit }}')
+    fi
     echo $version
 }
 

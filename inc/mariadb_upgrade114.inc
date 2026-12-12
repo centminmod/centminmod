@@ -61,8 +61,8 @@ fi
 echo
 echo "checking mysql root password works in /root/.my.cnf"
 sleep 5
-echo "mysqladmin ver"
-mysqladmin ver
+echo "${ALIAS_MYSQLADMIN} ver"
+${ALIAS_MYSQLADMIN} ver
 
 CHECK_MYSQLPASS=$?
 if [[ "$CHECK_MYSQLPASS" != '0' ]]; then
@@ -1125,8 +1125,8 @@ while true; do
 done
 
 # Issue the shutdown command
-echo "mysqladmin shutdown"
-mysqladmin shutdown
+echo "${ALIAS_MYSQLADMIN} shutdown"
+${ALIAS_MYSQLADMIN} shutdown
 
 echo "waiting 60 seconds"
 sleep 60
@@ -1204,6 +1204,10 @@ cecho "yum -y install MariaDB-client MariaDB-common MariaDB-devel MariaDB-server
     echo "*************************************************"
 echo ""
 time yum -y install MariaDB-client MariaDB-common MariaDB-devel MariaDB-server MariaDB-shared --disablerepo=epel --disableplugin=priorities
+
+# Refresh client command aliases for newly installed MariaDB version
+set_mariadb_client_commands
+mariadb_logrotate_clientfix
 
 \cp -af /etc/my.cnf /etc/my.cnf-newold-mariadb10-2
 echo ""
@@ -1366,8 +1370,8 @@ fi
 if [[ "$mysqlrootset" == [yY] ]]; then
     echo "Enter MySQL root password when prompted"
     echo "or hit enter to continue"
-    echo "mysql_upgrade -u root -p --verbose"
-    mysql_upgrade -u root -p --verbose
+    echo "${ALIAS_MYSQL_UPGRADE} -u root -p --verbose"
+    ${ALIAS_MYSQL_UPGRADE} -u root -p --verbose
     echo "------------------------------------------------"
     echo "Installing MariaDB 10 plugins"
     echo "------------------------------------------------"
@@ -1397,8 +1401,8 @@ if [[ "$mysqlrootset" == [yY] ]]; then
 
     # sed -i 's/innodb=ON/innodb=OFF/g' /etc/my.cnf
 else
-    echo "mysql_upgrade --verbose"
-    mysql_upgrade --verbose
+    echo "${ALIAS_MYSQL_UPGRADE} --verbose"
+    ${ALIAS_MYSQL_UPGRADE} --verbose
     echo "------------------------------------------------"
     echo "Installing MariaDB 10 plugins"
     echo "------------------------------------------------"
@@ -1509,7 +1513,7 @@ fi
 
 echo ""
 
-mysqladmin ver
+${ALIAS_MYSQLADMIN} ver
 
 echo
 

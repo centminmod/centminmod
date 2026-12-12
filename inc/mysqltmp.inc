@@ -22,7 +22,7 @@ mysqltmpdir() {
     fi
 
 if [ -d "/home/mysqltmp" ]; then
-    if [[ $(stat -c %U /home/mysqltmp/) != 'mysql' && -f /usr/bin/mysql ]]; then 
+    if [[ $(stat -c %U /home/mysqltmp/) != 'mysql' && ( -f /usr/bin/mysql || -f /usr/bin/mariadb ) ]]; then 
         chown mysql:mysql /home/mysqltmp/
     fi
 fi

@@ -177,7 +177,7 @@ dbsetup() {
   DB="wp${DBNE}${DBN}db_${DBND}"
   DBUSER="wpdb${DBND}u${DBNB}"
   DBPASS="wpdb${SALT}p${DBNC}"
-  mysqladmin create $DB
+  ${ALIAS_MYSQLADMIN} create $DB
   ${ALIAS_MYSQL} -e "CREATE USER $DBUSER@'localhost' IDENTIFIED BY '$DBPASS';"
   ${ALIAS_MYSQL} -e "GRANT index, select, insert, delete, update, create, drop, alter, create temporary tables, execute, lock tables, create view, show view, create routine, alter routine, trigger ON ${DB}.* TO ${DBUSER}@'localhost'; FLUSH PRIVILEGES;"
 }
@@ -217,7 +217,7 @@ echo "Instructions at https://centminmod.com/letsencrypt-freessl.html#dns"
 cecho "---------------------------------------------------------------" $boldyellow
 fi
 # check mysql server is running
-mysqladmin -s ping >/dev/null 2>&1
+${ALIAS_MYSQLADMIN} -s ping >/dev/null 2>&1
 CHECKMYSQL_PING=$?
 if [[ "$CHECKMYSQL_PING" -ne '0' ]]; then
   echo
