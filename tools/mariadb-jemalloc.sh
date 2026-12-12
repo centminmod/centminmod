@@ -170,8 +170,12 @@ numa_opt() {
   if [[ "$NUMA" = [yY] && "$(mysqladmin ping -s >/dev/null 2>&1; echo $?)" -eq '0' ]]; then
     echo
     cecho "apply numa optimisation if required" $boldyellow
+    numa_mariadb_bin='mysqld'
+    if [ -x /usr/sbin/mariadbd ]; then
+      numa_mariadb_bin='mariadbd'
+    fi
     if [[ -f /usr/bin/numactl && "$(numactl --hardware | awk '/available:/ {print $2}')" -gt '2' && ! -f /etc/systemd/system/mariadb.service.d/numa.conf ]]; then
-      echo -e "[Service]\nExecStart=\nExecStart=/usr/bin/numactl --interleave=all /usr/sbin/${jemalloc_mariadb_bin} \$MYSQLD_OPTS \$_WSREP_NEW_CLUSTER \$_WSREP_START_POSITION\"" > /etc/systemd/system/mariadb.service.d/numa.conf
+      echo -e "[Service]\nExecStart=\nExecStart=/usr/bin/numactl --interleave=all /usr/sbin/${numa_mariadb_bin} \$MYSQLD_OPTS \$_WSREP_NEW_CLUSTER \$_WSREP_START_POSITION" > /etc/systemd/system/mariadb.service.d/numa.conf
     else
       skip='y'
     fi
