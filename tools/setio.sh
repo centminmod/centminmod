@@ -96,7 +96,7 @@ set_mariadb_client_commands() {
 }
 set_mariadb_client_commands
 
-MDB_SVER=$(${ALIAS_MYSQL} -V | awk '{print $5}' | cut -d . -f1,2 | head -n1)
+MDB_SVER=$(get_mariadb_version)
 MDB_DATADIRSIZE=$(df $(${ALIAS_MYSQLADMIN} var | grep datadir | tr -s ' ' | awk '{print $4}') | tail -1 | awk '{print $4}')
 MDB_DATADIR=$(${ALIAS_MYSQLADMIN} var | grep datadir | tr -s ' ' | awk '{print $4}' | tail -1)
 FIOBASEDIR="$MDB_DATADIR/cmsetiofiotest"
