@@ -1054,7 +1054,10 @@ mysql_backup() {
       echo -e "\n[$(date)] MySQL backup completed. MASTER_LOG_FILE and MASTER_LOG_POS: $master_info\n[$(date)] Restore script generated: $restore_script\n[$(date)] Master Info log generated: $MASTERINFO_LOG_FILE\n[$(date)] Backup log file generated: $MYSQL_LOG_FILE" | tee -a "$MYSQL_LOG_FILE"
       echo "$master_info" > "$MASTERINFO_LOG_FILE"
       if [[ "$mode" = 'all' ]]; then
-        mysqlbackup_binlog_filename=$($MYSQL_CMD_PREFIX -e "SHOW MASTER LOGS;" | grep "mysql-bin" | awk '{print $1}' | xargs)
+        # --start-position only applies to the first binlog listed, so list the
+        # binlogs from the backup's MASTER_LOG_FILE onward
+        startfile=$(awk -F ',' '{print $1}' $MASTERINFO_LOG_FILE)
+        mysqlbackup_binlog_filename=$($MYSQL_CMD_PREFIX -e "SHOW MASTER LOGS;" | grep "mysql-bin" | awk -v f="$startfile" '$1 == f {p=1} p {print $1}' | xargs)
         startpos=$(awk -F ',' '{print $2}' $MASTERINFO_LOG_FILE)
         echo "${ALIAS_MYSQLBINLOG} --start-position=${startpos} $mysqlbackup_binlog_filename | ${ALIAS_MYSQL}" >> "$MASTERINFO_LOG_FILE"
       fi
