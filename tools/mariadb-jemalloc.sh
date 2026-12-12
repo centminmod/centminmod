@@ -251,7 +251,7 @@ numa_opt() {
     if [ -x /usr/sbin/mariadbd ]; then
       numa_mariadb_bin='mariadbd'
     fi
-    if [[ -f /usr/bin/numactl && "$(numactl --hardware | awk '/available:/ {print $2}')" -gt '2' && ! -f /etc/systemd/system/mariadb.service.d/numa.conf ]]; then
+    if [[ -f /usr/bin/numactl && "$(numactl --hardware | awk '/available:/ {print $2}')" -gt '1' && ! -f /etc/systemd/system/mariadb.service.d/numa.conf ]]; then
       echo -e "[Service]\nExecStart=\nExecStart=/usr/bin/numactl --interleave=all /usr/sbin/${numa_mariadb_bin} \$MYSQLD_OPTS \$_WSREP_NEW_CLUSTER \$_WSREP_START_POSITION" > /etc/systemd/system/mariadb.service.d/numa.conf
     else
       skip='y'
