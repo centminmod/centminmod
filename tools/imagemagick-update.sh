@@ -12,6 +12,7 @@ REMIREPO_DISABLE='n'
 DT=$(date +"%d%m%y-%H%M%S")
 DIR_TMP='/svr-setup'
 CONFIGSCANBASE='/etc/centminmod'
+CONFIGSCANDIR="${CONFIGSCANBASE}/php.d"
 CENTMINLOGDIR='/root/centminlogs'
 SCRIPT_DIR=$(readlink -f $(dirname ${BASH_SOURCE[0]}))
 SCRIPT_SOURCEBASE=$(readlink -f $(dirname ${BASH_SOURCE[0]}))
@@ -185,6 +186,13 @@ source "${SCRIPT_DIR}/inc/yuminstall.inc"
 
 if [ -f /etc/centminmod/custom_config.inc ]; then
   source /etc/centminmod/custom_config.inc
+fi
+# centmin.sh sets the PHP version for the imagick download and build: PHP 7.0+ needs the
+# IMAGICKPHP_SEVEN_VER release, as imagick 3.4.4 only builds for PHP 5.x
+PHPVER_ID="$(/usr/local/bin/php-config --vernum 2>/dev/null)"
+PHPMUVER="$(/usr/local/bin/php-config --version 2>/dev/null | cut -d . -f1,2)"
+if [[ "$PHPVER_ID" -ge '70000' ]]; then
+  IMAGICKPHP_VER="$IMAGICKPHP_SEVEN_VER"
 fi
 if [[ "$FORCE_IPVFOUR" != [yY] ]]; then
   ipv_forceopt=""
@@ -532,6 +540,13 @@ checkimagicksys() {
         REMI_IMAGEMAGICK_PKGNAME='6'
       fi
 
+    # menu 15 version locks the Remi ImageMagick packages, so update past the lock and move it below
+    if [ -f /etc/yum/pluginconf.d/versionlock.conf ]; then
+        VERSIONLOCK_REPO=',versionlock'
+    else
+        VERSIONLOCK_REPO=""
+    fi
+
     cecho "Check for ImageMagicK System Updates (YUM)" $boldyellow
     if [[ "$REMIREPO_DISABLE" = [nN] ]]; then
         if [ -f /etc/yum.repos.d/remi.repo ]; then
@@ -539,16 +554,16 @@ checkimagicksys() {
                 # skip for initial installs to speed up install
                 if [[ "$INITIALINSTALL" != [yY] ]]; then
                     yum clean all >/dev/null 2>&1
-                    yum -y update ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities
+                    yum -y update ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities${VERSIONLOCK_REPO}
                 fi
             else
                 if [[ "$CENTOS_SIX" = '6' ]]; then
                     # yum -y install libwebp libwebp-devel --skip-broken
                     yum clean all >/dev/null 2>&1
-                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities --skip-broken
+                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities${VERSIONLOCK_REPO} --skip-broken
                 else
                     yum clean all >/dev/null 2>&1
-                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities
+                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities${VERSIONLOCK_REPO}
                 fi
             fi
         elif [ ! -f /etc/yum.repos.d/remi.repo ]; then
@@ -568,9 +583,9 @@ checkimagicksys() {
           
                 if [[ "$CENTOS_SIX" = '6' ]]; then
                     # yum -y install libwebp libwebp-devel --skip-broken
-                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities --skip-broken
+                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities${VERSIONLOCK_REPO} --skip-broken
                 else
-                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities
+                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities${VERSIONLOCK_REPO}
                 fi
                 echo
             else
@@ -586,10 +601,18 @@ checkimagicksys() {
                 yum -y install lcms2-devel libwebp libwebp-devel OpenEXR-devel ilmbase-devel libGLU-devel libGL-devel mesa-libGL mesa-libGL-devel libXxf86vm libXxf86vm-devel --enablerepo=remi
                 if [[ "$CENTOS_SIX" = '6' ]]; then
                     # yum -y install libwebp libwebp-devel --skip-broken
-                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities --skip-broken
+                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities${VERSIONLOCK_REPO} --skip-broken
                 else
-                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities
+                    yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi --disableplugin=priorities${VERSIONLOCK_REPO}
                 fi
+            fi
+        fi
+        if [[ -n "$VERSIONLOCK_REPO" && -f /etc/yum.repos.d/remi.repo ]]; then
+            # lock the installed ImageMagick version again, as menu 15 does
+            imagemagick_locked_pkgs="$(rpm -q --qf '%{NAME}\n' ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-djvu ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-heic LibRaw | grep -v 'is not installed' | tr '\n' ' ')"
+            if [ -n "$imagemagick_locked_pkgs" ]; then
+                yum versionlock delete $imagemagick_locked_pkgs
+                yum versionlock add $imagemagick_locked_pkgs
             fi
         fi
     fi
@@ -643,17 +666,17 @@ if [[ "$PHPMUVER" > 7 || "$PHPSEVEN_CHECKVER" = '0' ]] && [[ "$(echo $IMAGICKPHP
     fi
     /usr/local/bin/phpize
     ./configure --with-php-config=/usr/local/bin/php-config
-    make${MAKETHREADS}
-    make install
-else    
+    make${MAKETHREADS} && make install
+    imagick_build_rc=$?
+else
     cd "imagick-${IMAGICKPHP_VER}" || return $?
     if [[ "$INITIALINSTALL" != [yY] ]]; then
         make clean
     fi
     /usr/local/bin/phpize
     ./configure --with-php-config=/usr/local/bin/php-config
-    make${MAKETHREADS}
-    make install
+    make${MAKETHREADS} && make install
+    imagick_build_rc=$?
 fi # php 7 or not
 
 #######################################################
@@ -668,10 +691,29 @@ if [[ "$IMAGICKSOCHECK" = '1' || "$IMAGICKSOCHECKB" = '1' ]]; then
     echo ";imagick.skip_version_check=1" >> "${CONFIGSCANDIR}/imagick.ini"
 fi #check if imagick.so exists in php.ini
 
+# a failed build keeps the previous imagick.so: when imagick.so is missing or its ImageMagick
+# libraries are gone, set imagick.ini aside so PHP starts without "Unable to load dynamic library"
+imagick_failed=''
+imagick_so="$(/usr/local/bin/php-config --extension-dir)/imagick.so"
+if [[ "$imagick_build_rc" != '0' ]]; then
+    imagick_failed=y
+    cecho "ERROR: the imagick PHP extension build above failed, so the previous imagick.so is kept" $boldred
+fi
+if [ ! -s "$imagick_so" ] || ldd "$imagick_so" | grep 'not found'; then
+    imagick_failed=y
+    mv -f "${CONFIGSCANDIR}/imagick.ini" "${CONFIGSCANDIR}/imagick.ini.missing-so"
+    cecho "ERROR: $imagick_so is missing or cannot load the libraries listed above" $boldred
+    cecho "${CONFIGSCANDIR}/imagick.ini is renamed to imagick.ini.missing-so so PHP starts without it" $boldred
+else
+    rm -f "${CONFIGSCANDIR}/imagick.ini.missing-so"
+fi
+
     cmservice php-fpm restart
+    if [[ -z "$imagick_failed" ]]; then
     echo "*************************************************"
     cecho "* imagick PHP installed" $boldgreen
     echo "*************************************************"
+    fi
 
     fi
     fi # PHP_INSTALL=y
