@@ -186,6 +186,13 @@ checkphpext() {
     echo
 }
 
+# True when a Remi build of package $1 with major version $2 is installed.
+# Remi names ImageMagick 6 'ImageMagick' on EL8/EL9 and ImageMagick 7
+# 'ImageMagick7', so check the version as well as the name.
+imagemagick_remi_major_installed() {
+    rpm -q --qf '%{VERSION} %{RELEASE}\n' "$1" 2>/dev/null | grep -qE "^${2}\..* .*remi"
+}
+
 checkimagicksys() {
 
     if [ ! -f /etc/yum/pluginconf.d/versionlock.conf ]; then
@@ -275,30 +282,30 @@ checkimagicksys() {
                     if [[ "$INITIALINSTALL" != [yY] ]]; then
                         # yum clean all >/dev/null 2>&1
                         if [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" = '9' ]] && [[ "$IMAGEMAGICK_SEVEN" = [yY] ]]; then
-                            if [[ ! "$(rpm -qi ImageMagick7 | grep 'Release' | grep -o remi >/dev/null 2>&1; echo $?)" = '0' ]]; then
+                            if ! imagemagick_remi_major_installed "ImageMagick${REMI_IMAGEMAGICK_PKGNAME}" 7; then
                                 echo "############## ImageMagick7 Routine Start ##############"
                                 echo "$YUMDNFBIN versionlock delete ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs${IMG_HEIFOPT} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-heic ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-djvu LibRaw"
                                 $YUMDNFBIN versionlock delete ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs${IMG_HEIFOPT} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-heic ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-djvu LibRaw
                                 echo "$YUMDNFBIN versionlock delete ImageMagick ImageMagick-devel ImageMagick-c++ ImageMagick-c++-devel ImageMagick-libs${IMG_HEIFOPT} ImageMagick-heic ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-djvu LibRaw"
                                 $YUMDNFBIN versionlock delete ImageMagick ImageMagick-devel ImageMagick-c++ ImageMagick-c++-devel ImageMagick-libs${IMG_HEIFOPT} ImageMagick-heic ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-djvu LibRaw
-                                echo "$YUMDNFBIN -y remove ImageMagick ImageMagick-c++ ImageMagick-c++-devel ImageMagick-devel ImageMagick-djvu ImageMagick-libs"
-                                $YUMDNFBIN -y remove ImageMagick ImageMagick-c++ ImageMagick-c++-devel ImageMagick-devel ImageMagick-djvu ImageMagick-libs
+                                echo "$YUMDNFBIN -y remove --setopt=clean_requirements_on_remove=False ImageMagick ImageMagick-c++ ImageMagick-c++-devel ImageMagick-devel ImageMagick-djvu ImageMagick-libs"
+                                $YUMDNFBIN -y remove --setopt=clean_requirements_on_remove=False ImageMagick ImageMagick-c++ ImageMagick-c++-devel ImageMagick-devel ImageMagick-djvu ImageMagick-libs
                                 if [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" = '9' ]] && [[ -z "$(rpm -qa libjxl)" || -z "$(rpm -qa liblqr)" ]]; then
-                                    $YUMDNFBIN -y install openjpeg2-devel djvulibre-libs highway jxl-pixbuf-loader libaom libdav1d libheif libjxl liblqr-1 libvmaf
+                                    $YUMDNFBIN -y install openjpeg2-devel djvulibre-libs highway jxl-pixbuf-loader libaom libdav1d libheif libjxl liblqr-1 libvmaf libraqm --enablerepo=remi${DISABLEREPO_DNF} --skip-broken
                                 fi
                                 echo "############## ImageMagick7 Routine End ##############"
                             fi
                         elif [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" = '9' ]] && [[ "$IMAGEMAGICK_SEVEN" != [yY] ]]; then
-                            if [[ ! "$(rpm -qi ImageMagick6 | grep 'Release' | grep -o remi >/dev/null 2>&1; echo $?)" = '0' ]]; then
+                            if ! imagemagick_remi_major_installed "ImageMagick${REMI_IMAGEMAGICK_PKGNAME}" 6; then
                                 echo "############## ImageMagick6 Routine Start ##############"
                                 echo "$YUMDNFBIN versionlock delete ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs${IMG_HEIFOPT} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-heic ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-djvu LibRaw"
                                 $YUMDNFBIN versionlock delete ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs${IMG_HEIFOPT} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-heic ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-djvu LibRaw
                                 echo "$YUMDNFBIN versionlock delete ImageMagick ImageMagick-devel ImageMagick-c++ ImageMagick-c++-devel ImageMagick-libs${IMG_HEIFOPT} ImageMagick-heic ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-djvu LibRaw"
                                 $YUMDNFBIN versionlock delete ImageMagick ImageMagick-devel ImageMagick-c++ ImageMagick-c++-devel ImageMagick-libs${IMG_HEIFOPT} ImageMagick-heic ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-djvu LibRaw
-                                echo "$YUMDNFBIN -y remove ImageMagick ImageMagick-c++ ImageMagick-c++-devel ImageMagick-devel ImageMagick-djvu ImageMagick-libs"
-                                $YUMDNFBIN -y remove ImageMagick ImageMagick-c++ ImageMagick-c++-devel ImageMagick-devel ImageMagick-djvu ImageMagick-libs
+                                echo "$YUMDNFBIN -y remove --setopt=clean_requirements_on_remove=False ImageMagick ImageMagick-c++ ImageMagick-c++-devel ImageMagick-devel ImageMagick-djvu ImageMagick-libs"
+                                $YUMDNFBIN -y remove --setopt=clean_requirements_on_remove=False ImageMagick ImageMagick-c++ ImageMagick-c++-devel ImageMagick-devel ImageMagick-djvu ImageMagick-libs
                                 if [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" = '9' ]] && [[ -z "$(rpm -qa libjxl)" || -z "$(rpm -qa liblqr)" ]]; then
-                                    $YUMDNFBIN -y install openjpeg2-devel djvulibre-libs highway jxl-pixbuf-loader libaom libdav1d libheif libjxl liblqr-1 libvmaf
+                                    $YUMDNFBIN -y install openjpeg2-devel djvulibre-libs highway jxl-pixbuf-loader libaom libdav1d libheif libjxl liblqr-1 libvmaf libraqm --enablerepo=remi${DISABLEREPO_DNF} --skip-broken
                                 fi
                                 echo "############## ImageMagick6 Routine End ##############"
                             fi
@@ -327,6 +334,17 @@ checkimagicksys() {
                             dnf module disable nginx:1.24 -y
                             echo
                             time $YUMDNFBIN -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --disablerepo=epel --enablerepo=remi${DISABLEREPO_DNF} --disableplugin=priorities${VERSIONLOCK_REPO} --skip-broken
+                        fi
+                        if [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" = '9' ]] && ! rpm -q "ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs" >/dev/null 2>&1; then
+                            # --skip-broken above leaves ImageMagick out when an EPEL-only dependency (libraqm) is
+                            # missing, so retry with EPEL enabled (epel.repo excludes its own ImageMagick packages)
+                            echo "time $YUMDNFBIN -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi${DISABLEREPO_DNF} --disableplugin=priorities${VERSIONLOCK_REPO} --skip-broken"
+                            time $YUMDNFBIN -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --enablerepo=remi${DISABLEREPO_DNF} --disableplugin=priorities${VERSIONLOCK_REPO} --skip-broken
+                        fi
+                        if [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" = '9' ]] && ! rpm -q "ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs" >/dev/null 2>&1; then
+                            cecho "ERROR: ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs is not installed after the ImageMagick install above" $boldred
+                            cecho "PHP imagick will not load. Find the missing dependency in the dnf output above," $boldred
+                            cecho "install it, then rerun centmin.sh menu 5 or menu 15" $boldred
                         fi
                         if [[ "$CENTOS_SEVEN" -eq '7' && "$(rpm -qa libwebp-devel)" ]]; then
                             yum -y swap libwebp-devel libwebp7-devel --enablerepo=remi
@@ -367,6 +385,11 @@ checkimagicksys() {
                             yum -y swap libwebp-devel libwebp7-devel --enablerepo=remi
                         fi
                         time yum -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++ ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs${IMG_HEIFOPT} LibRaw --enablerepo=remi${DISABLEREPO_DNF} --disableplugin=priorities${VERSIONLOCK_REPO}
+                        if [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" = '9' ]] && ! rpm -q "ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs" >/dev/null 2>&1; then
+                            cecho "ERROR: ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs is not installed after the ImageMagick install above" $boldred
+                            cecho "PHP imagick will not load. Find the missing dependency in the dnf output above," $boldred
+                            cecho "install it, then rerun centmin.sh menu 5 or menu 15" $boldred
+                        fi
                     fi
                 fi
             elif [ ! -f /etc/yum.repos.d/remi.repo ]; then
@@ -695,12 +718,29 @@ if [[ "$IMAGICKSOCHECK" = '1' || "$IMAGICKSOCHECKB" = '1' ]]; then
     echo ";imagick.skip_version_check=1" >> "${CONFIGSCANDIR}/imagick.ini"
 fi #check if imagick.so exists in php.ini
 
+# the build above carries on past a failed step and keeps the old imagick.so: when it is
+# missing or its ImageMagick libraries are gone, set imagick.ini aside so PHP starts without
+# "Unable to load dynamic library" (the next menu 5 run restores it and retries the build)
+local imagick_so imagick_so_failed=''
+imagick_so="$(php_extension_dir)/imagick.so"
+if [ ! -s "$imagick_so" ] || ldd "$imagick_so" | grep 'not found'; then
+    imagick_so_failed=y
+    mv -f "${CONFIGSCANDIR}/imagick.ini" "${CONFIGSCANDIR}/imagick.ini.missing-so"
+    cecho "ERROR: $imagick_so is missing or cannot load the libraries listed above" $boldred
+    cecho "${CONFIGSCANDIR}/imagick.ini is renamed to imagick.ini.missing-so so PHP starts without it" $boldred
+    cecho "Fix the ImageMagick install errors above, then rerun centmin.sh menu 15" $boldred
+else
+    rm -f "${CONFIGSCANDIR}/imagick.ini.missing-so"
+fi
+
     if [[ "$imagick_submenu" = 'submenu' ]]; then
         cmservice php-fpm restart
     fi
+    if [[ -z "$imagick_so_failed" ]]; then
     echo "*************************************************"
     cecho "* imagick PHP installed" $boldgreen
     echo "*************************************************"
+    fi
 
     fi
     fi # PHP_INSTALL=y
