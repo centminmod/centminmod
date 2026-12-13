@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='602'
+SCRIPT_INCREMENTVER='603'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -1965,6 +1965,11 @@ if [ -f "${CONFIGSCANBASE}/custom_config.inc" ]; then
     if [ -d "${CENTMINLOGDIR}" ]; then
         cat "${CONFIGSCANBASE}/custom_config.inc" > "${CENTMINLOGDIR}/etc-centminmod-custom-config-settings_${DT}.log"
     fi
+fi
+
+if [[ "$CENTOS_TEN" -eq '10' ]]; then
+  # EL10 has no ImageMagick 6 packages, so a custom_config.inc IMAGEMAGICK_SEVEN='n' cannot apply
+  IMAGEMAGICK_SEVEN='y'
 fi
 
 phpredis_igbinary_validate || exit $?

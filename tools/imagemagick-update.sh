@@ -560,10 +560,14 @@ checkimagicksys() {
         CENTOS_SIX='6'
     fi
 
-      if [[ "$CENTOS_SIX" = '6' ]]; then
-        REMI_IMAGEMAGICK_PKGNAME='6'
+      # Remi names ImageMagick 6 'ImageMagick' on EL8/EL9 ('ImageMagick7' for 7.x) and
+      # ImageMagick 7 'ImageMagick' on EL10; only EL6/EL7 use 'ImageMagick6'
+      if [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" = '9' ]] && rpm -q ImageMagick7 >/dev/null 2>&1; then
+        REMI_IMAGEMAGICK_PKGNAME='7'
+      elif [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" = '9' || "$CENTOS_TEN" = '10' ]]; then
+        REMI_IMAGEMAGICK_PKGNAME=''
       else
-        REMI_IMAGEMAGICK_PKGNAME="6"
+        REMI_IMAGEMAGICK_PKGNAME='6'
       fi
 
     cecho "Check for ImageMagicK System Updates (YUM)" $boldyellow
