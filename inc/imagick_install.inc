@@ -327,7 +327,8 @@ checkimagicksys() {
                                 echo "############## ImageMagick6 Routine End ##############"
                             fi
                             if [[ "$(rpm -qi libzip | grep -o libzip >/dev/null 2>&1; echo $?)" = '0' ]]; then
-                                # remove ImageMgick7 installed libzip
+                                # remove the libzip ImageMagick 7 installed; ImageMagick7-libs requires libzip, so this also
+                                # removes the ImageMagick7 packages the ImageMagick remove above leaves behind
                                 yum -y remove libzip libzip-devel
                             fi
                         fi
@@ -342,18 +343,22 @@ checkimagicksys() {
                         if [[ "$CENTOS_EIGHT" -eq '8' ]]; then
                             # for el8 libzip is an appstream module tied to php and nginx modules which disabled by default
                             # so temp re-enable nginx and php modules in order to get libzip installed and then re-disable them
-                            echo
-                            echo "dnf module enable nginx:1.24 -y"
-                            dnf module enable nginx:1.24 -y
-                            echo "dnf module enable php:8.2 -y"
-                            dnf module enable php:8.2 -y
-                            echo "dnf -y install libzip libzip-devel"
-                            dnf -y install libzip libzip-devel
-                            echo "dnf module disable php:8.2 -y"
-                            dnf module disable php:8.2 -y
-                            echo "dnf module disable nginx:1.24 -y"
-                            dnf module disable nginx:1.24 -y
-                            echo
+                            # ImageMagick 7 only: the ImageMagick 6 branch above removes libzip, so installing it again
+                            # here removed and reinstalled libzip on every run
+                            if [[ "$IMAGEMAGICK_SEVEN" = [yY] ]]; then
+                                echo
+                                echo "dnf module enable nginx:1.24 -y"
+                                dnf module enable nginx:1.24 -y
+                                echo "dnf module enable php:8.2 -y"
+                                dnf module enable php:8.2 -y
+                                echo "dnf -y install libzip libzip-devel"
+                                dnf -y install libzip libzip-devel
+                                echo "dnf module disable php:8.2 -y"
+                                dnf module disable php:8.2 -y
+                                echo "dnf module disable nginx:1.24 -y"
+                                dnf module disable nginx:1.24 -y
+                                echo
+                            fi
                             time $YUMDNFBIN -y install ImageMagick${REMI_IMAGEMAGICK_PKGNAME} ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-devel ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-c++-devel --disablerepo=epel --enablerepo=remi${DISABLEREPO_DNF} --disableplugin=priorities${VERSIONLOCK_REPO} --skip-broken
                         fi
                         if [[ "$CENTOS_EIGHT" = '8' || "$CENTOS_NINE" = '9' || "$CENTOS_TEN" = '10' ]] && ! rpm -q "ImageMagick${REMI_IMAGEMAGICK_PKGNAME}-libs" >/dev/null 2>&1; then
