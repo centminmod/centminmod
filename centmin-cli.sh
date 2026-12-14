@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='140.00beta01'
 SCRIPT_MAJORVER='140'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='580'
+SCRIPT_INCREMENTVER='581'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/01/25'
@@ -1061,7 +1061,7 @@ PHP_SRC_FAILFAST='y'            # 'n' disables ONLY the pre-yuminstall mirror pr
                                 # would restore the reported bug)
 PHP_TARBALL_MINBYTES='3000000'  # size floor; real php-8.x tarballs are 12-20MB
 PHPGEOIP_MAXVERNUM='80200'      # skip legacy geoip PHP ext at/above this php-config --vernum
-PHPMEMCACHE_MAXVERNUM='80600'   # skip memcache PHP ext (not memcached) at/above this php-config --vernum
+PHPMEMCACHE_MAXVERNUM='80700'   # skip memcache PHP ext (not memcached) at/above this php-config --vernum
 PHPMCRYPT_MAXVERNUM='80600'     # skip mcrypt PECL ext at/above this PHP version ID
 PHPSWOOLE_MAXVERNUM='80600'     # skip swoole PHP ext at/above this php-config --vernum
 PHP_EXTRA_MIRRORS=''            # space separated extra PHP mirror base URLs - the ONLY way to

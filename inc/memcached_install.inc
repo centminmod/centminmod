@@ -295,13 +295,13 @@ service memcached stop
 service memcached start
 
 #############################################
-# websupport-sk/pecl-memcache has no PHP 8.6 support yet (zval_dtor, WRONG_PARAM_COUNT
-# and INI_INT were removed), so skip it at/above PHPMEMCACHE_MAXVERNUM
+# websupport-sk/pecl-memcache supports PHP 8.6 from its 8.6 release (GitHub only, PECL
+# stays at 8.2); skip it at/above PHPMEMCACHE_MAXVERNUM until a newer PHP is supported
 MEMCACHE_PHP_SKIP='n'
     if [[ "$PHP_INSTALL" = [yY] ]]; then
 if [[ "$PHP_MEMCACHE" = [yY] ]]; then
     MEMCACHE_PHP_VERNUM=$(/usr/local/bin/php-config --vernum 2>/dev/null)
-    if [[ -n "$MEMCACHE_PHP_VERNUM" && "$MEMCACHE_PHP_VERNUM" -ge "${PHPMEMCACHE_MAXVERNUM:-80600}" ]]; then
+    if [[ -n "$MEMCACHE_PHP_VERNUM" && "$MEMCACHE_PHP_VERNUM" -ge "${PHPMEMCACHE_MAXVERNUM:-80700}" ]]; then
         MEMCACHE_PHP_SKIP='y'
         cecho "skipping memcache PHP extension - no upstream support for this PHP yet (memcached PHP extension is unaffected)" $boldyellow
         MEMCACHE_PHP_EXTDIR=$(/usr/local/bin/php-config --extension-dir 2>/dev/null)
@@ -329,7 +329,8 @@ if [[ "$PHP_MEMCACHE" = [yY] ]] && [[ "$MEMCACHE_PHP_SKIP" != 'y' ]]; then
         pushd "$DIR_TMP"
         if [[ "$PHPMUVER" = '8.0' || "$PHPCURRENTVER" = '8.0' || "$PHPMUVER" = '8.1' || "$PHPCURRENTVER" = '8.1' || "$PHPMUVER" = '8.2' || "$PHPCURRENTVER" = '8.2' || "$PHPMUVER" = '8.3' || "$PHPCURRENTVER" = '8.3' || "$PHPMUVER" = '8.4' || "$PHPCURRENTVER" = '8.4' || "$PHPMUVER" = '8.5' || "$PHPCURRENTVER" = '8.5' || "$PHPMUVER" = '8.6' || "$PHPCURRENTVER" = '8.6' || "$PHPVER_ID" -ge '80000' ]]; then
             rm -rf memcache-php8
-            time git clone https://github.com/websupport-sk/pecl-memcache.git memcache-php8
+            # pinned to the 8.6 release tag (PHP 8.0-8.6) rather than the main branch
+            time git -c advice.detachedHead=false clone -b 8.6 https://github.com/websupport-sk/pecl-memcache.git memcache-php8
             cd memcache-php8
         else
             rm -rf memcache-php7
