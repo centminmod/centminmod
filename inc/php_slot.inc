@@ -1437,7 +1437,7 @@ php_slot_ext_unsupported() {
       [[ -n "$pfx" && "$("$pfx/bin/php" -n -r 'echo PHP_ZTS;' 2>/dev/null)" = 1 ]] &&
         { echo "imap is not built for a thread-safe (ZTS) PHP $mver: imap is not thread-safe"; return 0; } ;;
     memcache)
-      (( vernum >= ${PHPMEMCACHE_MAXVERNUM:-80600} )) && { echo "memcache is not built for PHP $mver (no upstream support yet); memcached is"; return 0; } ;;
+      (( vernum >= ${PHPMEMCACHE_MAXVERNUM:-80700} )) && { echo "memcache is not built for PHP $mver (no upstream support yet); memcached is"; return 0; } ;;
     swoole)
       (( vernum >= ${PHPSWOOLE_MAXVERNUM:-80600} )) && { echo "swoole is not built for PHP $mver (no upstream support yet)"; return 0; }
       # 5.0.0-6.1.11 and 6.2.0-6.2.4 let a request delete files; the fixed releases need PHP 8.1+

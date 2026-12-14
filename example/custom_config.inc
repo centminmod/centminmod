@@ -5509,9 +5509,9 @@
 
 # PHP memcache Extension Maximum PHP Version
 # Skip the memcache PHP extension (not memcached) at/above this php-config --vernum
-# websupport-sk/pecl-memcache does not build on PHP 8.6 yet; the memcached PHP extension is unaffected
-# Raise it (e.g. '90000') once upstream supports PHP 8.6
-#PHPMEMCACHE_MAXVERNUM='80600'
+# websupport-sk/pecl-memcache 8.6 supports PHP 8.0-8.6; the memcached PHP extension is unaffected
+# Raise it (e.g. '90000') once upstream supports a newer PHP
+#PHPMEMCACHE_MAXVERNUM='80700'
 
 # PHP mcrypt PECL Extension Maximum PHP Version
 # Skip the mcrypt PECL extension at/above this PHP version ID

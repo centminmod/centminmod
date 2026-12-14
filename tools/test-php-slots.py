@@ -919,13 +919,17 @@ def check_extensions():
         # PHP 8.6 uses the redis git source, as a menu 5 build does
         r, calls = run("CMM_PHP_SLOT=86; php_slot_extensions", CMM_PHP_SLOT_EXTS="redis", VER="8.6.0", VERNUM="80600")
         assert calls == ["redis mu=8.6 mv=8.6 vid=80600 pie=n tmp=phpslot86-ext ig=n git=y mc=n/n igi=n"], calls
-        # PHP 8.6: memcache has no release; best effort (a new slot: no memcache.ini yet) says so and
-        # builds memcached alone, a list refuses it
+        # PHP 8.6: memcache builds by default (pecl-memcache 8.6 release)
         (scan / "memcache.ini").unlink()
-        r, calls = run("CMM_PHP_SLOT=86; unset CMM_PHP_SLOT_EXTS; PHP_MEMCACHE=y; php_slot_extensions", VER="8.6.0", VERNUM="80600")
+        r, calls = run("CMM_PHP_SLOT=86; php_slot_extensions", CMM_PHP_SLOT_EXTS="memcache", VER="8.6.0", VERNUM="80600")
+        assert "rc=0" in r.stdout and "memcache is not built" not in r.stdout + r.stderr and [c.split()[0] for c in calls] == ["memcached-installer"] and " mc=y/" in calls[0], (calls, r.stdout)
+        (scan / "memcache.ini").unlink(missing_ok=True)
+        # at/above PHPMEMCACHE_MAXVERNUM: best effort (a new slot: no memcache.ini yet) says so and
+        # builds memcached alone, a list refuses it
+        r, calls = run("CMM_PHP_SLOT=86; unset CMM_PHP_SLOT_EXTS; PHP_MEMCACHE=y; PHPMEMCACHE_MAXVERNUM=80600; php_slot_extensions", VER="8.6.0", VERNUM="80600")
         assert "rc=0" in r.stdout and "memcache is not built for PHP 8.6" in r.stdout and "built without memcache" not in r.stdout, r.stdout
         assert [c for c in calls if c.startswith("memcached-installer")] == ["memcached-installer mu=8.6 mv=8.6 vid=80600 pie=n tmp=phpslot86-ext ig=y git=y mc=n/y igi=y"], calls
-        r, calls = run("CMM_PHP_SLOT=86; php_slot_extensions", CMM_PHP_SLOT_EXTS="memcache", VER="8.6.0", VERNUM="80600")
+        r, calls = run("CMM_PHP_SLOT=86; PHPMEMCACHE_MAXVERNUM=80600; php_slot_extensions", CMM_PHP_SLOT_EXTS="memcache", VER="8.6.0", VERNUM="80600")
         assert "rc=1" in r.stdout and "memcache is not built for PHP 8.6" in r.stdout + r.stderr and calls == [], (calls, r.stdout)
         # imap: PHPIMAP=y is a PECL build from PHP 8.4, after mailparse with the toggle on...
         r, calls = run("CMM_PHP_SLOT=84; unset CMM_PHP_SLOT_EXTS; PHPIMAP=y; php_slot_extensions", VER="8.4.15", VERNUM="80415")
