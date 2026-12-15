@@ -874,6 +874,7 @@ acme_keylength_existing() {
   fi
   # an ec-256 cert this renew would order is left to acme.sh
   ake_ec256_skip=""
+  ake_ec256_rc=0
   if [[ "$ake_ecclen" = 'ec-256' ]] && [[ "$DUALCERTS" = [yY] || "$KEYLENGTH" = 'ec-256' ]]; then
     acme_ec256_handoff
   fi
@@ -940,6 +941,14 @@ acme_ec256_handoff() {
     case "$testcert" in
       live|lived|wplive|wplived)
         "$ACMEBINARY" --renew -d "$vhostname" --ecc $ACMEDEBUG_OPT
+        ake_ec256_rc=$?
+        # acme.sh returns 2 for a cert that is not due yet. Any other failure
+        # fails renew (ake_ec256_rc), as a failed acmetool order does
+        if [[ "$ake_ec256_rc" = '2' ]]; then
+          ake_ec256_rc=0
+        elif [[ "$ake_ec256_rc" != '0' ]]; then
+          echo "failed: $ACMEBINARY --renew -d $vhostname --ecc exited $ake_ec256_rc"
+        fi
         ;;
     esac
   else
@@ -3677,7 +3686,7 @@ renew_acme() {
     /usr/bin/ngxreload >/dev/null 2>&1
     if [[ "$ake_ec256_skip" = 'y' && "$DUALCERTS" != [yY] ]]; then
       # acme.sh renews the ec-256 cert itself (acme_ec256_handoff)
-      return 0
+      return "$ake_ec256_rc"
     fi
     echo
     echo "-----------------------------------------------------------"
@@ -3868,6 +3877,7 @@ renew_acme() {
       echo
     fi  # reloadcmd_setup
   fi
+  [[ "$ake_ec256_rc" = '0' ]] || return "$ake_ec256_rc"
 }
 
 #####################
@@ -4738,7 +4748,7 @@ webroot_renewacme() {
     /usr/bin/ngxreload >/dev/null 2>&1
     if [[ "$ake_ec256_skip" = 'y' && "$DUALCERTS" != [yY] ]]; then
       # acme.sh renews the ec-256 cert itself (acme_ec256_handoff)
-      return 0
+      return "$ake_ec256_rc"
     fi
     echo
     echo "-----------------------------------------------------------"
@@ -4929,6 +4939,7 @@ webroot_renewacme() {
       echo
     fi  # reloadcmd_setup
   fi
+  [[ "$ake_ec256_rc" = '0' ]] || return "$ake_ec256_rc"
 }
 
 #####################
