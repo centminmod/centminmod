@@ -14,7 +14,7 @@ ARCH_CHECK="$(uname -m)"
 ###############################################################
 # variables
 ###############################################################
-ACMEVER='1.0.98'
+ACMEVER='1.1.1'
 DT=$(date +"%d%m%y-%H%M%S")
 ACMEDEBUG='n'
 ACMEDEBUG_LOG='y'
@@ -28,20 +28,35 @@ ACMETWOAPI_BRANCH='2'
 ACME_MUSTSTAPLE='n'
 # options for KEYLENGTH
 # 2048, 3072, 4096, 8192, ec-256, ec-384
-KEYLENGTH='2048'
-# every 60 days for auto renewal of SSL certificate
-RENEWDAYS='60'
+# ec-256 is issued as ec-384: acme.sh 3.1.8+ refuses new ec-256 keys
+# default ECDSA P-384, the curve of Let's Encrypt's ECDSA root and
+# intermediates. issue, reissue and reissue-only use the defaults;
+# renew and renewall keep each cert's current key type and size, and leave
+# ec-256 certs to acme.sh's own renewal, which moves them to ec-384.
+# move existing certs to the defaults with: acmetool.sh keymigrate
+KEYLENGTH='ec-384'
+# renew certs this many days after issue (acme.sh --days). 30 leaves a
+# 15 day margin on 45 day certs. acme.sh saves the value per cert and its
+# cron renewals reuse it, so an existing cert keeps its old value until
+# acmetool.sh issues it again with --days; the CA's ARI renewal window can
+# still move a renewal earlier
+RENEWDAYS='30'
 
 # https://community.letsencrypt.org/t/the-acme-sh-will-change-default-ca-to-zerossl-on-august-1st-2021/144052
 # set to default CA letsencrypt always
 ACME_DEFAULT_CA='letsencrypt'
 ACME_PREFERRED_CHAIN=' --preferred-chain "ISRG"'
 
-# if set to yes, will issue and setup both RSA 2048bit +
-# ECDSA 256bit SSL certificates as outlined at
+# if set to yes, will issue and setup both RSA 3072bit +
+# ECDSA P-384 SSL certificates as outlined at
 # https://community.centminmod.com/posts/39989/
+# RSA key size = KEYLENGTH if set to an RSA size in persistent
+# config, else KEYLENGTH_DUAL_RSA. ECDSA key = KEYLENGTH_DUAL.
+# An ECDSA KEYLENGTH set in persistent config turns DUALCERTS off
+# (single ECDSA cert), as before
 DUALCERTS='n'
-KEYLENGTH_DUAL='ec-256'
+KEYLENGTH_DUAL='ec-384'
+KEYLENGTH_DUAL_RSA='3072'
 ECC_ACMEHOMESUFFIXDUAL='_ecc'
 ECC_SUFFIXDUAL='-ecc'
 ECCFLAG_DUAL=' --ecc'
@@ -275,6 +290,10 @@ if [ ! -d "$ACMESH_BACKUPDIR" ]; then
   mkdir -p "$ACMESH_BACKUPDIR"
 fi
 
+# tell a KEYLENGTH set in persistent config from the default (DUALCERTS below)
+KEYLENGTH_DEFAULT="$KEYLENGTH"
+KEYLENGTH=''
+
 if [ -f "/etc/centminmod/custom_config.inc" ]; then
   # default is at /etc/centminmod/custom_config.inc
   dos2unix -q "/etc/centminmod/custom_config.inc"
@@ -294,12 +313,44 @@ if [ -f "/etc/centminmod/acmetool-config.ini" ]; then
   . "/etc/centminmod/acmetool-config.ini"
 fi
 
-if [[ "$DUALCERTS" = [yY] ]] && [[ "$KEYLENGTH" = 'ec-256' || "$KEYLENGTH" = 'ec-384' ]]; then
-  # DUALCERTS='y' will already auto set KEYLENGTH so does not need user to set it
-  # As user set KEYLENGTH will conflict with DUALCERTS='y' so if if user manually
-  # sets KEYLENGTH to ECC 256 or 384 values, auto disable DUALCERTS
-  DUALCERTS='n'
+KEYLENGTH_CONFIG="$KEYLENGTH"
+KEYLENGTH="${KEYLENGTH:-$KEYLENGTH_DEFAULT}"
+
+# acme.sh 3.1.8+ refuses --keylength ec-256 (or a P-256 curve name) unless
+# --force is given, and an issue with --force pins that cert to ec-256
+# (Le_KeepKeylength), so an ec-256 setting in persistent config is issued as ec-384
+case "$KEYLENGTH" in
+  ec-256|prime256v1|secp256r1|P-256)
+    echo "KEYLENGTH='$KEYLENGTH' is issued as ec-384 (acme.sh refuses new ec-256 keys)"
+    KEYLENGTH='ec-384'
+    KEYLENGTH_CONFIG='ec-384'
+    ;;
+esac
+if [[ "$DUALCERTS" = [yY] ]]; then
+  # dual certs = RSA cert issued with KEYLENGTH + ECDSA cert issued with
+  # KEYLENGTH_DUAL. Keep an RSA KEYLENGTH set in persistent config, else use
+  # KEYLENGTH_DUAL_RSA. An ECDSA KEYLENGTH set in persistent config keeps a
+  # single ECDSA cert, as before
+  case "$KEYLENGTH" in
+    2048|3072|4096|8192) ;;
+    *)
+      if [[ "$KEYLENGTH_CONFIG" = ec-* ]]; then
+        DUALCERTS='n'
+      else
+        KEYLENGTH="$KEYLENGTH_DUAL_RSA"
+      fi
+      ;;
+  esac
 fi
+# KEYLENGTH_DUAL likewise, once DUALCERTS is settled
+case "$KEYLENGTH_DUAL" in
+  ec-256|prime256v1|secp256r1|P-256)
+    if [[ "$DUALCERTS" = [yY] ]]; then
+      echo "KEYLENGTH_DUAL='$KEYLENGTH_DUAL' is issued as ec-384 (acme.sh refuses new ec-256 keys)"
+    fi
+    KEYLENGTH_DUAL='ec-384'
+    ;;
+esac
 
 if [[ "$FORCE_IPVFOUR" != [yY] ]]; then
   ipv_forceopt=""
@@ -389,6 +440,7 @@ else
   ACMEOCSP=''
 fi
 
+set_ecc_vars() {
 if [[ "$KEYLENGTH" = 'ec-256' || "$KEYLENGTH" = 'ec-384' ]]; then
   ECCFLAG=' --ecc'
   ECC_SUFFIX='-ecc'
@@ -398,6 +450,8 @@ else
   ECC_SUFFIX=""
   ECC_ACMEHOMESUFFIX=""
 fi
+}
+set_ecc_vars
 
 # Global Cloudflare DNS acme.sh support routine
 # if CF_DNSAPI_GLOBAL enabled for Cloudflare DNS mode, use Cloudflare API for setting
@@ -657,13 +711,517 @@ pushover_alert() {
 }
 
 #####################
+acme_domains_list() {
+  # domains with an acme.sh cert still set to renew: RSA certs are in
+  # ${ACMECERTHOME}domain/, ECDSA certs in ${ACMECERTHOME}domain_ecc/
+  for adl_dir in "${ACMECERTHOME}"*.*/; do
+    adl_name=$(basename "$adl_dir")
+    adl_name="${adl_name%_ecc}"
+    if [ -f "${adl_dir}${adl_name}.conf" ]; then
+      echo "$adl_name"
+    fi
+  done | sort -u
+}
+
+#####################
+acme_confval() {
+  # acme_confval <acme.sh domain conf> <key> prints the saved value
+  grep -s "^${2}=" "$1" | tail -1 | cut -d '=' -f 2- | tr -d "'\""
+}
+
+#####################
+acme_confset() {
+  # acme_confset <acme.sh domain conf> <key> <value> saves a value the way
+  # acme.sh does: key='value'
+  if grep -q "^${2}=" "$1"; then
+    sed -i "s|^${2}=.*|${2}='${3}'|" "$1"
+  else
+    echo "${2}='${3}'" >> "$1"
+  fi
+}
+
+#####################
+acme_ngx_served() {
+  # acme_ngx_served <domain> sets an_rsa / an_ecc to 'y' when the domain's
+  # nginx crt.key.conf serves its RSA / ECDSA acme.sh cert
+  an_rsa='n'
+  an_ecc='n'
+  an_inc="/usr/local/nginx/conf/ssl/${1}/${1}.crt.key.conf"
+  an_d="${1//./\\.}"
+  if [ -f "$an_inc" ]; then
+    grep -q "^[[:space:]]*ssl_certificate[[:space:]].*/${an_d}-acme\.cer;" "$an_inc" && an_rsa='y'
+    grep -q "^[[:space:]]*ssl_certificate[[:space:]].*/${an_d}-acme-ecc\.cer;" "$an_inc" && an_ecc='y'
+  fi
+  return 0
+}
+
+#####################
+acme_crtkeyinc_switchable() {
+  # acme_crtkeyinc_switchable <crt.key.conf> <cert path prefix> <old suffix>
+  # is true for a single cert include that serves the <old suffix> acme.sh
+  # cert: the only include acme_crtkeyinc_paths switches between RSA and ECDSA
+  acs_path="${2//./\\.}"
+  [[ "$(grep -cs '^[[:space:]]*ssl_certificate[[:space:]]' "$1")" -eq 1 ]] && grep -q "^[[:space:]]*ssl_certificate[[:space:]].*${acs_path}-acme${3}\.cer;" "$1"
+}
+
+#####################
+acme_cert_inuse() {
+  # acme_cert_inuse <domain> <suffix> prints the nginx config lines, outside
+  # comments, that use the domain's acme.sh cert (suffix: empty for RSA,
+  # -ecc for ECDSA). True when there is one
+  grep -rsF --include='*.conf' "/${1}-acme${2}.cer" /usr/local/nginx/conf | grep -v ':[[:space:]]*#'
+}
+
+#####################
+acme_certkeylength() {
+  # acme_certkeylength <cert file> prints the cert's key the way acme.sh
+  # names key lengths: 2048, 3072 ... for RSA, ec-256, ec-384 ... for ECDSA
+  ack_text=$(openssl x509 -in "$1" -noout -text 2>/dev/null)
+  # OpenSSL 1.x-3.x: Public-Key: (384 bit)
+  # OpenSSL 4.x ECDSA: Public-Key: (384 bit field, 192 bit security level)
+  ack_bits=$(echo "$ack_text" | grep -m1 -o 'Public-Key: ([0-9]* bit' | grep -o '[0-9][0-9]*')
+  if [[ -z "$ack_bits" ]]; then
+    return 1
+  fi
+  if echo "$ack_text" | grep -q 'id-ecPublicKey'; then
+    echo "ec-${ack_bits}"
+  else
+    echo "$ack_bits"
+  fi
+}
+
+#####################
+acme_keylength_existing() {
+  # renew keeps the key type of the domain's existing acme.sh cert, preferring
+  # the cert nginx serves, so it never switches a single cert site to another
+  # key type. keymigrate changes key types. With DUALCERTS='y' a missing RSA
+  # or ECDSA cert is ordered with the KEYLENGTH / KEYLENGTH_DUAL defaults
+  ake_rsa="${ACMECERTHOME}${vhostname}/${vhostname}.conf"
+  ake_ecc="${ACMECERTHOME}${vhostname}_ecc/${vhostname}.conf"
+  ake_rsalen=""
+  ake_ecclen=""
+  if [ -f "$ake_rsa" ]; then
+    # acme.sh reads an empty Le_Keylength as RSA 2048
+    ake_rsalen=$(acme_confval "$ake_rsa" Le_Keylength)
+    ake_rsalen="${ake_rsalen:-2048}"
+  fi
+  if [ -f "$ake_ecc" ]; then
+    ake_ecclen=$(acme_confval "$ake_ecc" Le_Keylength)
+  fi
+  # acme.sh also takes the P-256 curve names for ec-256
+  case "$ake_ecclen" in
+    prime256v1|secp256r1|P-256) ake_ecclen='ec-256' ;;
+  esac
+  # an ECDSA conf left by an order that failed before acme.sh made its key
+  # has no Le_Keylength: there is no ECDSA cert to keep
+  if [[ "$ake_ecclen" != ec-* ]]; then
+    ake_ecclen=""
+  fi
+  if [[ "$DUALCERTS" = [yY] ]]; then
+    if [[ "$ake_rsalen" ]]; then
+      KEYLENGTH="$ake_rsalen"
+    fi
+    if [[ "$ake_ecclen" ]]; then
+      KEYLENGTH_DUAL="$ake_ecclen"
+    fi
+  else
+    acme_ngx_served "$vhostname"
+    if [[ "$ake_ecclen" && "$an_ecc" = 'y' && "$an_rsa" != 'y' ]]; then
+      KEYLENGTH="$ake_ecclen"
+    elif [[ "$ake_rsalen" && "$an_rsa" = 'y' ]]; then
+      KEYLENGTH="$ake_rsalen"
+    elif [[ "$ake_ecclen" ]] && [[ "$KEYLENGTH" = ec-* || -z "$ake_rsalen" ]]; then
+      KEYLENGTH="$ake_ecclen"
+    elif [[ "$ake_rsalen" ]]; then
+      KEYLENGTH="$ake_rsalen"
+    fi
+  fi
+  # an ec-256 cert this renew would order is left to acme.sh
+  ake_ec256_skip=""
+  if [[ "$ake_ecclen" = 'ec-256' ]] && [[ "$DUALCERTS" = [yY] || "$KEYLENGTH" = 'ec-256' ]]; then
+    acme_ec256_handoff
+  fi
+  set_ecc_vars
+  echo "renew with existing key type: KEYLENGTH=$KEYLENGTH"
+}
+
+#####################
+acme_ec256_handoff() {
+  # acme.sh 3.1.8+ refuses to order an ec-256 key without --force, and an
+  # --issue with another key length stops at the existing domain key. acme.sh's
+  # own renewal (its cron job) moves an unpinned ec-256 cert to ec-384: it makes
+  # the new key beside the old one, swaps it in only with the new cert, and
+  # installs it with the cert's own CA, install paths and reload command. So
+  # renew orders no ec-256 cert (ake_ec256_skip), clears the ec-256 pin
+  # (Le_KeepKeylength) an --issue with --force saved, and says how the cert moves
+  if ! grep -qs '^_check_keylength()' "$ACMEBINARY"; then
+    # acme.sh before 3.1.8 still orders ec-256 keys
+    return
+  fi
+  ake_ec256_skip='y'
+  if [[ "$(acme_confval "$ake_ecc" Le_KeepKeylength)" = '1' ]]; then
+    if acme_confset "$ake_ecc" Le_KeepKeylength ''; then
+      echo "${vhostname}_ecc: cleared its ec-256 pin (Le_KeepKeylength)"
+    else
+      echo "${vhostname}_ecc: failed to clear Le_KeepKeylength in $ake_ecc"
+    fi
+  fi
+  # acme.sh renews a cert from the CA saved in its conf (Le_API), so a live
+  # run points a cert from the staging CA to a live reissue instead
+  ake_api=$(acme_confval "$ake_ecc" Le_API)
+  case "$testcert" in
+    live|lived|wplive|wplived)
+      if [[ "$ake_api" = *staging* || "$ake_api" = *test* ]]; then
+        echo "${vhostname}_ecc is an ECDSA 256 cert from the staging CA ($ake_api),"
+        echo "acme.sh renews it from that CA. Issue a live ECDSA 384 cert with:"
+        if [[ "$customwebroot" ]]; then
+          echo "$SCRIPT_DIR/acmetool.sh webroot-reissue $vhostname $customwebroot live"
+        else
+          echo "$SCRIPT_DIR/acmetool.sh reissue-only $vhostname live"
+        fi
+        if [[ "$DUALCERTS" = [yY] ]]; then
+          echo "this renew orders only the RSA cert"
+        fi
+        return
+      fi
+      ;;
+  esac
+  if [[ -z "$(acme_confval "$ake_ecc" Le_RealCertPath)$(acme_confval "$ake_ecc" Le_RealFullChainPath)" ]]; then
+    echo "${vhostname}_ecc has no install paths in $ake_ecc: acme.sh renews it but"
+    echo "copies it nowhere, as for a certonly cert. For nginx to serve it, run:"
+    if [[ "$customwebroot" ]]; then
+      echo "$SCRIPT_DIR/acmetool.sh webroot-reissue $vhostname $customwebroot live"
+    else
+      echo "$SCRIPT_DIR/acmetool.sh reissue $vhostname live"
+    fi
+  fi
+  if ! crontab -l 2>/dev/null | grep -qs '^[^#]*acme\.sh.*--cron'; then
+    echo "${vhostname}_ecc is an ECDSA 256 cert and root's crontab has no acme.sh"
+    echo "cron job (add it with: $ACMEBINARY --install-cronjob). acme.sh renews it"
+    echo "as ECDSA 384 when it is due, with its own CA and install paths:"
+    echo "$ACMEBINARY --renew -d $vhostname --ecc"
+    # a live run renews it now, a staging run never renews a live cert
+    case "$testcert" in
+      live|lived|wplive|wplived)
+        "$ACMEBINARY" --renew -d "$vhostname" --ecc $ACMEDEBUG_OPT
+        ;;
+    esac
+  else
+    echo "${vhostname}_ecc is an ECDSA 256 cert: acme.sh's cron job renews it as"
+    echo "ECDSA 384 when it is due, with its own CA and install paths. To move it now:"
+    echo "$ACMEBINARY --renew -d $vhostname --ecc --force"
+  fi
+}
+
+#####################
+keymigrate_samekey() {
+  # keymigrate_samekey <acme.sh domain conf> <new key length> <ecc flag>
+  # same key type, new size. acme.sh makes a key of the saved Le_Keylength
+  # when the domain key is missing, on its cron renewals and on acmetool.sh
+  # issues alike, so the key is moved aside. Le_ForceNewDomainKey is not used:
+  # only acme.sh --renew reads it and acme.sh keeps it set, making a new key
+  # at every later renewal
+  kss_dir=$(dirname "$1")
+  kss_name=$(basename "$kss_dir")
+  kss_key="${kss_dir}/${km_d}.key"
+  kss_cur=$(acme_certkeylength "${kss_dir}/${km_d}.cer")
+  if [[ -z "$kss_cur" ]]; then
+    echo "  skip: $kss_name has no issued cert"
+    return 0
+  fi
+  if [[ "$kss_cur" = "$2" ]]; then
+    echo "  ok: $kss_name cert key is $2"
+    return 0
+  fi
+  if [[ ! -f "$kss_key" && "$(acme_confval "$1" Le_Keylength)" = "$2" ]]; then
+    echo "  pending: $kss_name $kss_cur -> $2, acme.sh makes the new key at its next renewal"
+  else
+    echo "  $kss_name: $kss_cur -> $2 with a new key at its next acme.sh renewal"
+    if [[ "$km_live" != 'live' ]]; then
+      return 0
+    fi
+    if ! cp -a "$1" "${1}-keymigrate-${DT}.bak"; then
+      echo "  failed: backup of $1"
+      return 1
+    fi
+    # move aside the key, its CSR (acme.sh would sign the old CSR again) and
+    # any key acme.sh made ahead of time for the old size
+    for kss_f in "$kss_key" "${kss_dir}/${km_d}.csr" "${kss_key}.next"; do
+      if [ -f "$kss_f" ] && ! mv -f "$kss_f" "${kss_f}-keymigrate-${DT}.bak"; then
+        echo "  failed: moving $kss_f aside"
+        return 1
+      fi
+    done
+    if ! acme_confset "$1" Le_Keylength "$2"; then
+      echo "  failed: saving Le_Keylength='$2' in $1"
+      return 1
+    fi
+  fi
+  if [[ "$km_live" = 'live' && "$km_when" = 'now' ]]; then
+    echo "  renew now: $ACMEBINARY --renew --force -d ${km_d}${3}"
+    if ! "$ACMEBINARY" --renew --force -d "$km_d"${3}; then
+      echo "  failed: renewal of $kss_name, acme.sh retries it at its next cron run"
+      return 1
+    fi
+  fi
+  return 0
+}
+
+#####################
+keymigrate_remove() {
+  # keymigrate_remove <ecc flag> stops renewing the unused cert, files are kept
+  if [[ "$1" ]]; then
+    kr_suffix='-ecc'
+  else
+    kr_suffix=''
+  fi
+  if acme_cert_inuse "$km_d" "$kr_suffix" >/dev/null; then
+    echo "  keep renewing ${km_d}-acme${kr_suffix}.cer, nginx config still uses it:"
+    acme_cert_inuse "$km_d" "$kr_suffix" | sed 's/^/    /'
+    return 0
+  fi
+  echo "  stop renewing the unused acme.sh cert: $ACMEBINARY --remove -d ${km_d}${1}"
+  if [[ "$km_live" = 'live' ]]; then
+    "$ACMEBINARY" --remove -d "$km_d"${1}
+  fi
+}
+
+#####################
+keymigrate_switch_drop() {
+  # stop renewing the new acme.sh cert of a failed switch, so renew keeps the
+  # current cert and a later keymigrate run can retry the switch
+  if [ -f "$km_tconf" ]; then
+    "$ACMEBINARY" --remove -d "$km_d"${ECCFLAG}
+  fi
+}
+
+#####################
+keymigrate_switch() {
+  # keymigrate_switch <old acme.sh domain conf> <old ecc flag>
+  # RSA <-> ECDSA is a new acme.sh cert in the other domain folder, so it
+  # needs a new cert order now. Then nginx is switched over and the old
+  # cert is no longer renewed
+  kms_name=$(basename "$(dirname "$1")")
+  kms_nextrenew=$(acme_confval "$1" Le_NextRenewTime)
+  if [[ "$km_when" = 'due' ]]; then
+    if [[ ! "$kms_nextrenew" =~ ^[0-9]+$ ]]; then
+      echo "  skip: $kms_name has no saved renewal time, switch it without due"
+      return 0
+    fi
+    if [[ "$(date +%s)" -lt "$(( kms_nextrenew - 7*86400 ))" ]]; then
+      echo "  pending: switch to $KEYLENGTH from 7 days before its renewal on $(acme_confval "$1" Le_NextRenewTimeStr)"
+      return 0
+    fi
+  fi
+  kms_api=$(acme_confval "$1" Le_API)
+  if [[ "$kms_api" = *staging* || "$kms_api" = *test* ]]; then
+    echo "  skip: the current cert is a staging (test) cert, issue a live cert with:"
+    echo "  $SCRIPT_DIR/acmetool.sh reissue-only $km_d live"
+    return 0
+  fi
+  # the new cert order carries over only the domains, the validation method
+  # and the CA: leave certs with other saved acme.sh settings to a reissue
+  for kms_k in Le_ChallengeAlias Le_LocalAddress Le_PostHook Le_RenewHook Le_DeployHook Le_Certificate_Profile Le_Valid_From Le_Valid_To Le_ExtKeyUse; do
+    if [[ "$(acme_confval "$1" "$kms_k")" ]]; then
+      echo "  skip: $kms_name has $kms_k set, which the switch does not carry over, reissue with:"
+      echo "  $SCRIPT_DIR/acmetool.sh reissue-only $km_d live"
+      return 0
+    fi
+  done
+  kms_webroot=$(acme_confval "$1" Le_Webroot | tr ',' '\n' | sort -u)
+  case "$kms_webroot" in
+    *$'\n'*) kms_validate=() ;;
+    /*) kms_validate=(-w "$kms_webroot") ;;
+    dns_*) kms_validate=(--dns "$kms_webroot") ;;
+    *) kms_validate=() ;;
+  esac
+  if [[ "${#kms_validate[@]}" -eq 0 ]]; then
+    echo "  skip: validation method '$(acme_confval "$1" Le_Webroot)' is not automated, reissue with:"
+    echo "  $SCRIPT_DIR/acmetool.sh reissue-only $km_d live"
+    return 0
+  fi
+  kms_domains=(-d "$km_d")
+  kms_alt=$(acme_confval "$1" Le_Alt)
+  if [[ "$kms_alt" && "$kms_alt" != 'no' ]]; then
+    IFS=',' read -r -a kms_alts <<< "$kms_alt"
+    for kms_a in "${kms_alts[@]}"; do
+      kms_domains+=(-d "$kms_a")
+    done
+  fi
+  kms_server=()
+  if [[ "$kms_api" ]]; then
+    kms_server=(--server "$kms_api")
+  fi
+  kms_ssl="/usr/local/nginx/conf/ssl/${km_d}/${km_d}"
+  kms_inc="${kms_ssl}.crt.key.conf"
+  if [[ "$ECC_SUFFIX" ]]; then
+    kms_oldsuffix=''
+  else
+    kms_oldsuffix='-ecc'
+  fi
+  # acme_crtkeyinc_paths only switches a single cert include of the old
+  # cert: check that before the cert order
+  if ! acme_crtkeyinc_switchable "$kms_inc" "$kms_ssl" "$kms_oldsuffix"; then
+    echo "  skip: $kms_inc is not a single cert include of ${km_d}-acme${kms_oldsuffix}.cer, switch it by hand"
+    return 0
+  fi
+  if [ -f "$km_tconf" ] && [[ "$(acme_confval "$km_tconf" Le_CertCreateTime)" ]]; then
+    echo "  skip: $(dirname "$km_tconf") already holds an issued $KEYLENGTH acme.sh cert that nginx does not serve."
+    echo "  check it, stop renewing it with: $ACMEBINARY --remove -d ${km_d}${ECCFLAG}"
+    echo "  then run keymigrate for $km_d again"
+    return 0
+  fi
+  echo "  switch to a new $KEYLENGTH cert now (new cert order)"
+  if [[ "$km_live" != 'live' ]]; then
+    return 0
+  fi
+  # a broken nginx config would fail the switch after the cert order: check first
+  if ! /usr/local/sbin/nginx -t >/dev/null 2>&1; then
+    echo "  failed: nginx -t fails, fix the nginx config first"
+    return 1
+  fi
+  echo "${ACMEBINARY}${ACMEOCSP} --force --issue ${kms_domains[*]} ${kms_server[*]} --days $RENEWDAYS --pre-hook \"/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $km_d\" ${kms_validate[*]} -k \"$KEYLENGTH\" --useragent \"$LE_USERAGENT\" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}"
+  if ! "$ACMEBINARY"${ACMEOCSP} --force --issue "${kms_domains[@]}" "${kms_server[@]}" --days "$RENEWDAYS" --pre-hook "/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $km_d" "${kms_validate[@]}" -k "$KEYLENGTH" --useragent "$LE_USERAGENT" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}; then
+    echo "  failed: $KEYLENGTH cert order for $km_d, nginx and the current cert are unchanged"
+    keymigrate_switch_drop
+    return 1
+  fi
+  if ! "$ACMEBINARY" --installcert -d "$km_d" --certpath "${kms_ssl}-acme${ECC_SUFFIX}.cer" --keypath "${kms_ssl}-acme${ECC_SUFFIX}.key" --capath "${kms_ssl}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "${kms_ssl}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}; then
+    echo "  failed: installing the new $KEYLENGTH cert for $km_d, nginx and the current cert are unchanged"
+    keymigrate_switch_drop
+    return 1
+  fi
+  if ! cp -a "$kms_inc" "${kms_inc}-keymigrate-${DT}.bak"; then
+    echo "  failed: backup of $kms_inc, nginx and the current cert are unchanged"
+    keymigrate_switch_drop
+    return 1
+  fi
+  vhostname="$km_d"
+  acme_crtkeyinc_paths
+  if acme_crtkeyinc_switchable "$kms_inc" "$kms_ssl" "$ECC_SUFFIX" && /usr/local/sbin/nginx -t >/dev/null 2>&1 && /usr/bin/ngxreload; then
+    echo "  switched nginx to the $KEYLENGTH cert"
+    keymigrate_remove "$2"
+    return
+  fi
+  echo "  failed: nginx not switched to the $KEYLENGTH cert"
+  if \cp -af "${kms_inc}-keymigrate-${DT}.bak" "$kms_inc" && /usr/local/sbin/nginx -t >/dev/null 2>&1 && /usr/bin/ngxreload; then
+    echo "  restored $kms_inc and stopped renewing the new $KEYLENGTH acme.sh cert"
+    keymigrate_switch_drop
+  else
+    echo "  ERROR: restoring $kms_inc from ${kms_inc}-keymigrate-${DT}.bak or reloading nginx failed: check nginx now"
+    echo "  both acme.sh certs are kept renewing"
+  fi
+  return 1
+}
+
+#####################
+keymigrate_domain() {
+  # keymigrate_domain <domain>: move the domain's acme.sh cert(s) to the current
+  # KEYLENGTH / DUALCERTS (KEYLENGTH + KEYLENGTH_DUAL) settings
+  km_d="$1"
+  km_rsaconf="${ACMECERTHOME}${km_d}/${km_d}.conf"
+  km_eccconf="${ACMECERTHOME}${km_d}_ecc/${km_d}.conf"
+  km_rsalen=""
+  km_ecclen=""
+  if [ -f "$km_rsaconf" ]; then
+    km_rsalen=$(acme_confval "$km_rsaconf" Le_Keylength)
+    km_rsalen="${km_rsalen:-2048}"
+  fi
+  if [ -f "$km_eccconf" ]; then
+    km_ecclen=$(acme_confval "$km_eccconf" Le_Keylength)
+  fi
+  # which acme.sh cert(s) nginx serves for the domain
+  acme_ngx_served "$km_d"
+  km_ngxrsa="$an_rsa"
+  km_ngxecc="$an_ecc"
+  echo
+  echo "$km_d acme.sh certs: RSA=${km_rsalen:-none} ECDSA=${km_ecclen:-none} nginx serves: RSA=$km_ngxrsa ECDSA=$km_ngxecc"
+  if [[ -z "$km_rsalen" && -z "$km_ecclen" ]]; then
+    echo "  skip: no acme.sh cert set to renew for $km_d"
+    return 0
+  fi
+  if [[ "$DUALCERTS" = [yY] ]]; then
+    if [[ "$km_rsalen" && "$km_ecclen" ]]; then
+      kmd_rc=0
+      keymigrate_samekey "$km_rsaconf" "$KEYLENGTH" '' || kmd_rc=1
+      keymigrate_samekey "$km_eccconf" "$KEYLENGTH_DUAL" ' --ecc' || kmd_rc=1
+      return "$kmd_rc"
+    fi
+    echo "  skip: DUALCERTS='y' needs both RSA and ECDSA certs, add the missing one with:"
+    echo "  $SCRIPT_DIR/acmetool.sh reissue-only $km_d live"
+    return 0
+  fi
+  # single cert: t* = KEYLENGTH key type, o* = the other key type
+  if [[ "$KEYLENGTH" = ec-* ]]; then
+    km_tconf="$km_eccconf"; km_tlen="$km_ecclen"; km_tngx="$km_ngxecc"; km_tflag=' --ecc'
+    km_oconf="$km_rsaconf"; km_olen="$km_rsalen"; km_ongx="$km_ngxrsa"; km_oflag=''
+  else
+    km_tconf="$km_rsaconf"; km_tlen="$km_rsalen"; km_tngx="$km_ngxrsa"; km_tflag=''
+    km_oconf="$km_eccconf"; km_olen="$km_ecclen"; km_ongx="$km_ngxecc"; km_oflag=' --ecc'
+  fi
+  if [[ "$km_tngx" = 'y' && "$km_ongx" = 'y' ]]; then
+    echo "  skip: nginx serves RSA + ECDSA certs but DUALCERTS is not 'y'"
+  elif [[ "$km_tlen" && "$km_ongx" != 'y' ]]; then
+    keymigrate_samekey "$km_tconf" "$KEYLENGTH" "$km_tflag" || return 1
+    if [[ "$km_olen" && "$km_tngx" = 'y' ]]; then
+      keymigrate_remove "$km_oflag"
+    fi
+  elif [[ "$km_olen" && "$km_ongx" = 'y' ]]; then
+    keymigrate_switch "$km_oconf" "$km_oflag"
+    return
+  elif [[ "$km_olen" ]]; then
+    echo "  skip: no nginx ${km_d}.crt.key.conf serves this acme.sh cert, switching to $KEYLENGTH is not automated"
+  fi
+  return 0
+}
+
+#####################
+keymigrate() {
+  # keymigrate [domain|all] [live] [now|due]
+  # a dry run unless live. A new key size of the same key type takes effect
+  # at the cert's next acme.sh renewal, or right away with now. A switch
+  # between RSA and ECDSA orders the new cert right away, or with due only
+  # from 7 days before the current cert's renewal: due is for a daily cron job
+  # acmetool.sh keymigrate all live due
+  km_target="${1:-all}"
+  km_live="$2"
+  km_when="$3"
+  if [[ "$km_live" != '' && "$km_live" != 'live' ]] || [[ "$km_when" != '' && "$km_when" != 'now' && "$km_when" != 'due' ]]; then
+    echo "unknown keymigrate option: use keymigrate [domain|all] [live] [now|due]"
+    return 1
+  fi
+  if [[ "$DUALCERTS" = [yY] ]]; then
+    echo "key settings: DUALCERTS='y' RSA KEYLENGTH=$KEYLENGTH + ECDSA KEYLENGTH_DUAL=$KEYLENGTH_DUAL"
+  else
+    echo "key settings: single cert KEYLENGTH=$KEYLENGTH"
+  fi
+  if [[ "$km_live" != 'live' ]]; then
+    echo "dry run: nothing is changed, add live to apply"
+  fi
+  km_failed=0
+  if [[ "$km_target" = 'all' ]]; then
+    for km_name in $(acme_domains_list); do
+      keymigrate_domain "$km_name" || km_failed=$((km_failed + 1))
+    done
+  else
+    keymigrate_domain "$km_target" || km_failed=1
+  fi
+  echo
+  if [[ "$km_failed" -gt 0 ]]; then
+    echo "keymigrate: $km_failed domain(s) failed, see the messages above"
+    return 1
+  fi
+  return 0
+}
+
+#####################
 renew_all() {
-  is_live=$1
-  for d in $(ls -F "${ACMECERTHOME}" | grep [^.].*[.].*/$ ) ; do
-    d=$(echo $d | cut -d '/' -f 1)
+  # renew mode: the argument, else the caller's testcert (live, lived or empty)
+  is_live="${1:-$testcert}"
+  for d in $(acme_domains_list) ; do
     (
-      if [[ "$is_live" = 'live' ]]; then
-        "$SCRIPT_DIR/acmetool.sh" renew "$d" live
+      if [[ "$is_live" ]]; then
+        "$SCRIPT_DIR/acmetool.sh" renew "$d" "$is_live"
       else
         "$SCRIPT_DIR/acmetool.sh" renew "$d"
       fi
@@ -1523,6 +2081,60 @@ sed -i '/ssl_trusted_certificate/d' /usr/local/nginx/conf/conf.d/${vhostname}.ss
 }
 
 #####################
+acme_crtkeyinc_paths() {
+  # point ${vhostname}.crt.key.conf at the acme.sh cert files for KEYLENGTH
+  # (ECC_SUFFIX is empty for RSA) in place of the self-signed cert files
+  crtkeyinc_file="/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+  crtkeyinc_path="/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}"
+  if [ ! -f "$crtkeyinc_file" ]; then
+    return
+  fi
+  sed -i -e "s|${crtkeyinc_path}.crt|${crtkeyinc_path}-acme${ECC_SUFFIX}.cer|" \
+    -e "s|${crtkeyinc_path}.key|${crtkeyinc_path}-acme${ECC_SUFFIX}.key|" \
+    -e "s|${crtkeyinc_path}-trusted.crt|${crtkeyinc_path}-acme${ECC_SUFFIX}.cer|" "$crtkeyinc_file"
+  # a single cert include still serving the other key type's acme cert after
+  # KEYLENGTH changed between RSA and ECDSA: serve the new cert. Dual cert
+  # includes are rewritten by convert_dualcrtkeyinclive/convert_dualcrtkeyinctest.
+  # Switch only to an issued live acme.sh cert, never to a staging (test) cert.
+  if [[ "$ECC_SUFFIX" ]]; then
+    crtkeyinc_oldsuffix=''
+  else
+    crtkeyinc_oldsuffix='-ecc'
+  fi
+  if [[ "$DUALCERTS" != [yY] ]] && acme_crtkeyinc_switchable "$crtkeyinc_file" "$crtkeyinc_path" "$crtkeyinc_oldsuffix"; then
+    crtkeyinc_acmedir="${ACMECERTHOME}${vhostname}${ECC_ACMEHOMESUFFIX}"
+    crtkeyinc_api=$(acme_confval "${crtkeyinc_acmedir}/${vhostname}.conf" Le_API)
+    if [[ -z "$crtkeyinc_api" || "$crtkeyinc_api" = *staging* || "$crtkeyinc_api" = *test* || ! -s "${crtkeyinc_acmedir}/${vhostname}.cer" ]]; then
+      echo "$KEYLENGTH cert not switched into $crtkeyinc_file: no live acme.sh cert in $crtkeyinc_acmedir"
+    else
+      sed -i -e "s|${crtkeyinc_path}-acme${crtkeyinc_oldsuffix}.cer|${crtkeyinc_path}-acme${ECC_SUFFIX}.cer|" \
+        -e "s|${crtkeyinc_path}-acme${crtkeyinc_oldsuffix}.key|${crtkeyinc_path}-acme${ECC_SUFFIX}.key|" "$crtkeyinc_file"
+      echo "switched $crtkeyinc_file to the $KEYLENGTH acme.sh cert"
+      # keymigrate removes the previous cert itself
+      if [[ -z "$km_d" ]]; then
+        echo "stop renewing the previous unused acme.sh cert with:"
+        echo "$SCRIPT_DIR/acmetool.sh keymigrate $vhostname live"
+      fi
+    fi
+  fi
+}
+
+#####################
+crtkeyinc_trusted_on() {
+  # uncomment ssl_trusted_certificate in the vhost's crt.key.conf include when
+  # none is active (nginx refuses a duplicate ssl_trusted_certificate). A dual
+  # cert include keeps its RSA and ECDSA lines commented beside the combined
+  # dualcert line: comment them again where an older acmetool uncommented them.
+  # convert_dualcrtkeyinclive / convert_dualcrtkeyinctest rewrite dual includes
+  ctt_file="/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+  if grep -qs '^[[:space:]]*ssl_trusted_certificate[[:space:]].*-dualcert-rsa-ecc\.cer;' "$ctt_file"; then
+    sed -i 's|^\([[:space:]]*\)ssl_trusted_certificate\([[:space:]].*-acme\(-ecc\)\{0,1\}\.cer;\)|\1#ssl_trusted_certificate\2|' "$ctt_file"
+  elif ! grep -qs -- '-dualcert-rsa-ecc.cer' "$ctt_file" && ! grep -qs '^[[:space:]]*ssl_trusted_certificate[[:space:]]' "$ctt_file"; then
+    sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$ctt_file"
+  fi
+}
+
+#####################
 convert_dualcrtkeyinclive() {
 cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" <<EOF
   ssl_dhparam /usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem;
@@ -2153,10 +2765,10 @@ issue_acme() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -2194,10 +2806,10 @@ issue_acme() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -2229,7 +2841,7 @@ issue_acme() {
       LECHECK=$?
       if [[ "$LECHECK" = '0' ]]; then
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -2258,15 +2870,7 @@ issue_acme() {
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      if [[ "$KEYLENGTH" = 'ec-256' || "$KEYLENGTH" = 'ec-384' ]]; then
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      else
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      fi
+      acme_crtkeyinc_paths
       egrep 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
 
     echo
@@ -2285,9 +2889,10 @@ issue_acme() {
     fi
     if [ -f "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log" ]; then
       echo "rm -rf ${ACMECERTHOME}/${vhostname}" >> "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log"
+      echo "rm -rf ${ACMECERTHOME}/${vhostname}_ecc" >> "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log"
     fi
     # dual cert routine start
-    if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' && "$DUAL_LECHECK" -eq '0' ]]; then
+    if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -2479,10 +3084,10 @@ reissue_acme() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -2520,10 +3125,10 @@ reissue_acme() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -2555,7 +3160,7 @@ reissue_acme() {
       LECHECK=$?
       if [[ "$LECHECK" = '0' ]]; then
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -2584,15 +3189,7 @@ reissue_acme() {
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      if [[ "$KEYLENGTH" = 'ec-256' || "$KEYLENGTH" = 'ec-384' ]]; then
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      else
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      fi
+      acme_crtkeyinc_paths
       egrep 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
 
     echo
@@ -2610,7 +3207,7 @@ reissue_acme() {
       chmod 0644 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
     # dual cert routine start
-    if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' && "$DUAL_LECHECK" -eq '0' ]]; then
+    if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -2762,7 +3359,7 @@ reissue_acme_only() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [[ "$DUALCERTS" != [yY] && -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # if [[ "$DUALCERTS" != [yY] && -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]]; then
         #     if [[ "$KEYLENGTH" = '2048' ]]; then
@@ -2773,7 +3370,7 @@ reissue_acme_only() {
         #     fi
         # fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -2799,7 +3396,7 @@ reissue_acme_only() {
       LECHECK=$?
       if [[ "$LECHECK" = '0' ]]; then
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -2822,15 +3419,7 @@ reissue_acme_only() {
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      if [[ "$KEYLENGTH" = 'ec-256' || "$KEYLENGTH" = 'ec-384' ]]; then
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      else
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      fi
+      acme_crtkeyinc_paths
       egrep 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
 
     echo
@@ -2848,7 +3437,7 @@ reissue_acme_only() {
       chmod 0644 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
     # dual cert routine start
-    if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' && "$DUAL_LECHECK" -eq '0' ]]; then
+    if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -2892,6 +3481,7 @@ renew_acme() {
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
+  acme_keylength_existing
   if [[ "$vhostname" != "$MAIN_HOSTNAME" ]]; then
     SSLVHOST_CONFIGFILENAME="${vhostname}.ssl.conf"
     SSLVHOST_CONFIG="/usr/local/nginx/conf/conf.d/${SSLVHOST_CONFIGFILENAME}"
@@ -3018,6 +3608,10 @@ renew_acme() {
     echo "grep 'root' $SSLVHOST_CONFIG"
     grep 'root' "$SSLVHOST_CONFIG"
     /usr/bin/ngxreload >/dev/null 2>&1
+    if [[ "$ake_ec256_skip" = 'y' && "$DUALCERTS" != [yY] ]]; then
+      # acme.sh renews the ec-256 cert itself (acme_ec256_handoff)
+      return 0
+    fi
     echo
     echo "-----------------------------------------------------------"
     echo "renew & install letsencrypt ssl certificate for $vhostname"
@@ -3037,10 +3631,13 @@ renew_acme() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] && "$ake_ec256_skip" = 'y' ]]; then
+          # the ec-256 ECDSA cert is left to acme.sh (acme_ec256_handoff)
+          DUAL_LECHECK='2'
+        elif [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -3078,10 +3675,13 @@ renew_acme() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] && "$ake_ec256_skip" = 'y' ]]; then
+          # the ec-256 ECDSA cert is left to acme.sh (acme_ec256_handoff)
+          DUAL_LECHECK='2'
+        elif [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -3113,7 +3713,10 @@ renew_acme() {
       LECHECK=$?
       if [[ "$LECHECK" = '0' ]]; then
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] && "$ake_ec256_skip" = 'y' ]]; then
+          # the ec-256 ECDSA cert is left to acme.sh (acme_ec256_handoff)
+          DUAL_LECHECK='2'
+        elif [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -3142,15 +3745,7 @@ renew_acme() {
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      if [[ "$KEYLENGTH" = 'ec-256' || "$KEYLENGTH" = 'ec-384' ]]; then
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      else
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      fi
+      acme_crtkeyinc_paths
       egrep 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
 
     echo
@@ -3168,7 +3763,7 @@ renew_acme() {
       chmod 0644 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
     # dual cert routine start
-    if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' && "$DUAL_LECHECK" -eq '0' ]]; then
+    if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -3408,10 +4003,10 @@ webroot_issueacme() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -3449,10 +4044,10 @@ webroot_issueacme() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -3484,7 +4079,7 @@ webroot_issueacme() {
       LECHECK=$?
       if [[ "$LECHECK" = '0' ]]; then
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -3513,15 +4108,7 @@ webroot_issueacme() {
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      if [[ "$KEYLENGTH" = 'ec-256' || "$KEYLENGTH" = 'ec-384' ]]; then
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      else
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      fi
+      acme_crtkeyinc_paths
       egrep 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
 
     echo
@@ -3540,9 +4127,10 @@ webroot_issueacme() {
     fi
     if [ -f "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log" ]; then
       echo "rm -rf ${ACMECERTHOME}/${vhostname}" >> "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log"
+      echo "rm -rf ${ACMECERTHOME}/${vhostname}_ecc" >> "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log"
     fi
     # dual cert routine start
-    if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' && "$DUAL_LECHECK" -eq '0' ]]; then
+    if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -3781,10 +4369,10 @@ webroot_reissueacme() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -3816,7 +4404,7 @@ webroot_reissueacme() {
       LECHECK=$?
       if [[ "$LECHECK" = '0' ]]; then
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -3845,15 +4433,7 @@ webroot_reissueacme() {
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      if [[ "$KEYLENGTH" = 'ec-256' || "$KEYLENGTH" = 'ec-384' ]]; then
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      else
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      fi
+      acme_crtkeyinc_paths
       egrep 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
 
     echo
@@ -3871,7 +4451,7 @@ webroot_reissueacme() {
       chmod 0644 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
     # dual cert routine start
-    if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' && "$DUAL_LECHECK" -eq '0' ]]; then
+    if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -3915,6 +4495,7 @@ webroot_renewacme() {
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
+  acme_keylength_existing
   CUSTOM_WEBROOT="$customwebroot"
   detectcustom_webroot $CUSTOM_WEBROOT $vhostname
   if [[ "$vhostname" != "$MAIN_HOSTNAME" ]]; then
@@ -4088,6 +4669,10 @@ webroot_renewacme() {
     echo "grep 'root' $SSLVHOST_CONFIG"
     grep 'root' "$SSLVHOST_CONFIG"
     /usr/bin/ngxreload >/dev/null 2>&1
+    if [[ "$ake_ec256_skip" = 'y' && "$DUALCERTS" != [yY] ]]; then
+      # acme.sh renews the ec-256 cert itself (acme_ec256_handoff)
+      return 0
+    fi
     echo
     echo "-----------------------------------------------------------"
     echo "renew & install letsencrypt ssl certificate for $vhostname"
@@ -4107,10 +4692,13 @@ webroot_renewacme() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] && "$ake_ec256_skip" = 'y' ]]; then
+          # the ec-256 ECDSA cert is left to acme.sh (acme_ec256_handoff)
+          DUAL_LECHECK='2'
+        elif [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -4148,10 +4736,13 @@ webroot_renewacme() {
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+          crtkeyinc_trusted_on
         fi
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] && "$ake_ec256_skip" = 'y' ]]; then
+          # the ec-256 ECDSA cert is left to acme.sh (acme_ec256_handoff)
+          DUAL_LECHECK='2'
+        elif [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -4183,7 +4774,10 @@ webroot_renewacme() {
       LECHECK=$?
       if [[ "$LECHECK" = '0' ]]; then
         # dual cert routine start
-        if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' ]]; then
+        if [[ "$DUALCERTS" = [yY] && "$ake_ec256_skip" = 'y' ]]; then
+          # the ec-256 ECDSA cert is left to acme.sh (acme_ec256_handoff)
+          DUAL_LECHECK='2'
+        elif [[ "$DUALCERTS" = [yY] ]]; then
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -4212,15 +4806,7 @@ webroot_renewacme() {
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      if [[ "$KEYLENGTH" = 'ec-256' || "$KEYLENGTH" = 'ec-384' ]]; then
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      else
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      fi
+      acme_crtkeyinc_paths
       egrep 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
 
     echo
@@ -4238,7 +4824,7 @@ webroot_renewacme() {
       chmod 0644 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
     # dual cert routine start
-    if [[ "$DUALCERTS" = [yY] && "$KEYLENGTH" = '2048' && "$DUAL_LECHECK" -eq '0' ]]; then
+    if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
@@ -4545,7 +5131,7 @@ issue_acmedns() {
           sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
           sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
           if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-            sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+            crtkeyinc_trusted_on
           fi
         fi
       fi # DNS Mode certonly 2
@@ -4593,15 +5179,7 @@ issue_acmedns() {
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      if [[ "$KEYLENGTH" = 'ec-256' || "$KEYLENGTH" = 'ec-384' ]]; then
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme${ECC_SUFFIX}.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      else
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.key|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.key|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      sed -i "s|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-trusted.crt|\/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}-acme.cer|" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-      fi
+      acme_crtkeyinc_paths
       egrep 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
 
     echo
@@ -4620,6 +5198,7 @@ issue_acmedns() {
     fi
     if [ -f "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log" ]; then
       echo "rm -rf ${ACMECERTHOME}/${vhostname}" >> "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log"
+      echo "rm -rf ${ACMECERTHOME}/${vhostname}_ecc" >> "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log"
     fi
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
@@ -5556,6 +6135,13 @@ getuseragent
 renew_all
 } 2>&1 | tee "${CENTMINLOGDIR}/acmesh-renewall_${DT}.log"
     ;;
+  keymigrate )
+{
+getuseragent
+keymigrate "$2" "$3" "$4"
+} 2>&1 | tee "${CENTMINLOGDIR}/acmesh-keymigrate_${DT}.log"
+exit "${PIPESTATUS[0]}"
+    ;;
 acme-menu )
   sslmenu
 ;;
@@ -5584,7 +6170,7 @@ fi
 ;;
   * )
   echo
-  echo " $0 {acme-menu|acmeinstall|acmeupdate|acmesetup|manual|issue|reissue|reissue-only|renew|certonly-issue|s3issue|s3reissue|s3renew|renewall|checkdates|checkdomains|check_cfapi}"
+  echo " $0 {acme-menu|acmeinstall|acmeupdate|acmesetup|manual|issue|reissue|reissue-only|renew|certonly-issue|s3issue|s3reissue|s3renew|renewall|keymigrate|checkdates|checkdomains|check_cfapi}"
   echo "
  Usage Commands: 
  $0 acme-menu
@@ -5635,6 +6221,11 @@ fi
  $0 renewall
  $0 renewall live
  $0 renewall lived
+ $0 keymigrate
+ $0 keymigrate domainname
+ $0 keymigrate all live
+ $0 keymigrate all live due
+ $0 keymigrate domainname live now
  $0 checkdates
  $0 checkdomains
  $0 check_cfapi
