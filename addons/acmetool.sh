@@ -1369,7 +1369,9 @@ split_domains() {
       DOMAIN_LIST=$(echo $DOMAIN_LIST | idn)
       vhostname=$(echo $vhostname | idn)
     fi
-    DOMAIN_LISTNGX="$(echo "$(echo "$parse_domains"| sed -e 's|,| |g') www.$vhostname")"
+    DOMAIN_LISTNGX="$(echo "$parse_domains"| sed -e 's|,| |g')"
+    # add www.<vhost> once: the domain list can already hold it
+    [[ " $DOMAIN_LISTNGX " = *" www.$vhostname "* ]] || DOMAIN_LISTNGX="$DOMAIN_LISTNGX www.$vhostname"
     # take only 1st entry for nginx vhost
   else
     SAN=0
@@ -2234,7 +2236,8 @@ crtkeyinc_trusted_on() {
 
 #####################
 convert_dualcrtkeyinclive() {
-cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" <<EOF
+# a failed step returns its exit code, which the order function reports (DUALINC_RC)
+cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" <<EOF || return
   ssl_dhparam /usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem;
   ssl_certificate      /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer;
   ssl_certificate_key  /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.key;
@@ -2246,21 +2249,27 @@ cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" <<EOF
   #ssl_trusted_certificate /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer;
   ssl_trusted_certificate /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer;
 EOF
-cat "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer" > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer"
+cat "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer" > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer" || return
 echo
 echo "setup ssl_trusted_certificate dual cert version:"
 echo "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer"
 echo
 # reload so nginx serves the 2nd (ECDSA) ssl_certificate pair now: the last
-# acme.sh --installcert reloadCmd ran before this crt.key.conf was written
+# acme.sh --installcert reloadCmd ran before this crt.key.conf was written.
+# ngxreload (systemd kill -s HUP) exits 0 on a bad config, so nginx -t is the check
 if [ -f /usr/bin/ngxreload ]; then
-  /usr/bin/ngxreload
+  if ! /usr/local/sbin/nginx -t >/dev/null 2>&1; then
+    echo "failed: nginx -t failed with the dual SSL include, nginx was not reloaded"
+    return 1
+  fi
+  /usr/bin/ngxreload || return
 fi
 }
 
 #####################
 convert_dualcrtkeyinctest() {
-cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" <<EOF
+# a failed step returns its exit code, which the order function reports (DUALINC_RC)
+cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" <<EOF || return
   ssl_dhparam /usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem;
   ssl_certificate      /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer;
   ssl_certificate_key  /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.key;
@@ -2272,15 +2281,20 @@ cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" <<EOF
   #ssl_trusted_certificate /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer;
   #ssl_trusted_certificate /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer;
 EOF
-cat "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer" > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer"
+cat "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer" > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer" || return
 echo
 echo "setup ssl_trusted_certificate dual cert version:"
 echo "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer"
 echo
 # reload so nginx serves the 2nd (ECDSA) ssl_certificate pair now: the last
-# acme.sh --installcert reloadCmd ran before this crt.key.conf was written
+# acme.sh --installcert reloadCmd ran before this crt.key.conf was written.
+# ngxreload (systemd kill -s HUP) exits 0 on a bad config, so nginx -t is the check
 if [ -f /usr/bin/ngxreload ]; then
-  /usr/bin/ngxreload
+  if ! /usr/local/sbin/nginx -t >/dev/null 2>&1; then
+    echo "failed: nginx -t failed with the dual SSL include, nginx was not reloaded"
+    return 1
+  fi
+  /usr/bin/ngxreload || return
 fi
 }
 
@@ -2728,8 +2742,43 @@ fi
 }
 
 #####################
+acme_order_report() {
+  # acme_order_report [<ECDSA 256 hand-off exit code>]: after the 1st cert order succeeded,
+  # print the order's result. Each failed part prints its own line (a failed hand-off
+  # does not hide a failed --installcert), and any failed part fails this, so a failed
+  # order sends no pushover alert.
+  local aor_ok='y'
+  if [[ "${1:-0}" != '0' ]]; then
+    echo "failed: the ECDSA 256 cert renewal exited $1"
+    aor_ok='n'
+  fi
+  if [[ "$INSTALL_RC" != '0' ]]; then
+    echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
+    aor_ok='n'
+  fi
+  if [[ "$DUALINC_RC" != '0' ]]; then
+    echo "failed: switching to the dual SSL include exited $DUALINC_RC, check nginx -t"
+    aor_ok='n'
+  fi
+  # acme.sh exits 2 for a 2nd cert it skipped as still valid, and the ECDSA 256 hand-off
+  # sets 2 when it leaves that cert to acme.sh; no 2nd cert order leaves it empty
+  case $DUAL_LECHECK in
+    ''|0|2) ;;
+    *)
+      echo "failed: the 2nd SSL cert order exited $DUAL_LECHECK, the dual SSL include was not switched"
+      aor_ok='n'
+      ;;
+  esac
+  if [[ "$aor_ok" = 'y' ]]; then
+    echo "letsencrypt ssl certificate setup completed"
+  fi
+  echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
+  [[ "$aor_ok" = 'y' ]]
+}
+
+#####################
 issue_acme() {
-  local INSTALL_RC=0
+  local INSTALL_RC=0 DUALINC_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -2797,7 +2846,10 @@ issue_acme() {
     check_dns "$vhostname"
     if [[ "$TOPLEVEL" = [yY] ]]; then
       if [[ "$SAN" = '1' ]]; then
-        DOMAINOPT="-d $DOMAIN_LIST -d www.${vhostname}"
+        DOMAINOPT="-d $DOMAIN_LIST"
+        # the domain list can already hold www.<vhost>: add it once, as acme.sh would save the
+        # duplicate and order a new cert at its next renew
+        [[ " $DOMAIN_LIST " = *" www.${vhostname} "* ]] || DOMAINOPT="$DOMAINOPT -d www.${vhostname}"
       else
         DOMAINOPT="-d ${vhostname} -d www.${vhostname}"
       fi
@@ -2892,6 +2944,10 @@ issue_acme() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -2933,6 +2989,10 @@ issue_acme() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -2964,6 +3024,10 @@ issue_acme() {
           if [[ "$DUAL_LECHECK" = '0' ]]; then
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
+            echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
             echo
           else
             echo
@@ -3019,22 +3083,16 @@ issue_acme() {
       if [[ "$INSTALL_RC" != '0' ]]; then
         echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
       elif [[ "$testcert_dual" = [yY] ]]; then
-        convert_dualcrtkeyinctest
+        convert_dualcrtkeyinctest || DUALINC_RC=$?
       else
-        convert_dualcrtkeyinclive
+        convert_dualcrtkeyinclive || DUALINC_RC=$?
       fi
     fi
     # dual cert routine end
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    if [[ "$INSTALL_RC" = '0' ]]; then
-      echo "letsencrypt ssl certificate setup completed"
-    else
-      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
-    fi
-    echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    if [[ "$INSTALL_RC" = '0' ]]; then
+    if acme_order_report; then
       pushover_alert $vhostname
     fi
     backup_acme $vhostname
@@ -3054,11 +3112,12 @@ issue_acme() {
     fi  # reloadcmd_setup
   fi
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
+  [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
 }
 
 #####################
 reissue_acme() {
-  local INSTALL_RC=0
+  local INSTALL_RC=0 DUALINC_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -3126,7 +3185,10 @@ reissue_acme() {
     check_dns "$vhostname"
     if [[ "$TOPLEVEL" = [yY] ]]; then
       if [[ "$SAN" = '1' ]]; then
-        DOMAINOPT="-d $DOMAIN_LIST -d www.${vhostname}"
+        DOMAINOPT="-d $DOMAIN_LIST"
+        # the domain list can already hold www.<vhost>: add it once, as acme.sh would save the
+        # duplicate and order a new cert at its next renew
+        [[ " $DOMAIN_LIST " = *" www.${vhostname} "* ]] || DOMAINOPT="$DOMAINOPT -d www.${vhostname}"
       else
         DOMAINOPT="-d ${vhostname} -d www.${vhostname}"
       fi
@@ -3223,6 +3285,10 @@ reissue_acme() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -3264,6 +3330,10 @@ reissue_acme() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -3295,6 +3365,10 @@ reissue_acme() {
           if [[ "$DUAL_LECHECK" = '0' ]]; then
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
+            echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
             echo
           else
             echo
@@ -3346,22 +3420,16 @@ reissue_acme() {
       if [[ "$INSTALL_RC" != '0' ]]; then
         echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
       elif [[ "$testcert_dual" = [yY] ]]; then
-        convert_dualcrtkeyinctest
+        convert_dualcrtkeyinctest || DUALINC_RC=$?
       else
-        convert_dualcrtkeyinclive
+        convert_dualcrtkeyinclive || DUALINC_RC=$?
       fi
     fi
     # dual cert routine end
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    if [[ "$INSTALL_RC" = '0' ]]; then
-      echo "letsencrypt ssl certificate setup completed"
-    else
-      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
-    fi
-    echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    if [[ "$INSTALL_RC" = '0' ]]; then
+    if acme_order_report; then
       pushover_alert $vhostname
     fi
     backup_acme $vhostname
@@ -3381,11 +3449,12 @@ reissue_acme() {
     fi  # reloadcmd_setup
   fi
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
+  [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
 }
 
 #####################
 reissue_acme_only() {
-  local INSTALL_RC=0
+  local INSTALL_RC=0 DUALINC_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -3453,7 +3522,10 @@ reissue_acme_only() {
     check_dns "$vhostname"
     if [[ "$TOPLEVEL" = [yY] ]]; then
       if [[ "$SAN" = '1' ]]; then
-        DOMAINOPT="-d $DOMAIN_LIST -d www.${vhostname}"
+        DOMAINOPT="-d $DOMAIN_LIST"
+        # the domain list can already hold www.<vhost>: add it once, as acme.sh would save the
+        # duplicate and order a new cert at its next renew
+        [[ " $DOMAIN_LIST " = *" www.${vhostname} "* ]] || DOMAINOPT="$DOMAINOPT -d www.${vhostname}"
       else
         DOMAINOPT="-d ${vhostname} -d www.${vhostname}"
       fi
@@ -3518,6 +3590,10 @@ reissue_acme_only() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -3543,6 +3619,10 @@ reissue_acme_only() {
           if [[ "$DUAL_LECHECK" = '0' ]]; then
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
+            echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
             echo
           else
             echo
@@ -3588,22 +3668,16 @@ reissue_acme_only() {
       if [[ "$INSTALL_RC" != '0' ]]; then
         echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
       elif [[ "$testcert_dual" = [yY] ]]; then
-        convert_dualcrtkeyinctest
+        convert_dualcrtkeyinctest || DUALINC_RC=$?
       else
-        convert_dualcrtkeyinclive
+        convert_dualcrtkeyinclive || DUALINC_RC=$?
       fi
     fi
     # dual cert routine end
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    if [[ "$INSTALL_RC" = '0' ]]; then
-      echo "letsencrypt ssl certificate setup completed"
-    else
-      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
-    fi
-    echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    if [[ "$INSTALL_RC" = '0' ]]; then
+    if acme_order_report; then
       pushover_alert $vhostname
     fi
     backup_acme $vhostname
@@ -3623,10 +3697,11 @@ reissue_acme_only() {
     fi  # reloadcmd_setup
   fi
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
+  [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
 }
 
 renew_acme() {
-  local INSTALL_RC=0
+  local INSTALL_RC=0 DUALINC_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -3699,7 +3774,10 @@ renew_acme() {
     check_dns "$vhostname"
     if [[ "$TOPLEVEL" = [yY] ]]; then
       if [[ "$SAN" = '1' ]]; then
-        DOMAINOPT="-d $DOMAIN_LIST -d www.${vhostname}"
+        DOMAINOPT="-d $DOMAIN_LIST"
+        # the domain list can already hold www.<vhost>: add it once, as acme.sh would save the
+        # duplicate and order a new cert at its next renew
+        [[ " $DOMAIN_LIST " = *" www.${vhostname} "* ]] || DOMAINOPT="$DOMAINOPT -d www.${vhostname}"
       else
         DOMAINOPT="-d ${vhostname} -d www.${vhostname}"
       fi
@@ -3801,6 +3879,10 @@ renew_acme() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -3845,6 +3927,10 @@ renew_acme() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -3879,6 +3965,10 @@ renew_acme() {
           if [[ "$DUAL_LECHECK" = '0' ]]; then
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
+            echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
             echo
           else
             echo
@@ -3930,22 +4020,16 @@ renew_acme() {
       if [[ "$INSTALL_RC" != '0' ]]; then
         echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
       elif [[ "$testcert_dual" = [yY] ]]; then
-        convert_dualcrtkeyinctest
+        convert_dualcrtkeyinctest || DUALINC_RC=$?
       else
-        convert_dualcrtkeyinclive
+        convert_dualcrtkeyinclive || DUALINC_RC=$?
       fi
     fi
     # dual cert routine end
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    if [[ "$INSTALL_RC" = '0' ]]; then
-      echo "letsencrypt ssl certificate setup completed"
-    else
-      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
-    fi
-    echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    if [[ "$INSTALL_RC" = '0' ]]; then
+    if acme_order_report "$ake_ec256_rc"; then
       pushover_alert $vhostname
     fi
     backup_acme $vhostname
@@ -3966,6 +4050,7 @@ renew_acme() {
   fi
   [[ "$ake_ec256_rc" = '0' ]] || return "$ake_ec256_rc"
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
+  [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
 }
 
 #####################
@@ -3973,7 +4058,7 @@ renew_acme() {
 
 #####################
 webroot_issueacme() {
-  local INSTALL_RC=0
+  local INSTALL_RC=0 DUALINC_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -4088,7 +4173,10 @@ webroot_issueacme() {
     check_dns "$vhostname"
     if [[ "$TOPLEVEL" = [yY] ]]; then
       if [[ "$SAN" = '1' ]]; then
-        DOMAINOPT="-d $DOMAIN_LIST -d www.${vhostname}"
+        DOMAINOPT="-d $DOMAIN_LIST"
+        # the domain list can already hold www.<vhost>: add it once, as acme.sh would save the
+        # duplicate and order a new cert at its next renew
+        [[ " $DOMAIN_LIST " = *" www.${vhostname} "* ]] || DOMAINOPT="$DOMAINOPT -d www.${vhostname}"
       else
         DOMAINOPT="-d ${vhostname} -d www.${vhostname}"
       fi
@@ -4183,6 +4271,10 @@ webroot_issueacme() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -4224,6 +4316,10 @@ webroot_issueacme() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -4255,6 +4351,10 @@ webroot_issueacme() {
           if [[ "$DUAL_LECHECK" = '0' ]]; then
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
+            echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
             echo
           else
             echo
@@ -4310,22 +4410,16 @@ webroot_issueacme() {
       if [[ "$INSTALL_RC" != '0' ]]; then
         echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
       elif [[ "$testcert_dual" = [yY] ]]; then
-        convert_dualcrtkeyinctest
+        convert_dualcrtkeyinctest || DUALINC_RC=$?
       else
-        convert_dualcrtkeyinclive
+        convert_dualcrtkeyinclive || DUALINC_RC=$?
       fi
     fi
     # dual cert routine end
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    if [[ "$INSTALL_RC" = '0' ]]; then
-      echo "letsencrypt ssl certificate setup completed"
-    else
-      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
-    fi
-    echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    if [[ "$INSTALL_RC" = '0' ]]; then
+    if acme_order_report; then
       pushover_alert $vhostname
     fi
     backup_acme $vhostname
@@ -4345,11 +4439,12 @@ webroot_issueacme() {
     fi  # reloadcmd_setup
   fi
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
+  [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
 }
 
 #####################
 webroot_reissueacme() {
-  local INSTALL_RC=0
+  local INSTALL_RC=0 DUALINC_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -4464,7 +4559,10 @@ webroot_reissueacme() {
     check_dns "$vhostname"
     if [[ "$TOPLEVEL" = [yY] ]]; then
       if [[ "$SAN" = '1' ]]; then
-        DOMAINOPT="-d $DOMAIN_LIST -d www.${vhostname}"
+        DOMAINOPT="-d $DOMAIN_LIST"
+        # the domain list can already hold www.<vhost>: add it once, as acme.sh would save the
+        # duplicate and order a new cert at its next renew
+        [[ " $DOMAIN_LIST " = *" www.${vhostname} "* ]] || DOMAINOPT="$DOMAINOPT -d www.${vhostname}"
       else
         DOMAINOPT="-d ${vhostname} -d www.${vhostname}"
       fi
@@ -4561,6 +4659,10 @@ webroot_reissueacme() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -4592,6 +4694,10 @@ webroot_reissueacme() {
           if [[ "$DUAL_LECHECK" = '0' ]]; then
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
+            echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
             echo
           else
             echo
@@ -4643,22 +4749,16 @@ webroot_reissueacme() {
       if [[ "$INSTALL_RC" != '0' ]]; then
         echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
       elif [[ "$testcert_dual" = [yY] ]]; then
-        convert_dualcrtkeyinctest
+        convert_dualcrtkeyinctest || DUALINC_RC=$?
       else
-        convert_dualcrtkeyinclive
+        convert_dualcrtkeyinclive || DUALINC_RC=$?
       fi
     fi
     # dual cert routine end
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    if [[ "$INSTALL_RC" = '0' ]]; then
-      echo "letsencrypt ssl certificate setup completed"
-    else
-      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
-    fi
-    echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    if [[ "$INSTALL_RC" = '0' ]]; then
+    if acme_order_report; then
       pushover_alert $vhostname
     fi
     backup_acme $vhostname
@@ -4678,10 +4778,11 @@ webroot_reissueacme() {
     fi  # reloadcmd_setup
   fi
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
+  [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
 }
 
 webroot_renewacme() {
-  local INSTALL_RC=0
+  local INSTALL_RC=0 DUALINC_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -4801,7 +4902,10 @@ webroot_renewacme() {
     check_dns "$vhostname"
     if [[ "$TOPLEVEL" = [yY] ]]; then
       if [[ "$SAN" = '1' ]]; then
-        DOMAINOPT="-d $DOMAIN_LIST -d www.${vhostname}"
+        DOMAINOPT="-d $DOMAIN_LIST"
+        # the domain list can already hold www.<vhost>: add it once, as acme.sh would save the
+        # duplicate and order a new cert at its next renew
+        [[ " $DOMAIN_LIST " = *" www.${vhostname} "* ]] || DOMAINOPT="$DOMAINOPT -d www.${vhostname}"
       else
         DOMAINOPT="-d ${vhostname} -d www.${vhostname}"
       fi
@@ -4903,6 +5007,10 @@ webroot_renewacme() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -4947,6 +5055,10 @@ webroot_renewacme() {
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
             echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
+            echo
           else
             echo
             echo "failed: 2nd SSL cert issuance failed for dual ssl cert config"
@@ -4981,6 +5093,10 @@ webroot_renewacme() {
           if [[ "$DUAL_LECHECK" = '0' ]]; then
             echo
             echo "success: 2nd SSL cert issued for dual ssl cert config"
+            echo
+          elif [[ "$DUAL_LECHECK" = '2' ]]; then
+            echo
+            echo "skipped: 2nd SSL cert still valid, not renewed"
             echo
           else
             echo
@@ -5032,22 +5148,16 @@ webroot_renewacme() {
       if [[ "$INSTALL_RC" != '0' ]]; then
         echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
       elif [[ "$testcert_dual" = [yY] ]]; then
-        convert_dualcrtkeyinctest
+        convert_dualcrtkeyinctest || DUALINC_RC=$?
       else
-        convert_dualcrtkeyinclive
+        convert_dualcrtkeyinclive || DUALINC_RC=$?
       fi
     fi
     # dual cert routine end
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    if [[ "$INSTALL_RC" = '0' ]]; then
-      echo "letsencrypt ssl certificate setup completed"
-    else
-      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
-    fi
-    echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    if [[ "$INSTALL_RC" = '0' ]]; then
+    if acme_order_report "$ake_ec256_rc"; then
       pushover_alert $vhostname
     fi
     backup_acme $vhostname
@@ -5068,6 +5178,7 @@ webroot_renewacme() {
   fi
   [[ "$ake_ec256_rc" = '0' ]] || return "$ake_ec256_rc"
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
+  [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
 }
 
 #####################
@@ -5214,7 +5325,10 @@ issue_acmedns() {
       check_dns "$vhostname"
       if [[ "$TOPLEVEL" = [yY] ]]; then
         if [[ "$SAN" = '1' ]]; then
-          DOMAINOPT="-d $DOMAIN_LIST -d www.${vhostname}"
+          DOMAINOPT="-d $DOMAIN_LIST"
+          # the domain list can already hold www.<vhost>: add it once, as acme.sh would save the
+          # duplicate and order a new cert at its next renew
+          [[ " $DOMAIN_LIST " = *" www.${vhostname} "* ]] || DOMAINOPT="$DOMAINOPT -d www.${vhostname}"
         else
           DOMAINOPT="-d ${vhostname} -d www.${vhostname}"
         fi
@@ -5263,7 +5377,10 @@ issue_acmedns() {
     check_dns "$vhostname"
     if [[ "$TOPLEVEL" = [yY] ]]; then
       if [[ "$SAN" = '1' ]]; then
-        DOMAINOPT="-d $DOMAIN_LIST -d www.${vhostname}"
+        DOMAINOPT="-d $DOMAIN_LIST"
+        # the domain list can already hold www.<vhost>: add it once, as acme.sh would save the
+        # duplicate and order a new cert at its next renew
+        [[ " $DOMAIN_LIST " = *" www.${vhostname} "* ]] || DOMAINOPT="$DOMAINOPT -d www.${vhostname}"
       else
         DOMAINOPT="-d ${vhostname} -d www.${vhostname}"
       fi
