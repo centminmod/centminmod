@@ -839,6 +839,7 @@ acme_keylength_existing() {
   # an ec-256 cert this renew would order is left to acme.sh
   ake_ec256_skip=""
   ake_ec256_rc=0
+  ake_ec256_added=""
   if [[ "$ake_ecclen" = 'ec-256' ]] && [[ "$DUALCERTS" = [yY] || "$KEYLENGTH" = 'ec-256' ]]; then
     acme_ec256_handoff
   fi
@@ -860,6 +861,25 @@ acme_ec256_handoff() {
     return
   fi
   ake_ec256_skip='y'
+  # acme.sh renews only the names saved in the cert's conf: renew stops before
+  # a name it adds reaches the vhost (ake_ec256_added) and says how to reissue
+  ake_saved=",$(acme_confval "$ake_ecc" Le_Domain),$(acme_confval "$ake_ecc" Le_Alt),"
+  while read -r ake_d; do
+    if [[ "$ake_d" && "$ake_saved" != *",${ake_d},"* ]]; then
+      ake_ec256_added="$ake_ec256_added $ake_d"
+    fi
+  done <<< "$(echo "$DOMAIN_LIST" | tr ' ' '\n' | grep -v '^-d$')"
+  if [[ "$ake_ec256_added" ]]; then
+    echo "${vhostname}_ecc is an ECDSA 256 cert without:$ake_ec256_added"
+    echo "acme.sh renews only its saved names, so renew stops here. Reissue it with:"
+    if [[ "$customwebroot" ]]; then
+      echo "$SCRIPT_DIR/acmetool.sh webroot-reissue $parse_domains $customwebroot live"
+    else
+      echo "$SCRIPT_DIR/acmetool.sh reissue $parse_domains live"
+    fi
+    ake_ec256_rc=1
+    return
+  fi
   if [[ "$(acme_confval "$ake_ecc" Le_KeepKeylength)" = '1' ]]; then
     if acme_confset "$ake_ecc" Le_KeepKeylength ''; then
       echo "${vhostname}_ecc: cleared its ec-256 pin (Le_KeepKeylength)"
@@ -912,6 +932,8 @@ acme_ec256_handoff() {
           ake_ec256_rc=0
         elif [[ "$ake_ec256_rc" != '0' ]]; then
           echo "failed: $ACMEBINARY --renew -d $vhostname --ecc exited $ake_ec256_rc"
+          echo "fix the cause, then run: $ACMEBINARY --renew -d $vhostname --ecc --force"
+          echo "acmetool.sh renew may skip it: acme.sh skips a renewed cert until it is due"
         fi
         ;;
     esac
@@ -3491,6 +3513,10 @@ renew_acme() {
   # split domains for SAN SSL certs
   split_domains "$vhostname"
   acme_keylength_existing
+  # a name an ECDSA 256 cert lacks needs a reissue (acme_ec256_handoff)
+  if [[ "$ake_ec256_added" ]]; then
+    return "$ake_ec256_rc"
+  fi
   if [[ "$vhostname" != "$MAIN_HOSTNAME" ]]; then
     SSLVHOST_CONFIGFILENAME="${vhostname}.ssl.conf"
     SSLVHOST_CONFIG="/usr/local/nginx/conf/conf.d/${SSLVHOST_CONFIGFILENAME}"
@@ -4506,6 +4532,10 @@ webroot_renewacme() {
   # split domains for SAN SSL certs
   split_domains "$vhostname"
   acme_keylength_existing
+  # a name an ECDSA 256 cert lacks needs a reissue (acme_ec256_handoff)
+  if [[ "$ake_ec256_added" ]]; then
+    return "$ake_ec256_rc"
+  fi
   CUSTOM_WEBROOT="$customwebroot"
   detectcustom_webroot $CUSTOM_WEBROOT $vhostname
   if [[ "$vhostname" != "$MAIN_HOSTNAME" ]]; then
