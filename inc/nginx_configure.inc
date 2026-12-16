@@ -2039,6 +2039,11 @@ if [[ "$CENTOS_SEVEN" = '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9'
 
   if [[ "$NGINX_FANCYINDEX" = [yY] ]]; then
     NGX_FANCYINDEXDIR=$(tar -tzf "$DIR_TMP/${NGX_FANCYINDEXLINKFILE}" | head -1 | cut -f1 -d"/")
+    if [[ -z "$NGX_FANCYINDEXDIR" || "$NGX_FANCYINDEXDIR" = '.' || "$NGX_FANCYINDEXDIR" = '..' || ! -f "$DIR_TMP/$NGX_FANCYINDEXDIR/config" ]]; then
+      cecho "Error: NGINX_FANCYINDEX='y' but ${NGX_FANCYINDEXLINKFILE} is missing or corrupt" $boldyellow
+      NGX_CONFIGURE_ERR=1
+      return 1
+    fi
     if [[ "$DYNAMIC_SUPPORT" = [yY] && "$NGXDYNAMIC_FANCYINDEX" = [yY] ]]; then
       FANCYINDEXOPT=" --add-dynamic-module=../$NGX_FANCYINDEXDIR"
       if [ -f /usr/local/nginx/conf/dynamic-modules.conf ]; then
@@ -2710,6 +2715,11 @@ else
 
   if [[ "$NGINX_FANCYINDEX" = [yY] ]]; then
     NGX_FANCYINDEXDIR=$(tar -tzf "$DIR_TMP/${NGX_FANCYINDEXLINKFILE}" | head -1 | cut -f1 -d"/")
+    if [[ -z "$NGX_FANCYINDEXDIR" || "$NGX_FANCYINDEXDIR" = '.' || "$NGX_FANCYINDEXDIR" = '..' || ! -f "$DIR_TMP/$NGX_FANCYINDEXDIR/config" ]]; then
+      cecho "Error: NGINX_FANCYINDEX='y' but ${NGX_FANCYINDEXLINKFILE} is missing or corrupt" $boldyellow
+      NGX_CONFIGURE_ERR=1
+      return 1
+    fi
     if [[ "$DYNAMIC_SUPPORT" = [yY] && "$NGXDYNAMIC_FANCYINDEX" = [yY] ]]; then
       FANCYINDEXOPT=" --add-dynamic-module=../$NGX_FANCYINDEXDIR"
       if [ -f /usr/local/nginx/conf/dynamic-modules.conf ]; then

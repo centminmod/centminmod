@@ -1123,38 +1123,6 @@ else
 echo ""
   fi
 
-if [ ! -d "${DIR_TMP}/${NGX_FANCYINDEXLINKFILE}" ]; then
-        cecho "Download ${NGX_FANCYINDEXLINKFILE} ..." $boldyellow
-rm -rf "${NGX_FANCYINDEXLINKFILE}"
-
-    if [[ -s "${NGX_FANCYINDEXLINKFILE}" && "$(tar -tzf ${NGX_FANCYINDEXLINKFILE} >/dev/null 2>&1; echo $?)" -eq '0' ]]; then
-        cecho "ngx-fancyindex $NGINX_FANCYINDEXVER Archive found, skipping download..." $boldgreen
-    else
-        echo "wget --progress=bar -O ${NGX_FANCYINDEXLINKFILE} ${NGX_FANCYINDEXLINK} --tries=3"
-        wget --progress=bar -O "${NGX_FANCYINDEXLINKFILE}" "${NGX_FANCYINDEXLINK}" --tries=3
-ERROR=$?
-  if [[ "$ERROR" != '0' ]]; then
-  cecho "Error: ${NGX_FANCYINDEXLINKFILE} download failed." $boldgreen
-checklogdetails
-  exit 1
-else 
-         cecho "Download done." $boldyellow
-#echo ""
-  fi
-    fi
-fi #fancyindex recheck
-
-tar xzf "${NGX_FANCYINDEXLINKFILE}"
-ERROR=$?
-  if [[ "$ERROR" != '0' ]]; then
-  cecho "Error: ${NGX_FANCYINDEXLINKFILE} extraction failed." $boldgreen
-checklogdetails
-  exit 1
-else 
-         cecho "${NGX_FANCYINDEXLINKFILE} valid file." $boldyellow
-echo ""
-  fi
-
         cecho "Download ${NGX_CACHEPURGEFILE} ..." $boldyellow
     if [[ -s "${NGX_CACHEPURGEFILE}" && "$(tar -tzf ${NGX_CACHEPURGEFILE} >/dev/null 2>&1; echo $?)" -eq '0' ]]; then
         cecho "ngx_cache_purge ${NGINX_CACHEPURGEVER} Archive found, skipping download..." $boldgreen
