@@ -3,26 +3,16 @@ function funct_nginxmodules {
     # nginx Modules
     cd ${DIR_TMP}
 
-    if [ -s "$NGX_FANCYINDEXLINKFILE" ]; then
+    if [[ -s "$NGX_FANCYINDEXLINKFILE" ]] && tar -tzf "$NGX_FANCYINDEXLINKFILE" >/dev/null 2>&1; then
         cecho "ngx-fancyindex ${NGINX_FANCYINDEXVER} Archive found, skipping download..." $boldgreen
-    else
-        wget --progress=bar -O "${NGX_FANCYINDEXLINKFILE}" "${NGX_FANCYINDEXLINK}" --tries=3
+    elif ! wget --progress=bar -O "${NGX_FANCYINDEXLINKFILE}" "${NGX_FANCYINDEXLINK}" --tries=3 || ! tar -tzf "$NGX_FANCYINDEXLINKFILE" >/dev/null 2>&1; then
+        # wget -O leaves an empty file behind when the download fails
+        rm -f "$NGX_FANCYINDEXLINKFILE"
+        cecho "Error: ${NGX_FANCYINDEXLINKFILE} download failed or invalid archive." $boldgreen
+        return 1
     fi
 
-    tar zvxf "$NGX_FANCYINDEXLINKFILE"
-
-if [ ! -d ${DIR_TMP}/ngx-fancyindex-ngx-fancyindex ]; then
-rm -rf "$NGX_FANCYINDEXLINKFILE"
-
-    if [ -s "$NGX_FANCYINDEXLINKFILE" ]; then
-        cecho "ngx-fancyindex ${NGINX_FANCYINDEXVER} Archive found, skipping download..." $boldgreen
-    else
-        wget --progress=bar -O "${NGX_FANCYINDEXLINKFILE}" "${NGX_FANCYINDEXLINK}" --tries=3
-    fi
-
-    tar zvxf "$NGX_FANCYINDEXLINKFILE"
-
-fi
+    tar zvxf "$NGX_FANCYINDEXLINKFILE" || return 1
 
     if [ -s "$NGX_CACHEPURGEFILE" ]; then
         cecho "ngx_cache_purge 2.1 Archive found, skipping download..." $boldgreen
