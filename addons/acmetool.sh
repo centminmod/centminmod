@@ -857,6 +857,12 @@ acme_ec256_handoff() {
     return
   fi
   ake_ec256_skip='y'
+  # acme.sh rewrites an installed key in place and keeps its mode, and older
+  # acmetool.sh set installed keys to 0644
+  ake_key=$(acme_confval "$ake_ecc" Le_RealKeyPath)
+  if [[ "$ake_key" = /usr/local/nginx/conf/ssl/* && -f "$ake_key" ]]; then
+    chmod 0600 "$ake_key"
+  fi
   # acme.sh renews only the names saved in the cert's conf: renew stops before
   # a name it adds reaches the vhost (ake_ec256_added) and says how to reissue
   ake_saved=",$(acme_confval "$ake_ecc" Le_Domain),$(acme_confval "$ake_ecc" Le_Alt),"
@@ -955,6 +961,12 @@ keymigrate_samekey() {
   if [[ -z "$kss_cur" ]]; then
     echo "  skip: $kss_name has no issued cert"
     return 0
+  fi
+  # acme.sh rewrites an installed key in place and keeps its mode, and older
+  # acmetool.sh set installed keys to 0644
+  kss_inst=$(acme_confval "$1" Le_RealKeyPath)
+  if [[ "$km_live" = 'live' && "$kss_inst" = /usr/local/nginx/conf/ssl/* && -f "$kss_inst" ]]; then
+    chmod 0600 "$kss_inst"
   fi
   if [[ "$kss_cur" = "$2" ]]; then
     echo "  ok: $kss_name cert key is $2"
@@ -1113,7 +1125,13 @@ keymigrate_switch() {
     keymigrate_switch_drop
     return 1
   fi
-  if ! "$ACMEBINARY" --installcert -d "$km_d" --certpath "${kms_ssl}-acme${ECC_SUFFIX}.cer" --keypath "${kms_ssl}-acme${ECC_SUFFIX}.key" --capath "${kms_ssl}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "${kms_ssl}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}; then
+  kms_irc=0
+  "$ACMEBINARY" --installcert -d "$km_d" --certpath "${kms_ssl}-acme${ECC_SUFFIX}.cer" --keypath "${kms_ssl}-acme${ECC_SUFFIX}.key" --capath "${kms_ssl}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "${kms_ssl}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG} || kms_irc=$?
+  # acme.sh writes the key before a later install step can fail
+  if [ -f "${kms_ssl}-acme${ECC_SUFFIX}.key" ]; then
+    chmod 0600 "${kms_ssl}-acme${ECC_SUFFIX}.key"
+  fi
+  if [[ "$kms_irc" != '0' ]]; then
     echo "  failed: installing the new $KEYLENGTH cert for $km_d, nginx and the current cert are unchanged"
     keymigrate_switch_drop
     return 1
@@ -2644,6 +2662,7 @@ fi
 
 #####################
 issue_acme() {
+  local INSTALL_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -2910,7 +2929,7 @@ issue_acme() {
       mkdir -p "/usr/local/nginx/conf/ssl/${vhostname}"
     fi
     echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}"
-    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}
+    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG} || INSTALL_RC=$?
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
@@ -2924,11 +2943,15 @@ issue_acme() {
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
       echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}"
-      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}
+      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL} || INSTALL_RC=$?
       if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" ]; then
         chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key"
       fi
-      if [[ "$testcert_dual" = [yY] ]]; then
+      # a failed install does not switch to the dual SSL include: it would
+      # point nginx at a missing or stale cert and fail its next reload
+      if [[ "$INSTALL_RC" != '0' ]]; then
+        echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
+      elif [[ "$testcert_dual" = [yY] ]]; then
         convert_dualcrtkeyinctest
       else
         convert_dualcrtkeyinclive
@@ -2938,9 +2961,15 @@ issue_acme() {
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    echo "letsencrypt ssl certificate setup completed"
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      echo "letsencrypt ssl certificate setup completed"
+    else
+      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
+    fi
     echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    pushover_alert $vhostname
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      pushover_alert $vhostname
+    fi
     backup_acme $vhostname
     echo
     echo "openssl x509 -noout -text < "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer""
@@ -2957,10 +2986,12 @@ issue_acme() {
       echo
     fi  # reloadcmd_setup
   fi
+  [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
 }
 
 #####################
 reissue_acme() {
+  local INSTALL_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -3229,7 +3260,7 @@ reissue_acme() {
       mkdir -p "/usr/local/nginx/conf/ssl/${vhostname}"
     fi
     echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}"
-    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}
+    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG} || INSTALL_RC=$?
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
@@ -3239,11 +3270,15 @@ reissue_acme() {
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
       echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}"
-      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}
+      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL} || INSTALL_RC=$?
       if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" ]; then
         chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key"
       fi
-      if [[ "$testcert_dual" = [yY] ]]; then
+      # a failed install does not switch to the dual SSL include: it would
+      # point nginx at a missing or stale cert and fail its next reload
+      if [[ "$INSTALL_RC" != '0' ]]; then
+        echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
+      elif [[ "$testcert_dual" = [yY] ]]; then
         convert_dualcrtkeyinctest
       else
         convert_dualcrtkeyinclive
@@ -3253,9 +3288,15 @@ reissue_acme() {
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    echo "letsencrypt ssl certificate setup completed"
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      echo "letsencrypt ssl certificate setup completed"
+    else
+      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
+    fi
     echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    pushover_alert $vhostname
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      pushover_alert $vhostname
+    fi
     backup_acme $vhostname
     echo
     echo "openssl x509 -noout -text < "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer""
@@ -3272,10 +3313,12 @@ reissue_acme() {
       echo
     fi  # reloadcmd_setup
   fi
+  [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
 }
 
 #####################
 reissue_acme_only() {
+  local INSTALL_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -3459,7 +3502,7 @@ reissue_acme_only() {
       mkdir -p "/usr/local/nginx/conf/ssl/${vhostname}"
     fi
     echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}"
-    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}
+    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG} || INSTALL_RC=$?
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
@@ -3469,11 +3512,15 @@ reissue_acme_only() {
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
       echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}"
-      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}
+      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL} || INSTALL_RC=$?
       if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" ]; then
         chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key"
       fi
-      if [[ "$testcert_dual" = [yY] ]]; then
+      # a failed install does not switch to the dual SSL include: it would
+      # point nginx at a missing or stale cert and fail its next reload
+      if [[ "$INSTALL_RC" != '0' ]]; then
+        echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
+      elif [[ "$testcert_dual" = [yY] ]]; then
         convert_dualcrtkeyinctest
       else
         convert_dualcrtkeyinclive
@@ -3483,9 +3530,15 @@ reissue_acme_only() {
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    echo "letsencrypt ssl certificate setup completed"
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      echo "letsencrypt ssl certificate setup completed"
+    else
+      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
+    fi
     echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    pushover_alert $vhostname
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      pushover_alert $vhostname
+    fi
     backup_acme $vhostname
     echo
     echo "openssl x509 -noout -text < "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer""
@@ -3502,9 +3555,11 @@ reissue_acme_only() {
       echo
     fi  # reloadcmd_setup
   fi
+  [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
 }
 
 renew_acme() {
+  local INSTALL_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -3789,7 +3844,7 @@ renew_acme() {
       mkdir -p "/usr/local/nginx/conf/ssl/${vhostname}"
     fi
     echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}"
-    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}
+    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG} || INSTALL_RC=$?
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
@@ -3799,11 +3854,15 @@ renew_acme() {
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
       echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}"
-      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}
+      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL} || INSTALL_RC=$?
       if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" ]; then
         chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key"
       fi
-      if [[ "$testcert_dual" = [yY] ]]; then
+      # a failed install does not switch to the dual SSL include: it would
+      # point nginx at a missing or stale cert and fail its next reload
+      if [[ "$INSTALL_RC" != '0' ]]; then
+        echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
+      elif [[ "$testcert_dual" = [yY] ]]; then
         convert_dualcrtkeyinctest
       else
         convert_dualcrtkeyinclive
@@ -3813,9 +3872,15 @@ renew_acme() {
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    echo "letsencrypt ssl certificate setup completed"
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      echo "letsencrypt ssl certificate setup completed"
+    else
+      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
+    fi
     echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    pushover_alert $vhostname
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      pushover_alert $vhostname
+    fi
     backup_acme $vhostname
     echo
     echo "openssl x509 -noout -text < "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer""
@@ -3833,6 +3898,7 @@ renew_acme() {
     fi  # reloadcmd_setup
   fi
   [[ "$ake_ec256_rc" = '0' ]] || return "$ake_ec256_rc"
+  [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
 }
 
 #####################
@@ -3840,6 +3906,7 @@ renew_acme() {
 
 #####################
 webroot_issueacme() {
+  local INSTALL_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -4153,7 +4220,7 @@ webroot_issueacme() {
       mkdir -p "/usr/local/nginx/conf/ssl/${vhostname}"
     fi
     echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}"
-    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}
+    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG} || INSTALL_RC=$?
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
@@ -4167,11 +4234,15 @@ webroot_issueacme() {
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
       echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}"
-      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}
+      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL} || INSTALL_RC=$?
       if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" ]; then
         chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key"
       fi
-      if [[ "$testcert_dual" = [yY] ]]; then
+      # a failed install does not switch to the dual SSL include: it would
+      # point nginx at a missing or stale cert and fail its next reload
+      if [[ "$INSTALL_RC" != '0' ]]; then
+        echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
+      elif [[ "$testcert_dual" = [yY] ]]; then
         convert_dualcrtkeyinctest
       else
         convert_dualcrtkeyinclive
@@ -4181,9 +4252,15 @@ webroot_issueacme() {
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    echo "letsencrypt ssl certificate setup completed"
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      echo "letsencrypt ssl certificate setup completed"
+    else
+      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
+    fi
     echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    pushover_alert $vhostname
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      pushover_alert $vhostname
+    fi
     backup_acme $vhostname
     echo
     echo "openssl x509 -noout -text < "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer""
@@ -4200,10 +4277,12 @@ webroot_issueacme() {
       echo
     fi  # reloadcmd_setup
   fi
+  [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
 }
 
 #####################
 webroot_reissueacme() {
+  local INSTALL_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -4478,7 +4557,7 @@ webroot_reissueacme() {
       mkdir -p "/usr/local/nginx/conf/ssl/${vhostname}"
     fi
     echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}"
-    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}
+    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG} || INSTALL_RC=$?
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
@@ -4488,11 +4567,15 @@ webroot_reissueacme() {
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
       echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}"
-      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}
+      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL} || INSTALL_RC=$?
       if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" ]; then
         chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key"
       fi
-      if [[ "$testcert_dual" = [yY] ]]; then
+      # a failed install does not switch to the dual SSL include: it would
+      # point nginx at a missing or stale cert and fail its next reload
+      if [[ "$INSTALL_RC" != '0' ]]; then
+        echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
+      elif [[ "$testcert_dual" = [yY] ]]; then
         convert_dualcrtkeyinctest
       else
         convert_dualcrtkeyinclive
@@ -4502,9 +4585,15 @@ webroot_reissueacme() {
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    echo "letsencrypt ssl certificate setup completed"
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      echo "letsencrypt ssl certificate setup completed"
+    else
+      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
+    fi
     echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    pushover_alert $vhostname
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      pushover_alert $vhostname
+    fi
     backup_acme $vhostname
     echo
     echo "openssl x509 -noout -text < "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer""
@@ -4521,9 +4610,11 @@ webroot_reissueacme() {
       echo
     fi  # reloadcmd_setup
   fi
+  [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
 }
 
 webroot_renewacme() {
+  local INSTALL_RC=0
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
@@ -4855,7 +4946,7 @@ webroot_renewacme() {
       mkdir -p "/usr/local/nginx/conf/ssl/${vhostname}"
     fi
     echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}"
-    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG}
+    "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIX}.key"${ECCFLAG} || INSTALL_RC=$?
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
@@ -4865,11 +4956,15 @@ webroot_renewacme() {
             echo "install 2nd SSL cert issued for dual ssl cert config"
             echo
       echo ""$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}"
-      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL}
+      "$ACMEBINARY" --installcert $DOMAINOPT --certpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --keypath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" --capath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.cer" --reloadCmd /usr/bin/ngxreload --fullchainpath "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-fullchain-acme${ECC_SUFFIXDUAL}.key"${ECCFLAG_DUAL} || INSTALL_RC=$?
       if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key" ]; then
         chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIXDUAL}.key"
       fi
-      if [[ "$testcert_dual" = [yY] ]]; then
+      # a failed install does not switch to the dual SSL include: it would
+      # point nginx at a missing or stale cert and fail its next reload
+      if [[ "$INSTALL_RC" != '0' ]]; then
+        echo "failed: acme.sh --installcert exited $INSTALL_RC, the dual SSL include was not switched"
+      elif [[ "$testcert_dual" = [yY] ]]; then
         convert_dualcrtkeyinctest
       else
         convert_dualcrtkeyinclive
@@ -4879,9 +4974,15 @@ webroot_renewacme() {
     # allow it to be repopulated each time with $vhostname
     # rm -rf "${ACMECERTHOME}reload.sh"
     echo
-    echo "letsencrypt ssl certificate setup completed"
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      echo "letsencrypt ssl certificate setup completed"
+    else
+      echo "failed: acme.sh --installcert exited $INSTALL_RC, nginx may still serve the previous certificate"
+    fi
     echo "ssl certs located at: /usr/local/nginx/conf/ssl/${vhostname}"
-    pushover_alert $vhostname
+    if [[ "$INSTALL_RC" = '0' ]]; then
+      pushover_alert $vhostname
+    fi
     backup_acme $vhostname
     echo
     echo "openssl x509 -noout -text < "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.cer""
@@ -4899,6 +5000,7 @@ webroot_renewacme() {
     fi  # reloadcmd_setup
   fi
   [[ "$ake_ec256_rc" = '0' ]] || return "$ake_ec256_rc"
+  [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
 }
 
 #####################
