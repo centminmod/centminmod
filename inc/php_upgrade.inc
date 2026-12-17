@@ -1977,6 +1977,10 @@ fi
 
 sar_call
 
+# strip extensions before PHP-FPM restarts onto the new build: stripping after
+# the restart left the running php-fpm mapping "(deleted)" pre-strip copies
+strip_php_extensions || return $?
+
 # a PHP slot is checked here and started by its parent (php_slot_main)
 if [[ -n "${CMM_PHP_SLOT:-}" ]]; then
   php_slot_fpm_activate || return $?
@@ -2125,7 +2129,6 @@ if [[ "$PHPMUVER" = '5.6' && -f "${CONFIGSCANDIR}/timezonedb.ini" ]]; then
         cmservice php-fpm restart >/dev/null 2>&1
     fi
 fi
-    strip_php_extensions || return $?
     if [[ "$PHP_SECURED" = [yY] ]]; then
         echo "***************************************************"
         checksec_phpext

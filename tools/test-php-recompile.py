@@ -143,13 +143,13 @@ for phase in ('source', 'extract', 'patches', 'libs-update', 'configure', 'make'
         assert 'install' not in events
     if phase == 'install':
         assert 'copy' not in events and 'restart' not in events and ini == 'old php.ini\n'
-    if phase == 'configtest':
-        assert 'restart' not in events
+    if phase in ('configtest', 'strip'):
+        assert 'restart' not in events, (phase, events)
     assert 'maintenance-on' not in events, (phase, events)
     print('PASS:', phase, 'failure stops later changes')
 result, events, ini = run(setup='touch "$CONFIGSCANDIR/igbinary.ini" "$(php-config --extension-dir)/igbinary.so"')
 assert result.returncode == 0, (events, result.stdout, result.stderr)
-assert events.index('extract') < events.index('detect') < events.index('libs-update') < events.index('configure') < events.index('make') < events.index('stage') < events.index('maintenance-off') < events.index('install') < events.index('libs-lock') < events.index('copy') < events.index('configtest') < events.index('restart') < events.index('maintenance-on')
+assert events.index('extract') < events.index('detect') < events.index('libs-update') < events.index('configure') < events.index('make') < events.index('stage') < events.index('maintenance-off') < events.index('install') < events.index('libs-lock') < events.index('copy') < events.index('strip') < events.index('configtest') < events.index('restart') < events.index('maintenance-on')
 assert ini == 'new php.ini\n' and 'igbinary' not in events and events.count('maintenance-off') == 1
 print('PASS: source/build/install/config/restart ordering and healthy igbinary preservation')
 assert 'yum' in events and 'yum-unscoped' not in events, events
