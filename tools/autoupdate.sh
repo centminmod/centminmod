@@ -37,6 +37,9 @@
 # - Same-version rebuilds listed in tools/autoupdate-rebuilds.txt, which
 #   Centmin Mod adds when patches change without a new upstream release,
 #   e.g. security backports for end-of-life PHP 7.2-8.1.
+# - PHP builds always apply Centmin Mod's PHP patches: centmin-cli.sh ignores
+#   PHP_PATCH='n' from custom_config.inc or z_custom.inc in an auto-update run.
+#   /var/log/centminmod-autoupdate.log notes a custom_config.inc value it ignores.
 # - OS packages (AUTOUPDATE_OS='notify', EL8 and newer): nothing is installed.
 #   Once a day it runs dnf check-update --security, which applies the dnf.conf
 #   excludes and versionlock, with testing repos, the MariaDB repo and the
@@ -1414,6 +1417,10 @@ au_update() {
     return 1
   fi
   au_say "$comp: starting $AU_ACTION ($AU_WHY), log $runlog"
+  # centmin-cli.sh uses PHP_PATCH='y' in auto-update runs (CMM_AUTOUPDATE_RUN=y)
+  if [[ "$comp" = php && "${PHP_PATCH-y}" != [yY] ]]; then
+    au_say "php: PHP_PATCH='$PHP_PATCH' in custom_config.inc is ignored: auto-update PHP builds always apply the PHP patches"
+  fi
   bin=$AU_NGINX_BIN
   [[ "$comp" = php ]] && bin=$AU_PHPFPM_BIN
   if [[ -f "$AU_STATE_DIR/failed-$comp" && -d "$base" ]]; then

@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='615'
+SCRIPT_INCREMENTVER='616'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -2074,6 +2074,13 @@ if [ -f "${CM_INSTALLDIR}/inc/z_custom.inc" ]; then
     if [ -d "${CENTMINLOGDIR}" ]; then
         cat "${CM_INSTALLDIR}/inc/z_custom.inc" > "${CENTMINLOGDIR}/inc-zcustom-config-settings_${DT}.log"
     fi
+fi
+
+# tools/autoupdate.sh PHP rebuilds exist to apply Centmin Mod's PHP security
+# patches, so they always run with PHP_PATCH='y' whatever custom_config.inc sets
+if [[ "$CMM_AUTOUPDATE_RUN" = y && "$PHP_PATCH" != [yY] ]]; then
+  echo "tools/autoupdate.sh run: using PHP_PATCH='y' (config set PHP_PATCH='${PHP_PATCH}')"
+  PHP_PATCH='y'
 fi
 
 # GCC Toolset 16 opt-in: after custom_config.inc and z_custom.inc have loaded
