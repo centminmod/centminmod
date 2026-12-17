@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='618'
+SCRIPT_INCREMENTVER='619'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -1155,7 +1155,7 @@ PHPUPGRADE_MIRRORURL="$PHP_MIRRORURL"
 # the PHP_VERSION line above. Installers write their chosen version into that
 # line of this tracked file, so changing it in git makes cmupdate's stash pop
 # conflict. The stock 8.3.36 value means no installer changed it.
-PHP_VERSION_DEFAULT='8.3.37'
+PHP_VERSION_DEFAULT='8.3.38'
 if [[ "$PHP_VERSION" = '8.3.36' ]]; then
   PHP_VERSION="$PHP_VERSION_DEFAULT"
 fi
