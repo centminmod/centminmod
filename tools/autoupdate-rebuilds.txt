@@ -36,3 +36,8 @@ php-8.1 2026-11-19T21:22:41Z PHP 8.2.36 security backports (CVE-2026-129289, CVE
 php-7.4 2026-11-21T10:39:43Z drop inapplicable CVE-2024-11235 ??= fix from PHP 8.2.36 security backports
 php-8.0 2026-11-21T10:39:43Z drop inapplicable CVE-2024-11235 ??= fix from PHP 8.2.36 security backports
 php-8.1 2026-11-21T10:39:44Z drop inapplicable CVE-2024-11235 ??= fix from PHP 8.2.36 security backports
+php-7.2 2026-12-17T15:46:27Z PHP 8.2.37 security backports (CVE-2026-128988, CVE-2026-151070, CVE-2024-8928, CVE-2026-150185 and 9 more) plus December GHSA-m8rr/hrwm/r6x9 follow-ups
+php-7.3 2026-12-17T15:46:27Z PHP 8.2.37 security backports (CVE-2026-128988, CVE-2026-151070, CVE-2024-8928, CVE-2026-150185 and 9 more) plus December GHSA-m8rr/hrwm follow-ups
+php-7.4 2026-12-17T15:46:27Z PHP 8.2.37 security backports (CVE-2026-128988, CVE-2026-151070, CVE-2024-8928, CVE-2026-150185 and 9 more)
+php-8.0 2026-12-17T15:46:27Z PHP 8.2.37 security backports (CVE-2026-150691, CVE-2026-128988, CVE-2026-151070, CVE-2024-8928 and 10 more)
+php-8.1 2026-12-17T15:46:27Z PHP 8.2.37 security backports (CVE-2026-150691, CVE-2026-128988, CVE-2026-151070, CVE-2026-150739 and 11 more)
