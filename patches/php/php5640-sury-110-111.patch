@@ -1,0 +1,920 @@
+From: Jakub Zelenka <bukka@php.net>
+Date: Thu, 19 Nov 2026 18:32:40 +0100
+Subject: ext/soap: fix DTD node being matched as an element
+
+The DTD node kept by the GHSA-4646-p932-gw34 fix is named after the
+DOCTYPE, so lookups for definitions, schema or Envelope could return it.
+---
+ ext/soap/php_xml.c                                 |  4 +++
+ ext/soap/tests/dtd_named_like_root_request.phpt    | 27 +++++++++++++++++
+ .../tests/dtd_named_like_root_request_input.phpt   | 25 ++++++++++++++++
+ ext/soap/tests/dtd_named_like_root_schema.phpt     | 22 ++++++++++++++
+ ext/soap/tests/dtd_named_like_root_schema.wsdl     | 35 ++++++++++++++++++++++
+ .../tests/dtd_named_like_root_schema_import.xsd    | 20 +++++++++++++
+ .../tests/dtd_named_like_root_schema_include.xsd   | 10 +++++++
+ ext/soap/tests/dtd_named_like_root_wsdl.phpt       | 16 ++++++++++
+ ext/soap/tests/dtd_named_like_root_wsdl.wsdl       | 30 +++++++++++++++++++
+ 9 files changed, 189 insertions(+)
+ create mode 100644 ext/soap/tests/dtd_named_like_root_request.phpt
+ create mode 100644 ext/soap/tests/dtd_named_like_root_request_input.phpt
+ create mode 100644 ext/soap/tests/dtd_named_like_root_schema.phpt
+ create mode 100644 ext/soap/tests/dtd_named_like_root_schema.wsdl
+ create mode 100644 ext/soap/tests/dtd_named_like_root_schema_import.xsd
+ create mode 100644 ext/soap/tests/dtd_named_like_root_schema_include.xsd
+ create mode 100644 ext/soap/tests/dtd_named_like_root_wsdl.phpt
+ create mode 100644 ext/soap/tests/dtd_named_like_root_wsdl.wsdl
+
+diff --git a/ext/soap/php_xml.c b/ext/soap/php_xml.c
+index 7131dac..c556635 100644
+--- a/ext/soap/php_xml.c
++++ b/ext/soap/php_xml.c
+@@ -278,6 +278,10 @@ int attr_is_equal_ex(xmlAttrPtr node, char *name, char *ns)
+ 
+ int node_is_equal_ex(xmlNodePtr node, char *name, char *ns)
+ {
++	/* A DTD node can carry the same name but is not an xmlNode. */
++	if (node->type != XML_ELEMENT_NODE) {
++		return FALSE;
++	}
+ 	if (name == NULL || ((node->name) && strcmp((char*)node->name, name) == 0)) {
+ 		if (ns) {
+ 			xmlNsPtr nsPtr = node_find_ns(node);
+diff --git a/ext/soap/tests/dtd_named_like_root_request.phpt b/ext/soap/tests/dtd_named_like_root_request.phpt
+new file mode 100644
+index 0000000..9078c02
+--- /dev/null
++++ b/ext/soap/tests/dtd_named_like_root_request.phpt
+@@ -0,0 +1,27 @@
++--TEST--
++SOAP: DOCTYPE named like the envelope is not taken for it when rejecting a request
++--EXTENSIONS--
++soap
++--FILE--
++<?php
++function test($x) {
++    return $x;
++}
++
++$request = <<<XML
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE Envelope [<!NOTATION n SYSTEM "x">]>
++<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope" xmlns:ns1="urn:test">
++  <env:Body>
++    <ns1:test><param0>x</param0></ns1:test>
++  </env:Body>
++</env:Envelope>
++XML;
++
++$server = new SoapServer(null, ['uri' => 'urn:test']);
++$server->addFunction('test');
++$server->handle($request);
++?>
++--EXPECT--
++<?xml version="1.0" encoding="UTF-8"?>
++<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope"><env:Body><env:Fault><env:Code><env:Value>env:Receiver</env:Value></env:Code><env:Reason><env:Text>DTD are not supported by SOAP</env:Text></env:Reason></env:Fault></env:Body></env:Envelope>
+diff --git a/ext/soap/tests/dtd_named_like_root_request_input.phpt b/ext/soap/tests/dtd_named_like_root_request_input.phpt
+new file mode 100644
+index 0000000..579f5cf
+--- /dev/null
++++ b/ext/soap/tests/dtd_named_like_root_request_input.phpt
+@@ -0,0 +1,25 @@
++--TEST--
++SOAP: DOCTYPE named like the envelope is not taken for it when rejecting a posted request
++--POST--
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE Envelope [<!NOTATION n SYSTEM "x">]>
++<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ns1="urn:test">
++  <SOAP-ENV:Body>
++    <ns1:test><param0>x</param0></ns1:test>
++  </SOAP-ENV:Body>
++</SOAP-ENV:Envelope>
++--EXTENSIONS--
++soap
++--FILE--
++<?php
++function test($x) {
++    return $x;
++}
++
++$server = new SoapServer(null, ['uri' => 'urn:test']);
++$server->addFunction('test');
++$server->handle();
++?>
++--EXPECT--
++<?xml version="1.0" encoding="UTF-8"?>
++<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/"><SOAP-ENV:Body><SOAP-ENV:Fault><faultcode>SOAP-ENV:Server</faultcode><faultstring>DTD are not supported by SOAP</faultstring></SOAP-ENV:Fault></SOAP-ENV:Body></SOAP-ENV:Envelope>
+diff --git a/ext/soap/tests/dtd_named_like_root_schema.phpt b/ext/soap/tests/dtd_named_like_root_schema.phpt
+new file mode 100644
+index 0000000..930f3aa
+--- /dev/null
++++ b/ext/soap/tests/dtd_named_like_root_schema.phpt
+@@ -0,0 +1,22 @@
++--TEST--
++SOAP: DOCTYPE named like the schema root element is not taken for it
++--EXTENSIONS--
++soap
++--INI--
++soap.wsdl_cache_enabled=0
++--FILE--
++<?php
++$client = new SoapClient(__DIR__ . '/dtd_named_like_root_schema.wsdl');
++var_dump($client->__getTypes());
++?>
++--EXPECT--
++array(2) {
++  [0]=>
++  string(30) "struct Imported {
++ string a;
++}"
++  [1]=>
++  string(30) "struct Included {
++ string b;
++}"
++}
+diff --git a/ext/soap/tests/dtd_named_like_root_schema.wsdl b/ext/soap/tests/dtd_named_like_root_schema.wsdl
+new file mode 100644
+index 0000000..be8c462
+--- /dev/null
++++ b/ext/soap/tests/dtd_named_like_root_schema.wsdl
+@@ -0,0 +1,35 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
++             xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
++             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
++             xmlns:tns="urn:test"
++             targetNamespace="urn:test"
++             name="Test">
++  <types>
++    <xsd:schema targetNamespace="urn:test">
++      <xsd:import namespace="urn:imported" schemaLocation="dtd_named_like_root_schema_import.xsd"/>
++      <xsd:include schemaLocation="dtd_named_like_root_schema_include.xsd"/>
++    </xsd:schema>
++  </types>
++  <message name="echoRequest"><part name="p" type="tns:Included"/></message>
++  <message name="echoResponse"><part name="r" type="tns:Included"/></message>
++  <portType name="TestPort">
++    <operation name="echo">
++      <input message="tns:echoRequest"/>
++      <output message="tns:echoResponse"/>
++    </operation>
++  </portType>
++  <binding name="TestBinding" type="tns:TestPort">
++    <soap:binding style="rpc" transport="http://schemas.xmlsoap.org/soap/http"/>
++    <operation name="echo">
++      <soap:operation soapAction="urn:test#echo"/>
++      <input><soap:body use="encoded" namespace="urn:test" encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"/></input>
++      <output><soap:body use="encoded" namespace="urn:test" encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"/></output>
++    </operation>
++  </binding>
++  <service name="TestService">
++    <port name="TestPort" binding="tns:TestBinding">
++      <soap:address location="http://localhost/test"/>
++    </port>
++  </service>
++</definitions>
+diff --git a/ext/soap/tests/dtd_named_like_root_schema_import.xsd b/ext/soap/tests/dtd_named_like_root_schema_import.xsd
+new file mode 100644
+index 0000000..23291a1
+--- /dev/null
++++ b/ext/soap/tests/dtd_named_like_root_schema_import.xsd
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!-- Same DOCTYPE shape as the W3C xmldsig-core-schema.xsd -->
++<!DOCTYPE schema
++  PUBLIC "-//W3C//DTD XMLSchema 200102//EN" "http://www.w3.org/2001/XMLSchema.dtd"
++ [
++   <!ATTLIST schema
++     xmlns:im CDATA #FIXED "urn:imported">
++   <!ENTITY im 'urn:imported'>
++   <!ENTITY % p ''>
++   <!ENTITY % s ''>
++  ]>
++<schema xmlns="http://www.w3.org/2001/XMLSchema"
++        xmlns:im="urn:imported"
++        targetNamespace="urn:imported">
++  <complexType name="Imported">
++    <sequence>
++      <element name="a" type="string"/>
++    </sequence>
++  </complexType>
++</schema>
+diff --git a/ext/soap/tests/dtd_named_like_root_schema_include.xsd b/ext/soap/tests/dtd_named_like_root_schema_include.xsd
+new file mode 100644
+index 0000000..faefc88
+--- /dev/null
++++ b/ext/soap/tests/dtd_named_like_root_schema_include.xsd
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE schema PUBLIC "-//W3C//DTD XMLSchema 200102//EN" "http://www.w3.org/2001/XMLSchema.dtd">
++<schema xmlns="http://www.w3.org/2001/XMLSchema"
++        targetNamespace="urn:test">
++  <complexType name="Included">
++    <sequence>
++      <element name="b" type="string"/>
++    </sequence>
++  </complexType>
++</schema>
+diff --git a/ext/soap/tests/dtd_named_like_root_wsdl.phpt b/ext/soap/tests/dtd_named_like_root_wsdl.phpt
+new file mode 100644
+index 0000000..61a57a6
+--- /dev/null
++++ b/ext/soap/tests/dtd_named_like_root_wsdl.phpt
+@@ -0,0 +1,16 @@
++--TEST--
++SOAP: DOCTYPE named like the WSDL root element is not taken for it
++--EXTENSIONS--
++soap
++--INI--
++soap.wsdl_cache_enabled=0
++--FILE--
++<?php
++$client = new SoapClient(__DIR__ . '/dtd_named_like_root_wsdl.wsdl');
++var_dump($client->__getFunctions());
++?>
++--EXPECT--
++array(1) {
++  [0]=>
++  string(22) "string echo(string $p)"
++}
+diff --git a/ext/soap/tests/dtd_named_like_root_wsdl.wsdl b/ext/soap/tests/dtd_named_like_root_wsdl.wsdl
+new file mode 100644
+index 0000000..16430f4
+--- /dev/null
++++ b/ext/soap/tests/dtd_named_like_root_wsdl.wsdl
+@@ -0,0 +1,30 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE definitions [<!NOTATION n SYSTEM "x">]>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
++             xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
++             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
++             xmlns:tns="urn:test"
++             targetNamespace="urn:test"
++             name="Test">
++  <message name="echoRequest"><part name="p" type="xsd:string"/></message>
++  <message name="echoResponse"><part name="r" type="xsd:string"/></message>
++  <portType name="TestPort">
++    <operation name="echo">
++      <input message="tns:echoRequest"/>
++      <output message="tns:echoResponse"/>
++    </operation>
++  </portType>
++  <binding name="TestBinding" type="tns:TestPort">
++    <soap:binding style="rpc" transport="http://schemas.xmlsoap.org/soap/http"/>
++    <operation name="echo">
++      <soap:operation soapAction="urn:test#echo"/>
++      <input><soap:body use="encoded" namespace="urn:test" encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"/></input>
++      <output><soap:body use="encoded" namespace="urn:test" encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"/></output>
++    </operation>
++  </binding>
++  <service name="TestService">
++    <port name="TestPort" binding="tns:TestBinding">
++      <soap:address location="http://localhost/test"/>
++    </port>
++  </service>
++</definitions>
+From: =?utf-8?b?T25kxZllaiBTdXLDvQ==?= <ondrej@sury.org>
+Date: Fri, 20 Nov 2026 14:27:20 +0100
+Subject: fix dtd_named_like_root tests for 8.0 and older (use SKIPIF instead
+ of --EXTENSIONS--)
+
+---
+ ext/soap/tests/dtd_named_like_root_request.phpt       | 4 ++--
+ ext/soap/tests/dtd_named_like_root_request_input.phpt | 4 ++--
+ ext/soap/tests/dtd_named_like_root_schema.phpt        | 4 ++--
+ ext/soap/tests/dtd_named_like_root_wsdl.phpt          | 4 ++--
+ 4 files changed, 8 insertions(+), 8 deletions(-)
+
+diff --git a/ext/soap/tests/dtd_named_like_root_request.phpt b/ext/soap/tests/dtd_named_like_root_request.phpt
+index 9078c02..4de437e 100644
+--- a/ext/soap/tests/dtd_named_like_root_request.phpt
++++ b/ext/soap/tests/dtd_named_like_root_request.phpt
+@@ -1,7 +1,7 @@
+ --TEST--
+ SOAP: DOCTYPE named like the envelope is not taken for it when rejecting a request
+---EXTENSIONS--
+-soap
++--SKIPIF--
++<?php require_once('skipif.inc'); ?>
+ --FILE--
+ <?php
+ function test($x) {
+diff --git a/ext/soap/tests/dtd_named_like_root_request_input.phpt b/ext/soap/tests/dtd_named_like_root_request_input.phpt
+index 579f5cf..9bcf2bc 100644
+--- a/ext/soap/tests/dtd_named_like_root_request_input.phpt
++++ b/ext/soap/tests/dtd_named_like_root_request_input.phpt
+@@ -8,8 +8,8 @@ SOAP: DOCTYPE named like the envelope is not taken for it when rejecting a poste
+     <ns1:test><param0>x</param0></ns1:test>
+   </SOAP-ENV:Body>
+ </SOAP-ENV:Envelope>
+---EXTENSIONS--
+-soap
++--SKIPIF--
++<?php require_once('skipif.inc'); ?>
+ --FILE--
+ <?php
+ function test($x) {
+diff --git a/ext/soap/tests/dtd_named_like_root_schema.phpt b/ext/soap/tests/dtd_named_like_root_schema.phpt
+index 930f3aa..152ea72 100644
+--- a/ext/soap/tests/dtd_named_like_root_schema.phpt
++++ b/ext/soap/tests/dtd_named_like_root_schema.phpt
+@@ -1,7 +1,7 @@
+ --TEST--
+ SOAP: DOCTYPE named like the schema root element is not taken for it
+---EXTENSIONS--
+-soap
++--SKIPIF--
++<?php require_once('skipif.inc'); ?>
+ --INI--
+ soap.wsdl_cache_enabled=0
+ --FILE--
+diff --git a/ext/soap/tests/dtd_named_like_root_wsdl.phpt b/ext/soap/tests/dtd_named_like_root_wsdl.phpt
+index 61a57a6..dd2fc96 100644
+--- a/ext/soap/tests/dtd_named_like_root_wsdl.phpt
++++ b/ext/soap/tests/dtd_named_like_root_wsdl.phpt
+@@ -1,7 +1,7 @@
+ --TEST--
+ SOAP: DOCTYPE named like the WSDL root element is not taken for it
+---EXTENSIONS--
+-soap
++--SKIPIF--
++<?php require_once('skipif.inc'); ?>
+ --INI--
+ soap.wsdl_cache_enabled=0
+ --FILE--
+From: Jakub Zelenka <bukka@php.net>
+Date: Thu, 19 Nov 2026 18:32:40 +0100
+Subject: ext/soap: fix DTD node being matched as an element
+
+The DTD node kept by the GHSA-4646-p932-gw34 fix is named after the
+DOCTYPE, so lookups for definitions, schema or Envelope could return it.
+Typemap to_xml() output with a DOCTYPE or PI before the root is now
+handled as well.
+
+Fixes GH-25628
+
+Co-authored-by: ndossche <7771979+ndossche@users.noreply.github.com>
+---
+ ext/soap/php_encoding.c                            |  8 +++-
+ ext/soap/php_xml.c                                 |  3 ++
+ .../tests/dtd_named_like_root_wsdl_import.phpt     | 18 ++++++++
+ .../tests/dtd_named_like_root_wsdl_import.wsdl     | 31 +++++++++++++
+ ext/soap/tests/dtd_named_like_root_wsdl_import.xsd | 10 ++++
+ ext/soap/tests/gh25628.phpt                        | 27 +++++++++++
+ ext/soap/tests/gh25628.wsdl                        | 33 +++++++++++++
+ ext/soap/tests/gh25628.xsd                         | 14 ++++++
+ ext/soap/tests/gh25628_xmldsig.xsd                 | 22 +++++++++
+ ext/soap/tests/typemap014.phpt                     | 54 ++++++++++++++++++++++
+ 10 files changed, 218 insertions(+), 2 deletions(-)
+ create mode 100644 ext/soap/tests/dtd_named_like_root_wsdl_import.phpt
+ create mode 100644 ext/soap/tests/dtd_named_like_root_wsdl_import.wsdl
+ create mode 100644 ext/soap/tests/dtd_named_like_root_wsdl_import.xsd
+ create mode 100644 ext/soap/tests/gh25628.phpt
+ create mode 100644 ext/soap/tests/gh25628.wsdl
+ create mode 100644 ext/soap/tests/gh25628.xsd
+ create mode 100644 ext/soap/tests/gh25628_xmldsig.xsd
+ create mode 100644 ext/soap/tests/typemap014.phpt
+
+diff --git a/ext/soap/php_encoding.c b/ext/soap/php_encoding.c
+index b461d8f..99a5ed4 100644
+--- a/ext/soap/php_encoding.c
++++ b/ext/soap/php_encoding.c
+@@ -645,8 +645,12 @@ xmlNodePtr to_xml_user(encodeTypePtr type, zval *data, int style, xmlNodePtr par
+ 		}
+ 		if (Z_TYPE_P(return_value) == IS_STRING) {		
+ 			xmlDocPtr doc = soap_xmlParseMemory(Z_STRVAL_P(return_value), Z_STRLEN_P(return_value));
+-			if (doc && doc->children) {				
+-				ret = xmlDocCopyNode(doc->children, parent->doc, 1);
++			if (doc) {
++				/* Skip a DOCTYPE or processing instruction before the root. */
++				xmlNodePtr root = xmlDocGetRootElement(doc);
++				if (root) {
++					ret = xmlDocCopyNode(root, parent->doc, 1);
++				}
+ 			}
+ 			xmlFreeDoc(doc);
+ 		}
+diff --git a/ext/soap/php_xml.c b/ext/soap/php_xml.c
+index c556635..af56c35 100644
+--- a/ext/soap/php_xml.c
++++ b/ext/soap/php_xml.c
+@@ -345,6 +345,9 @@ xmlNodePtr get_node_with_attribute_ex(xmlNodePtr node, char *name, char *name_ns
+ 			if (node==NULL) {
+ 				return NULL;
+ 			}
++		} else if (node->type != XML_ELEMENT_NODE) {
++			node = node->next;
++			continue;
+ 		}
+ 
+ 		attr = get_attribute_ex(node->properties, attribute, attr_ns);
+diff --git a/ext/soap/tests/dtd_named_like_root_wsdl_import.phpt b/ext/soap/tests/dtd_named_like_root_wsdl_import.phpt
+new file mode 100644
+index 0000000..898efae
+--- /dev/null
++++ b/ext/soap/tests/dtd_named_like_root_wsdl_import.phpt
+@@ -0,0 +1,18 @@
++--TEST--
++SOAP: DOCTYPE named like the schema root element is not taken for it in a WSDL import
++--EXTENSIONS--
++soap
++--INI--
++soap.wsdl_cache_enabled=0
++--FILE--
++<?php
++$client = new SoapClient(__DIR__ . '/dtd_named_like_root_wsdl_import.wsdl');
++var_dump($client->__getTypes());
++?>
++--EXPECT--
++array(1) {
++  [0]=>
++  string(30) "struct Imported {
++ string a;
++}"
++}
+diff --git a/ext/soap/tests/dtd_named_like_root_wsdl_import.wsdl b/ext/soap/tests/dtd_named_like_root_wsdl_import.wsdl
+new file mode 100644
+index 0000000..a140437
+--- /dev/null
++++ b/ext/soap/tests/dtd_named_like_root_wsdl_import.wsdl
+@@ -0,0 +1,31 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
++             xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
++             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
++             xmlns:im="urn:imported"
++             xmlns:tns="urn:test"
++             targetNamespace="urn:test"
++             name="Test">
++  <import namespace="urn:imported" location="dtd_named_like_root_wsdl_import.xsd"/>
++  <message name="echoRequest"><part name="p" type="im:Imported"/></message>
++  <message name="echoResponse"><part name="r" type="im:Imported"/></message>
++  <portType name="TestPort">
++    <operation name="echo">
++      <input message="tns:echoRequest"/>
++      <output message="tns:echoResponse"/>
++    </operation>
++  </portType>
++  <binding name="TestBinding" type="tns:TestPort">
++    <soap:binding style="rpc" transport="http://schemas.xmlsoap.org/soap/http"/>
++    <operation name="echo">
++      <soap:operation soapAction="urn:test#echo"/>
++      <input><soap:body use="encoded" namespace="urn:test" encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"/></input>
++      <output><soap:body use="encoded" namespace="urn:test" encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"/></output>
++    </operation>
++  </binding>
++  <service name="TestService">
++    <port name="TestPort" binding="tns:TestBinding">
++      <soap:address location="http://localhost/test"/>
++    </port>
++  </service>
++</definitions>
+diff --git a/ext/soap/tests/dtd_named_like_root_wsdl_import.xsd b/ext/soap/tests/dtd_named_like_root_wsdl_import.xsd
+new file mode 100644
+index 0000000..81b9510
+--- /dev/null
++++ b/ext/soap/tests/dtd_named_like_root_wsdl_import.xsd
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!DOCTYPE schema [<!NOTATION n SYSTEM "x">]>
++<schema xmlns="http://www.w3.org/2001/XMLSchema"
++        targetNamespace="urn:imported">
++  <complexType name="Imported">
++    <sequence>
++      <element name="a" type="string"/>
++    </sequence>
++  </complexType>
++</schema>
+diff --git a/ext/soap/tests/gh25628.phpt b/ext/soap/tests/gh25628.phpt
+new file mode 100644
+index 0000000..a08da39
+--- /dev/null
++++ b/ext/soap/tests/gh25628.phpt
+@@ -0,0 +1,27 @@
++--TEST--
++GH-25628 (SOAP fails to import a schema with a DOCTYPE named schema, such as XMLDSIG)
++--EXTENSIONS--
++soap
++--INI--
++soap.wsdl_cache_enabled=0
++--FILE--
++<?php
++$client = new SoapClient(__DIR__ . '/gh25628.wsdl');
++var_dump($client->__getFunctions());
++var_dump($client->__getTypes());
++?>
++--EXPECT--
++array(1) {
++  [0]=>
++  string(39) "void Request(SignedRequest $parameters)"
++}
++array(2) {
++  [0]=>
++  string(39) "struct SignatureType {
++ <anyXML> any;
++}"
++  [1]=>
++  string(50) "struct SignedRequest {
++ SignatureType Signature;
++}"
++}
+diff --git a/ext/soap/tests/gh25628.wsdl b/ext/soap/tests/gh25628.wsdl
+new file mode 100644
+index 0000000..c17ba96
+--- /dev/null
++++ b/ext/soap/tests/gh25628.wsdl
+@@ -0,0 +1,33 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/"
++                  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
++                  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
++                  xmlns:sec="urn:security"
++                  xmlns:tns="urn:test"
++                  targetNamespace="urn:test">
++  <wsdl:types>
++    <xsd:schema>
++      <xsd:import namespace="urn:security" schemaLocation="gh25628.xsd"/>
++    </xsd:schema>
++  </wsdl:types>
++  <wsdl:message name="Request">
++    <wsdl:part name="parameters" element="sec:SignedRequest"/>
++  </wsdl:message>
++  <wsdl:portType name="TestPort">
++    <wsdl:operation name="Request">
++      <wsdl:input message="tns:Request"/>
++    </wsdl:operation>
++  </wsdl:portType>
++  <wsdl:binding name="TestBinding" type="tns:TestPort">
++    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
++    <wsdl:operation name="Request">
++      <soap:operation soapAction="urn:test#Request"/>
++      <wsdl:input><soap:body use="literal"/></wsdl:input>
++    </wsdl:operation>
++  </wsdl:binding>
++  <wsdl:service name="TestService">
++    <wsdl:port name="TestPort" binding="tns:TestBinding">
++      <soap:address location="http://localhost/test"/>
++    </wsdl:port>
++  </wsdl:service>
++</wsdl:definitions>
+diff --git a/ext/soap/tests/gh25628.xsd b/ext/soap/tests/gh25628.xsd
+new file mode 100644
+index 0000000..a4ecf11
+--- /dev/null
++++ b/ext/soap/tests/gh25628.xsd
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"
++            xmlns:ds="http://www.w3.org/2000/09/xmldsig#"
++            targetNamespace="urn:security"
++            elementFormDefault="qualified">
++  <xsd:import namespace="http://www.w3.org/2000/09/xmldsig#" schemaLocation="gh25628_xmldsig.xsd"/>
++  <xsd:element name="SignedRequest">
++    <xsd:complexType>
++      <xsd:sequence>
++        <xsd:element ref="ds:Signature"/>
++      </xsd:sequence>
++    </xsd:complexType>
++  </xsd:element>
++</xsd:schema>
+diff --git a/ext/soap/tests/gh25628_xmldsig.xsd b/ext/soap/tests/gh25628_xmldsig.xsd
+new file mode 100644
+index 0000000..86dcdc8
+--- /dev/null
++++ b/ext/soap/tests/gh25628_xmldsig.xsd
+@@ -0,0 +1,22 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<!-- Same prolog as the W3C xmldsig-core-schema.xsd -->
++<!DOCTYPE schema
++  PUBLIC "-//W3C//DTD XMLSchema 200102//EN" "http://www.w3.org/2001/XMLSchema.dtd"
++ [
++   <!ATTLIST schema
++     xmlns:ds CDATA #FIXED "http://www.w3.org/2000/09/xmldsig#">
++   <!ENTITY dsig 'http://www.w3.org/2000/09/xmldsig#'>
++   <!ENTITY % p ''>
++   <!ENTITY % s ''>
++  ]>
++<schema xmlns="http://www.w3.org/2001/XMLSchema"
++        xmlns:ds="http://www.w3.org/2000/09/xmldsig#"
++        targetNamespace="http://www.w3.org/2000/09/xmldsig#"
++        version="0.1" elementFormDefault="qualified">
++  <element name="Signature" type="ds:SignatureType"/>
++  <complexType name="SignatureType">
++    <sequence>
++      <any minOccurs="0" maxOccurs="unbounded"/>
++    </sequence>
++  </complexType>
++</schema>
+diff --git a/ext/soap/tests/typemap014.phpt b/ext/soap/tests/typemap014.phpt
+new file mode 100644
+index 0000000..3c6de82
+--- /dev/null
++++ b/ext/soap/tests/typemap014.phpt
+@@ -0,0 +1,54 @@
++--TEST--
++SOAP typemap 14: to_xml() output with a DOCTYPE or processing instruction before the root
++--EXTENSIONS--
++soap
++--FILE--
++<?php
++$request = <<<XML
++<env:Envelope xmlns:env="http://schemas.xmlsoap.org/soap/envelope/"
++    xmlns:ns1="http://schemas.nothing.com">
++  <env:Body>
++    <ns1:dotest/>
++  </env:Body>
++</env:Envelope>
++XML;
++
++function book_to_xml($book) {
++    return $GLOBALS['prolog'] . '<book><a>' . $book->a . '</a></book>';
++}
++
++class book {
++    public $a = "foo";
++}
++
++function dotest() {
++    return new SoapVar(new book, null, "book", "http://schemas.nothing.com");
++}
++
++$prologs = [
++    '<!DOCTYPE book>',
++    '<!DOCTYPE book [<!NOTATION n SYSTEM "x"><!ATTLIST book id ID #IMPLIED>]>',
++    '<?pi data?>',
++];
++
++foreach ($prologs as $prolog) {
++    $GLOBALS['prolog'] = $prolog;
++    $server = new SoapServer(null, [
++        'uri'     => "http://schemas.nothing.com",
++        'typemap' => [[
++            "type_ns"   => "http://schemas.nothing.com",
++            "type_name" => "book",
++            "to_xml"    => "book_to_xml",
++        ]],
++    ]);
++    $server->addFunction("dotest");
++    $server->handle($request);
++}
++?>
++--EXPECT--
++<?xml version="1.0" encoding="UTF-8"?>
++<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ns1="http://schemas.nothing.com" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:SOAP-ENC="http://schemas.xmlsoap.org/soap/encoding/" SOAP-ENV:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><SOAP-ENV:Body><ns1:dotestResponse><book xsi:type="ns1:book"><a>foo</a></book></ns1:dotestResponse></SOAP-ENV:Body></SOAP-ENV:Envelope>
++<?xml version="1.0" encoding="UTF-8"?>
++<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ns1="http://schemas.nothing.com" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:SOAP-ENC="http://schemas.xmlsoap.org/soap/encoding/" SOAP-ENV:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><SOAP-ENV:Body><ns1:dotestResponse><book xsi:type="ns1:book"><a>foo</a></book></ns1:dotestResponse></SOAP-ENV:Body></SOAP-ENV:Envelope>
++<?xml version="1.0" encoding="UTF-8"?>
++<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/" xmlns:ns1="http://schemas.nothing.com" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:SOAP-ENC="http://schemas.xmlsoap.org/soap/encoding/" SOAP-ENV:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><SOAP-ENV:Body><ns1:dotestResponse><book xsi:type="ns1:book"><a>foo</a></book></ns1:dotestResponse></SOAP-ENV:Body></SOAP-ENV:Envelope>
+From: =?utf-8?b?T25kxZllaiBTdXLDvQ==?= <ondrej@sury.org>
+Date: Sun, 22 Nov 2026 14:44:57 +0100
+Subject: fix new soap tests for 8.0 and older (use SKIPIF instead of
+ --EXTENSIONS--)
+
+---
+ ext/soap/tests/dtd_named_like_root_wsdl_import.phpt | 4 ++--
+ ext/soap/tests/gh25628.phpt                         | 4 ++--
+ ext/soap/tests/typemap014.phpt                      | 4 ++--
+ 3 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/ext/soap/tests/dtd_named_like_root_wsdl_import.phpt b/ext/soap/tests/dtd_named_like_root_wsdl_import.phpt
+index 898efae..62a77dc 100644
+--- a/ext/soap/tests/dtd_named_like_root_wsdl_import.phpt
++++ b/ext/soap/tests/dtd_named_like_root_wsdl_import.phpt
+@@ -1,7 +1,7 @@
+ --TEST--
+ SOAP: DOCTYPE named like the schema root element is not taken for it in a WSDL import
+---EXTENSIONS--
+-soap
++--SKIPIF--
++<?php require_once('skipif.inc'); ?>
+ --INI--
+ soap.wsdl_cache_enabled=0
+ --FILE--
+diff --git a/ext/soap/tests/gh25628.phpt b/ext/soap/tests/gh25628.phpt
+index a08da39..87568fa 100644
+--- a/ext/soap/tests/gh25628.phpt
++++ b/ext/soap/tests/gh25628.phpt
+@@ -1,7 +1,7 @@
+ --TEST--
+ GH-25628 (SOAP fails to import a schema with a DOCTYPE named schema, such as XMLDSIG)
+---EXTENSIONS--
+-soap
++--SKIPIF--
++<?php require_once('skipif.inc'); ?>
+ --INI--
+ soap.wsdl_cache_enabled=0
+ --FILE--
+diff --git a/ext/soap/tests/typemap014.phpt b/ext/soap/tests/typemap014.phpt
+index 3c6de82..206c500 100644
+--- a/ext/soap/tests/typemap014.phpt
++++ b/ext/soap/tests/typemap014.phpt
+@@ -1,7 +1,7 @@
+ --TEST--
+ SOAP typemap 14: to_xml() output with a DOCTYPE or processing instruction before the root
+---EXTENSIONS--
+-soap
++--SKIPIF--
++<?php require_once('skipif.inc'); ?>
+ --FILE--
+ <?php
+ $request = <<<XML
+From: jamalofski <jamal@tantaoui.com>
+Date: Tue, 24 Nov 2026 13:09:41 +0100
+Subject: Fix bug #78793 for 5.6: maker note entries past a guessed offset
+
+5.6 still compiles the MN_OFFSET_GUESS code used for Canon maker notes,
+which 7.2 leaves out (134047d). There data_len = value_len - offset_diff
+can be smaller than the offset of an entry, and data_len - offset, which
+the bug #78793 fix passes as IFDlength, wraps: exif_process_IFD_TAG() then
+reads the value of the entry from past the maker note. Such an entry is
+now refused, as the other inconsistent sizes of the maker note.
+
+(cherry picked from commit 4fe696ea3585fa50956f738ff93d0d4637c51961)
+---
+ ext/exif/exif.c                    |  5 +++++
+ ext/exif/tests/bug78793_guess.phpt | 33 +++++++++++++++++++++++++++++++++
+ 2 files changed, 38 insertions(+)
+ create mode 100644 ext/exif/tests/bug78793_guess.phpt
+
+diff --git a/ext/exif/exif.c b/ext/exif/exif.c
+index bf2fd61..520a6c3 100644
+--- a/ext/exif/exif.c
++++ b/ext/exif/exif.c
+@@ -2833,6 +2833,11 @@ static int exif_process_IFD_in_MAKERNOTE(image_info_type *ImageInfo, char * valu
+ 
+ 	for (de=0;de<NumDirEntries;de++) {
+ 		size_t offset = 2 + 12 * de;
++		if (offset > (size_t)data_len) {
++			/* MN_OFFSET_GUESS: the data ends before this entry, data_len - offset would wrap */
++			exif_error_docref("exif_read_data#error_ifd" EXIFERR_CC, ImageInfo, E_WARNING, "Illegal IFD size: 0x%04X > 0x%04X", (int)offset, data_len);
++			return FALSE;
++		}
+ 		if (!exif_process_IFD_TAG(ImageInfo, dir_start + offset,
+ 								  offset_base, data_len - offset, displacement, section_index, 0, maker_note->tag_table TSRMLS_CC)) {
+ 			return FALSE;
+diff --git a/ext/exif/tests/bug78793_guess.phpt b/ext/exif/tests/bug78793_guess.phpt
+new file mode 100644
+index 0000000..3cd1cd6
+--- /dev/null
++++ b/ext/exif/tests/bug78793_guess.phpt
+@@ -0,0 +1,33 @@
++--TEST--
++Bug #78793 backport: maker note entry past the data of a guessed offset (MN_OFFSET_GUESS)
++--SKIPIF--
++<?php if (!extension_loaded('exif')) print 'skip exif extension not available'; ?>
++--FILE--
++<?php
++/* Canon maker note of 10 entries (122 bytes). Entry 0 holds 76 where the guessing code reads
++ * the offset of the first value, so offset_diff is 50 and only 72 bytes of data remain:
++ * entries 6 to 9 start past them. Entry 9 asks for 64 bytes at 120 from the guessed base,
++ * past the end of the maker note. */
++$mn = pack('v', 10);
++for ($i = 0; $i < 9; $i++) {
++	$mn .= pack('vvVV', 0x100 + $i, 3, 1, $i ? 0 : 76);
++}
++$mn .= pack('vvVV', 0x109, 2, 64, 120);
++
++$tiff = "II*\0" . pack('V', 8)
++	. pack('v', 2) . pack('vvVV', 0x010F, 2, 6, 38) . pack('vvVV', 0x8769, 4, 1, 44) . pack('V', 0)
++	. "Canon\0"
++	. pack('v', 1) . pack('vvVV', 0x927C, 7, strlen($mn), 62) . pack('V', 0)
++	. $mn;
++$file = __DIR__ . '/bug78793_guess.tiff';
++file_put_contents($file, $tiff);
++
++$data = @exif_read_data($file, 'MAKERNOTE', true);
++var_dump(isset($data['MAKERNOTE']['UndefinedTag:0x0100']));
++var_dump(isset($data['MAKERNOTE']['UndefinedTag:0x0109']));
++?>
++--CLEAN--
++<?php @unlink(__DIR__ . '/bug78793_guess.tiff'); ?>
++--EXPECT--
++bool(true)
++bool(false)
+From: jamalofski <jamal@tantaoui.com>
+Date: Tue, 24 Nov 2026 13:10:00 +0100
+Subject: Fix use after free of the openssl_sign() result in phar
+
+phar_call_openssl_signverify(), used when phar is built without its own
+OpenSSL support (as on Windows), freed the value returned by openssl_sign()
+before reading it, so signing a phar with Phar::OPENSSL failed at random.
+The bug is in 5.6.40; 7.0 keeps the return value on the stack.
+
+(cherry picked from commit af3e7bb315dd2220e87846cd15fe929c027bd4eb)
+---
+ .../phar_setsignaturealgo_openssl_repeat.phpt      | 41 ++++++++++++++++++++++
+ ext/phar/util.c                                    |  3 +-
+ 2 files changed, 43 insertions(+), 1 deletion(-)
+ create mode 100644 ext/phar/tests/phar_setsignaturealgo_openssl_repeat.phpt
+
+diff --git a/ext/phar/tests/phar_setsignaturealgo_openssl_repeat.phpt b/ext/phar/tests/phar_setsignaturealgo_openssl_repeat.phpt
+new file mode 100644
+index 0000000..bb5d8cb
+--- /dev/null
++++ b/ext/phar/tests/phar_setsignaturealgo_openssl_repeat.phpt
+@@ -0,0 +1,41 @@
++--TEST--
++Phar::setSignatureAlgorithm() with Phar::OPENSSL signs every time (result of openssl_sign() read after it was freed)
++--SKIPIF--
++<?php
++if (!extension_loaded("phar")) die("skip");
++$arr = Phar::getSupportedSignatures();
++if (!in_array("OpenSSL", $arr)) die("skip openssl support required");
++?>
++--INI--
++phar.require_hash=0
++phar.readonly=0
++--FILE--
++<?php
++$fname = dirname(__FILE__) . '/' . basename(__FILE__, '.php') . '.phar';
++$private = openssl_get_privatekey(file_get_contents(dirname(__FILE__) . '/files/private.pem'));
++$pkey = '';
++openssl_pkey_export($private, $pkey, NULL, array('config' => dirname(__FILE__) . '/files/openssl.cnf'));
++$p = new Phar($fname);
++$p['file1.txt'] = 'hi';
++$failed = 0;
++for ($i = 0; $i < 100; $i++) {
++	try {
++		$p->setSignatureAlgorithm(Phar::OPENSSL, $pkey);
++		$sig = $p->getSignature();
++		if ($sig['hash_type'] !== 'OpenSSL') {
++			$failed++;
++		}
++	} catch (Exception $e) {
++		$failed++;
++	}
++}
++var_dump($failed);
++?>
++===DONE===
++--CLEAN--
++<?php
++unlink(dirname(__FILE__) . '/' . basename(__FILE__, '.clean.php') . '.phar');
++?>
++--EXPECT--
++int(0)
++===DONE===
+diff --git a/ext/phar/util.c b/ext/phar/util.c
+index 8becf20..0f713f1 100644
+--- a/ext/phar/util.c
++++ b/ext/phar/util.c
+@@ -1530,14 +1530,15 @@ static int phar_call_openssl_signverify(int is_sign, php_stream *fp, off_t end,
+ 			efree(retval_ptr);
+ 			return FAILURE;
+ 		case IS_BOOL:
+-			efree(retval_ptr);
+ 			if (Z_BVAL_P(retval_ptr)) {
++				efree(retval_ptr);
+ 				*signature = estrndup(Z_STRVAL_P(zsig), Z_STRLEN_P(zsig));
+ 				*signature_len = Z_STRLEN_P(zsig);
+ 				zval_dtor(zsig);
+ 				efree(zsig);
+ 				return SUCCESS;
+ 			}
++			efree(retval_ptr);
+ 			zval_dtor(zsig);
+ 			efree(zsig);
+ 			return FAILURE;
+From: jamalofski <jamal@tantaoui.com>
+Date: Tue, 24 Nov 2026 13:10:07 +0100
+Subject: Fix bug #78876 for 5.6: bound the length of a POST variable
+
+multipart_buffer_read_body() keeps unsigned int lengths, so
+total_bytes + read_bytes + 1 wrapped at 4 GiB on 64-bit builds and
+memcpy() wrote past the reallocated buffer. A value that would exceed
+INT_MAX bytes, the largest PHP 5 string, is now discarded with a
+warning, and the rest of its part is still read.
+
+(cherry picked from commit 044c2f7a2cf00707b5c1fcc7624948701bb06e81)
+---
+ main/rfc1867.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/main/rfc1867.c b/main/rfc1867.c
+index 2aa57da..4c03854 100644
+--- a/main/rfc1867.c
++++ b/main/rfc1867.c
+@@ -672,8 +672,24 @@ static char *multipart_buffer_read_body(multipart_buffer *self, unsigned int *le
+ {
+ 	char buf[FILLUNIT], *out=NULL;
+ 	unsigned int total_bytes=0, read_bytes=0;
++	int too_long = 0;
+ 
+ 	while((read_bytes = multipart_buffer_read(self, buf, sizeof(buf), NULL TSRMLS_CC))) {
++		if (too_long) {
++			continue;
++		}
++		/* PHP 5 strings hold at most INT_MAX bytes, and total_bytes + read_bytes + 1 must not wrap:
++		 * drop the value, but read the rest of the part so that the next one is parsed */
++		if (read_bytes > (unsigned int)INT_MAX - 1 - total_bytes) {
++			php_error_docref(NULL TSRMLS_CC, E_WARNING, "POST variable value too long, value discarded");
++			too_long = 1;
++			if (out) {
++				efree(out);
++				out = NULL;
++			}
++			total_bytes = 0;
++			continue;
++		}
+ 		out = erealloc(out, total_bytes + read_bytes + 1);
+ 		memcpy(out + total_bytes, buf, read_bytes);
+ 		total_bytes += read_bytes;
