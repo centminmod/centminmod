@@ -739,6 +739,24 @@ php_patches() {
         dos2unix php5640-cve-2026-129292-free.patch
         patch -p1 < php5640-cve-2026-129292-free.patch
       fi
+      if [ ! -f php5640-sury-110-111.patch ]; then
+        echo
+        echo "patching PHP 5.6 for bug #sury-110-111"
+        echo "https://github.com/php/php-src/issues/25628"
+        echo
+        cp -a $CUR_DIR/patches/php/php5640-sury-110-111.patch php5640-sury-110-111.patch
+        dos2unix php5640-sury-110-111.patch
+        patch -p1 < php5640-sury-110-111.patch
+      fi
+      if [ ! -f php5640-own-8.2.37-to-5.6.patch ]; then
+        echo
+        echo "patching PHP 5.6 for bug #own-8.2.37-to-5.6"
+        echo "https://www.php.net/ChangeLog-8.php#8.2.37"
+        echo
+        cp -a $CUR_DIR/patches/php/php5640-own-8.2.37-to-5.6.patch php5640-own-8.2.37-to-5.6.patch
+        dos2unix php5640-own-8.2.37-to-5.6.patch
+        patch -p1 < php5640-own-8.2.37-to-5.6.patch
+      fi
     fi
 
     if [[ "$PHPVER_ID" = '70213' || "$PHPVER_ID" = '70125' ]]; then
