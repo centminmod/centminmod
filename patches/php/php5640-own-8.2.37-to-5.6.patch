@@ -1,0 +1,3431 @@
+From: Centmin Mod own port, based on the php-src fixes released in PHP 8.2.37
+Subject: [PATCH] 17 Dec 2026 PHP security fixes (PHP 8.2.37), PHP 5.6 port
+
+Centmin Mod port to PHP 5.6.40 of the 17 December 2026 PHP security fixes
+whose code exists in PHP 5.6, applied after the Centmin 5.6 patch chain
+(after php5640-sury-110-111.patch). The hunks follow the PHP 7.0 backports
+of the same fixes (PHP-7.0-security-backports branch, commits listed per
+fix), which share most of the 5.6 code; 5.6-only adaptations are listed.
+Not ported: GHSA-72xx-jh52-448m (OPcache JIT, 8.0+) and GHSA-2cjx-4p9f-p5vq
+(DateTimeZone::getTransitions(), 8.1+); that code is not in PHP 5.6.
+
+ * Set SG(rfc1867_uploaded_files) to NULL after destroy (prerequisite)
+   Reference fix: https://github.com/php/php-src/commit/c47d357db57d312b12b5a1645b61bab848163b82
+   PHP 7.0 backport: 5f9dd3f28c46. main/rfc1867.c: same change.
+
+ * GHSA-626f-5vcj-8h2p (CVE-2024-8928): request temp files left on disk
+   Reference fix: https://github.com/php/php-src/commit/45d7350a8ad72b92787a9910281ceab2b7ed6afc
+   PHP 7.0 backport: 80d03f2d9592, tests 5dafa14ebe4d 6715f83e4b69.
+   - main/main.c: php_request_startup() removes the uploaded files and
+     closes the request body when startup bails out, as in 7.0.
+   - The temporary file registry for hard exits is not ported: PHP 5.6
+     has no hard memory limit or hard timeout _exit() paths (memory limit
+     and timeout errors end in zend_bailout()).
+   - tests/basic/GHSA-626f-5vcj-8h2p.phpt, oom_rfc1867*.inc: PHP 5.6
+     syntax; display_startup_errors=1, because PHP 5.6 does not show
+     errors raised during request startup otherwise. The hard memory limit
+     test is not ported.
+   - sapi/fpm/tests/ghsa-626f-5vcj-8h2p-oom.phpt (new, replaces the
+     client-abort tests): PHP 5.6 FPM writes startup warnings to its own
+     log, not to the FastCGI stderr stream, so a client abort cannot end
+     request startup. Running out of memory while the body is parsed can,
+     and the worker then exits; the uploaded file must be gone.
+
+ * GHSA-8w5p-3fr7-83xp (CVE-2026-128988), GHSA-m3cg-vcm6-v2vc
+   (CVE-2026-150185): multibyte shell escaping
+   Reference fix: https://github.com/php/php-src/commit/ad97abde76357439b6a841bd10a822ae6f9b2bd7
+   PHP 7.0 backport: 9763aa013f7f, tests 6715f83e4b69 ef16b57f9f81 d5a8cf7a619f.
+   - ext/standard/exec.c: same logic as 7.0. PHP 5.6 returns char *, so
+     the output buffers are allocated with safe_emalloc() at the same
+     sizes. PHP 5.6 has no php_mb_reset(); a fallback macro resets the
+     shift state the way 5.6 already does (php_mblen(NULL, 0)).
+   - ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32*.phpt,
+     ghsa-m3cg-vcm6-v2vc*.phpt: no scalar or return type declarations,
+     \u{} escapes written as UTF-8 bytes.
+   - sapi/cli/tests/bug44564.phpt: expected output updated as in 7.0
+     (escapeshellcmd() now ends a multibyte character before an escape).
+
+ * GHSA-jh9v-8282-q3w8 (CVE-2026-151112): PDO Firebird BLOB short read
+   Reference fix: https://github.com/php/php-src/commit/83420fa622fd9f457cf12d96818a477bf03a6b57
+   PHP 7.0 backport: d7bb1a407079.
+   - ext/pdo_firebird/firebird_statement.c: same change. The tests are
+     not included: they need the payload_server.inc helper, which PHP 5.6
+     does not have.
+
+ * GHSA-q8fm-p8fx-h6r6 (CVE-2026-150387): FPM XSS in status.html
+   Reference fix: https://github.com/php/php-src/commit/9038f7cf744c9579fa2fcb9eb6873f4829f89be7
+   PHP 7.0 backport: b274b84a7673. sapi/fpm/status.html.in: same change.
+
+ * GHSA-m3cq-rxj5-32q9 (CVE-2026-151055), self-referential schema group
+   and attributeGroup, GHSA-2j6r-mvv5-p6pf (CVE-2026-151056): ext/soap
+   schema fix-up recursion
+   Reference fixes: https://github.com/php/php-src/commit/f5c2909bb4e0afbfe102e427f20520afcd82c90a
+   https://github.com/php/php-src/commit/797e3ea97599e3276bc71c1350ed056af435e4a4
+   https://github.com/php/php-src/commit/4c8dc6d641486ce484d355d64b2d9de385cb20ba
+   PHP 7.0 backports: 5db3ad4053ca 6945d64f705b 610b335f1f41.
+   - ext/soap/php_schema.c, php_sdl.h: same logic as 7.0 with the PHP 5.6
+     HashTable API (pointer keys as zend_hash_index_* keys, explicit data
+     sizes). SOAP_MAX_XML_DEPTH is defined there as 2048 when it is not
+     defined yet: PHP 7.0 gets it from the GHSA-rgrp-2wxp-4pxf fix, which
+     the Centmin 5.6 chain does not have.
+   - ext/soap/tests: catch (Exception $e) instead of Throwable, no scalar
+     or return type declarations.
+
+ * GHSA-6mvj-rw88-vq2q (CVE-2026-151113), GHSA-q3c8-9r63-7m6r
+   (CVE-2026-150630): Apache ErrorDocument reentry, include bailout
+   Reference fixes: https://github.com/php/php-src/commit/0c69d11206801343dab346d883829a9971ed8aee
+   https://github.com/php/php-src/commit/281b94760aea8cb68a7f4b0da70f71d554aa1817
+   PHP 7.0 backports: 24c817bf4c1b 5cb208f06b27.
+   - sapi/apache2handler: same logic as 7.0, with TSRMLS arguments.
+   - PHP 5.6 has no ZEND_TLS: the active request pointer is __thread
+     (__declspec(thread) on Windows) in ZTS builds, static otherwise.
+   - PHP 5.6 keeps call frames on EG(argument_stack): a bailout inside a
+     running include is detected by a changed stack page or top instead
+     of EG(vm_stack_top). The top is only read for includes, when the
+     executor is active. When the bailout leaves the stack as it was (the
+     include did not start, or had returned before an uncaught exception
+     ended it), EG(in_execution) is restored with EG(current_execute_data),
+     which the PHP 5.6 bailout clears, and so are EG(active_op_array) and
+     EG(return_value_ptr_ptr), which zend_execute_scripts() restores only
+     when it returns.
+   - The apache2handler test framework (395bba1d1dd7) and tests are not
+     included: they need PHP 7 syntax and features of a newer run-tests.
+
+ * GHSA-8mvj-9vcm-2r68 (CVE-2026-150728): session ID validation in the
+   files handler
+   Reference fix: https://github.com/php/php-src/commit/93347aef06e659ae536d420d25be611b83ae32aa
+   PHP 7.0 backport: 169ee58ebb4d. ext/session/mod_files.c: same change.
+
+ * GH-24319 / GHSA-846w-7xwm-8x7c (CVE-2026-150690): OPcache hash entry
+   publication
+   Reference fix: https://github.com/php/php-src/commit/287160062d6054fb560794da8678523a9e61fa88
+   PHP 7.0 backport: ead6f025c2fc, tests ef16b57f9f81.
+   - ext/opcache/zend_accelerator_hash.[ch], ZendAccelerator.c,
+     zend_accelerator_module.c: same logic as 7.0.
+   - PHP 5.6 stores include_path keys in the same hash with char * data,
+     which can be odd. They are now placed at an aligned offset in their
+     shared memory block, so that bit 0 stays free for the indirect tag.
+
+ * GHSA-2pc2-jj6q-5rph (CVE-2026-151070): gb18030 escaping in mysqlnd
+   Reference fix: https://github.com/php/php-src/commit/d4ef038cf4e50cd122a05b43236150044f81e412
+   PHP 7.0 backport: 2a922a30b385.
+   - ext/mysqlnd/mysqlnd_charset.c: same change, with TSRMLS arguments.
+     The tests are not included: they need a server with gb18030.
+
+ * GHSA-588p-2r25-9crr (CVE-2026-151083): mysqlnd packet over-reads
+   Reference fix: https://github.com/php/php-src/commit/b7fee457cb1d1faa5eaf301f0ba3120ac010ebdb
+   PHP 7.0 backport: 95cf7e910a29 (mysqlnd_alloc.c only).
+   - ext/mysqlnd/mysqlnd_alloc.c: same change.
+   - ext/mysqlnd/mysqlnd_wireprotocol.c: the greeting and field checks
+     of the reference fix, written out: PHP 5.6 has neither the
+     BAIL_IF_NOT_ENOUGH_DATA macros nor the field length check that the
+     reference fix extends (both came with GHSA-h35g-vwh6-m678 and
+     GHSA-r6x9-5r99-36j7, which the Centmin 5.6 chain does not have). The
+     tests are not included: they need the fake server helper that comes
+     with those fixes.
+---
+diff --git a/ext/mysqlnd/mysqlnd_alloc.c b/ext/mysqlnd/mysqlnd_alloc.c
+--- a/ext/mysqlnd/mysqlnd_alloc.c
++++ b/ext/mysqlnd/mysqlnd_alloc.c
+@@ -562,8 +562,10 @@
+ 		size_t l = length;
+ 		char * p = (char *) ptr;
+ 		char * dest = (char *) FAKE_PTR(ret);
+-		while (*p && l--) {
++		/* Check the length first: ptr[length] can be past the end of the source */
++		while (l && *p) {
+ 			*dest++ = *p++;
++			l--;
+ 		}
+ 		*dest = '\0';
+ 	}
+diff --git a/ext/mysqlnd/mysqlnd_charset.c b/ext/mysqlnd/mysqlnd_charset.c
+--- a/ext/mysqlnd/mysqlnd_charset.c
++++ b/ext/mysqlnd/mysqlnd_charset.c
+@@ -439,20 +439,8 @@
+ 
+ static unsigned int mysqlnd_mbcharlen_gb18030(unsigned int c)
+ {
+-	if (c <= 0xFF) {
+-		return !is_gb18030_odd(c);
+-	}
+-	if (c > 0xFFFF || !is_gb18030_odd((c >> 8) & 0xFF)) {
+-		return 0;
+-	}
+-	if (is_gb18030_even_2((c & 0xFF))) {
+-	    return 2;
+-	}
+-	if (is_gb18030_even_4((c & 0xFF))) {
+-		return 4;
+-	}
+-
+-	return 0;
++	/* A lead byte starts a 2 or 4 byte character. */
++	return (is_gb18030_odd(c)) ? 2 : 1;
+ }
+ 
+ 
+diff --git a/ext/mysqlnd/mysqlnd_wireprotocol.c b/ext/mysqlnd/mysqlnd_wireprotocol.c
+--- a/ext/mysqlnd/mysqlnd_wireprotocol.c
++++ b/ext/mysqlnd/mysqlnd_wireprotocol.c
+@@ -399,6 +399,10 @@
+ 
+ 	if ((size_t) (p - buf) < packet->header.size) {
+ 		/* auth_plugin_data is split into two parts */
++		if ((size_t)(p - begin) + (SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323) > packet->header.size) {
++			php_error_docref(NULL TSRMLS_CC, E_WARNING, "Premature end of data (mysqlnd_wireprotocol.c:%u)", __LINE__);
++			goto premature_end;
++		}
+ 		memcpy(packet->auth_plugin_data + SCRAMBLE_LENGTH_323, p, SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323);
+ 		p+= SCRAMBLE_LENGTH - SCRAMBLE_LENGTH_323;
+ 		p++; /* 0x0 at the end of the scramble and thus last byte in the packet in 5.1 and previous */
+@@ -1246,9 +1250,19 @@
+ 	}
+ 
+ 	/* 1 byte length */
++	if ((size_t)(p - begin) + 1 > packet->header.size) {
++		php_error_docref(NULL TSRMLS_CC, E_WARNING, "Premature end of data (mysqlnd_wireprotocol.c:%u)", __LINE__);
++		goto premature_end;
++	}
+ 	if (12 != *p) {
+ 		DBG_ERR_FMT("Protocol error. Server sent false length. Expected 12 got %d", (int) *p);
+ 		php_error_docref(NULL TSRMLS_CC, E_WARNING, "Protocol error. Server sent false length. Expected 12");
++	}
++
++	/* The length byte and 12 bytes of fixed-length fields */
++	if ((size_t)((p - begin) + 1 + 12) > packet->header.size) {
++		php_error_docref(NULL TSRMLS_CC, E_WARNING, "Premature end of data (mysqlnd_wireprotocol.c:%u)", __LINE__);
++		goto premature_end;
+ 	}
+ 	p++;
+ 	BAIL_IF_NO_MORE_DATA;
+diff --git a/ext/opcache/ZendAccelerator.c b/ext/opcache/ZendAccelerator.c
+--- a/ext/opcache/ZendAccelerator.c
++++ b/ext/opcache/ZendAccelerator.c
+@@ -224,11 +224,12 @@
+ 					    !zend_accel_hash_is_full(&ZCSG(include_paths))) {
+ 						char *key;
+ 
+-						key = zend_shared_alloc(ZCG(include_path_len) + 2);
++						key = zend_shared_alloc(ZEND_ALIGNED_SIZE(ZCG(include_path_len) + 1) + 1);
+ 						if (key) {
+ 							memcpy(key, ZCG(include_path), ZCG(include_path_len) + 1);
+-							key[ZCG(include_path_len) + 1] = 'A' + ZCSG(include_paths).num_entries;
+-							ZCG(include_path_key) = key + ZCG(include_path_len) + 1;
++							key[ZEND_ALIGNED_SIZE(ZCG(include_path_len) + 1)] = 'A' + ZCSG(include_paths).num_entries;
++							/* hash data must be aligned: bit 0 tags indirect entries */
++							ZCG(include_path_key) = key + ZEND_ALIGNED_SIZE(ZCG(include_path_len) + 1);
+ 							zend_accel_hash_update(&ZCSG(include_paths), key, ZCG(include_path_len) + 1, 0, ZCG(include_path_key));
+ 						} else {
+ 							zend_accel_schedule_restart_if_necessary(ACCEL_RESTART_OOM TSRMLS_CC);
+@@ -996,11 +997,12 @@
+ 				} else if (!zend_accel_hash_is_full(&ZCSG(include_paths))) {
+ 					char *key;
+ 
+-					key = zend_shared_alloc(ZCG(include_path_len) + 2);
++					key = zend_shared_alloc(ZEND_ALIGNED_SIZE(ZCG(include_path_len) + 1) + 1);
+ 					if (key) {
+ 						memcpy(key, ZCG(include_path), ZCG(include_path_len) + 1);
+-						key[ZCG(include_path_len) + 1] = 'A' + ZCSG(include_paths).num_entries;
+-						ZCG(include_path_key) = key + ZCG(include_path_len) + 1;
++						key[ZEND_ALIGNED_SIZE(ZCG(include_path_len) + 1)] = 'A' + ZCSG(include_paths).num_entries;
++						/* hash data must be aligned: bit 0 tags indirect entries */
++						ZCG(include_path_key) = key + ZEND_ALIGNED_SIZE(ZCG(include_path_len) + 1);
+ 						zend_accel_hash_update(&ZCSG(include_paths), key, ZCG(include_path_len) + 1, 0, ZCG(include_path_key));
+ 						include_path = ZCG(include_path_key);
+ 						include_path_len = 1;
+@@ -1186,7 +1188,7 @@
+ 	 * exclusive lock) */
+ 	bucket = zend_accel_hash_find_entry(&ZCSG(hash), new_persistent_script->full_path, new_persistent_script->full_path_len + 1);
+ 	if (bucket) {
+-		zend_persistent_script *existing_persistent_script = (zend_persistent_script *)bucket->data;
++		zend_persistent_script *existing_persistent_script = zend_accel_hash_entry_data(bucket);
+ 
+ 		if (!existing_persistent_script->corrupted) {
+ 			if (!ZCG(accel_directives).revalidate_path &&
+@@ -1571,7 +1573,7 @@
+ 			if (file_handle->opened_path &&
+ 			    (bucket = zend_accel_hash_find_entry(&ZCSG(hash), file_handle->opened_path, strlen(file_handle->opened_path) + 1)) != NULL) {
+ 
+-				persistent_script = (zend_persistent_script *)bucket->data;
++				persistent_script = zend_accel_hash_entry_data(bucket);
+ 				if (!ZCG(accel_directives).revalidate_path &&
+ 				    !persistent_script->corrupted) {
+ 			    	SHM_UNPROTECT();
+@@ -1940,7 +1942,7 @@
+ 				if (resolved_path &&
+ 				    (bucket = zend_accel_hash_find_entry(&ZCSG(hash), resolved_path, strlen(resolved_path) + 1)) != NULL) {
+ 
+-					persistent_script = (zend_persistent_script *)bucket->data;
++					persistent_script = zend_accel_hash_entry_data(bucket);
+ 					if (persistent_script && !persistent_script->corrupted) {
+ 						handle->opened_path = resolved_path;
+ 						handle->type = ZEND_HANDLE_FILENAME;
+@@ -2069,7 +2071,7 @@
+ 		    if ((IS_ABSOLUTE_PATH(filename, filename_len) ||
+ 		         is_stream_path(filename)) &&
+ 			    (bucket = zend_accel_hash_find_entry(&ZCSG(hash), (char*)filename, filename_len + 1)) != NULL) {
+-				persistent_script = (zend_persistent_script *)bucket->data;
++				persistent_script = zend_accel_hash_entry_data(bucket);
+ 				if (persistent_script && !persistent_script->corrupted) {
+ 					memcpy(ZCG(key), persistent_script->full_path, persistent_script->full_path_len + 1);
+ 					ZCG(key_len) = persistent_script->full_path_len;
+@@ -2101,7 +2103,7 @@
+ 		    /* Check if requested file already cached (by real path) */
+ 			if (resolved_path &&
+ 			    (bucket = zend_accel_hash_find_entry(&ZCSG(hash), resolved_path, strlen(resolved_path) + 1)) != NULL) {
+-				persistent_script = (zend_persistent_script *)bucket->data;
++				persistent_script = zend_accel_hash_entry_data(bucket);
+ 
+ 				if (persistent_script && !persistent_script->corrupted) {
+ 					if (key && !ZCG(accel_directives).revalidate_path) {
+@@ -2212,8 +2214,8 @@
+ 				if (ZCSG(include_paths).num_entries > 1) {
+ 					ZCSG(include_paths).num_entries = 1;
+ 					ZCSG(include_paths).num_direct_entries = 1;
+-					memset(ZCSG(include_paths).hash_table, 0, sizeof(zend_accel_hash_entry*) * ZCSG(include_paths).max_num_entries);
+-					ZCSG(include_paths).hash_table[zend_inline_hash_func(ZCSG(include_paths).hash_entries[0].key, ZCSG(include_paths).hash_entries[0].key_length) % ZCSG(include_paths).max_num_entries] = &ZCSG(include_paths).hash_entries[0];
++					memset(ZCSG(include_paths).hash_table, 0, sizeof(*ZCSG(include_paths).hash_table) * ZCSG(include_paths).max_num_entries);
++					zend_accel_hash_store_entry(&ZCSG(include_paths).hash_table[zend_inline_hash_func(ZCSG(include_paths).hash_entries[0].key, ZCSG(include_paths).hash_entries[0].key_length) % ZCSG(include_paths).max_num_entries], &ZCSG(include_paths).hash_entries[0]);
+ 				}
+ 
+ #if (ZEND_EXTENSION_API_NO > PHP_5_3_X_API_NO) && !defined(ZTS)
+@@ -2718,11 +2720,12 @@
+ 				char *key;
+ 
+ 				zend_shared_alloc_lock(TSRMLS_C);
+-				key = zend_shared_alloc(ZCG(include_path_len) + 2);
++				key = zend_shared_alloc(ZEND_ALIGNED_SIZE(ZCG(include_path_len) + 1) + 1);
+ 				if (key) {
+ 					memcpy(key, ZCG(include_path), ZCG(include_path_len) + 1);
+-					key[ZCG(include_path_len) + 1] = 'A' + ZCSG(include_paths).num_entries;
+-					ZCG(include_path_key) = key + ZCG(include_path_len) + 1;
++					key[ZEND_ALIGNED_SIZE(ZCG(include_path_len) + 1)] = 'A' + ZCSG(include_paths).num_entries;
++					/* hash data must be aligned: bit 0 tags indirect entries */
++					ZCG(include_path_key) = key + ZEND_ALIGNED_SIZE(ZCG(include_path_len) + 1);
+ 					zend_accel_hash_update(&ZCSG(include_paths), key, ZCG(include_path_len) + 1, 0, ZCG(include_path_key));
+ 				} else {
+ 					zend_accel_schedule_restart_if_necessary(ACCEL_RESTART_OOM TSRMLS_CC);
+diff --git a/ext/opcache/tests/gh24319_001.phpt b/ext/opcache/tests/gh24319_001.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/opcache/tests/gh24319_001.phpt
+@@ -0,0 +1,138 @@
++--TEST--
++GH-24319: Concurrent includes while a direct OPcache key becomes an indirect alias
++--DESCRIPTION--
++Cache files under their original names, invalidate them, and replace them with
++symlinks to uncached files. Concurrent includes then race OPcache's conversion
++of direct entries into aliases. Readers must not observe a mismatched data
++pointer and indirect flag, or mistake an entry converted after lookup for a
++compiled script.
++
++This stress test disables opcache.protect_memory: the test runner normally
++enables it, but repeated mprotect() calls can dominate this workload and make
++its watchdog fail on slower systems. The small sequential companion test
++covers protected shared-memory reads.
++--SKIPIF--
++<?php
++if (!extension_loaded('Zend OPcache')) die('skip opcache extension not available');
++if (!extension_loaded('pcntl')) die('skip pcntl extension not available');
++if (getenv('SKIP_SLOW_TESTS')) die('skip slow test');
++if (substr(PHP_OS, 0, 3) === 'WIN') die('skip Unix symlinks required');
++if (!function_exists('stream_socket_pair')) die('skip stream_socket_pair required');
++?>
++--INI--
++opcache.enable=1
++opcache.enable_cli=1
++opcache.jit=disable
++opcache.jit_buffer_size=0
++opcache.file_update_protection=0
++opcache.validate_timestamps=0
++opcache.revalidate_path=0
++opcache.protect_memory=0
++opcache.memory_consumption=256
++opcache.interned_strings_buffer=32
++opcache.max_accelerated_files=100000
++opcache.max_wasted_percentage=50
++--FILE--
++<?php
++$dir = __DIR__ . '/gh24319_001.' . getmypid();
++mkdir($dir);
++$numFiles = 20000;
++$numReaders = 8;
++$paths = [];
++
++// All old names initially have direct entries. Invalidate them, then replace
++// each file with a symlink to a different, not-yet-cached file. Loading the
++// new target converts the old name to an indirect OPcache entry.
++for ($i = 0; $i < $numFiles; ++$i) {
++    $old = "$dir/old$i.php";
++    $new = "$dir/new$i.php";
++    file_put_contents($old, "<?php return 1;\n");
++    file_put_contents($new, "<?php return 2;\n");
++    if ((require $old) !== 1 || !opcache_invalidate($old, true)) {
++        die("Warmup failed\n");
++    }
++    symlink($new, "$dir/link");
++    rename("$dir/link", $old);
++    $paths[] = $old;
++}
++clearstatcache(true);
++
++$children = [];
++for ($reader = 0; $reader < $numReaders; ++$reader) {
++    $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
++    if ($pair === false || ($pid = pcntl_fork()) === -1) {
++        die("Fork setup failed\n");
++    }
++    if ($pid === 0) {
++        // Do not retain the parent's endpoints for previously forked readers.
++        foreach ($children as $pipe) {
++            fclose($pipe);
++        }
++        fclose($pair[0]);
++        $start = fread($pair[1], 1);
++        fclose($pair[1]);
++        if ($start !== 'x') {
++            exit(3);
++        }
++        // Keep readers on different available CPUs where supported.
++        if (function_exists('pcntl_getcpuaffinity') && function_exists('pcntl_setcpuaffinity')) {
++            $cpus = pcntl_getcpuaffinity();
++            if ($cpus) {
++                pcntl_setcpuaffinity(null, [$cpus[$reader % count($cpus)]]);
++            }
++        }
++        pcntl_alarm(60);
++        // Each entry is converted only once. Further cached passes do not
++        // create additional direct-to-indirect transitions.
++        foreach ($paths as $path) {
++            if ((require $path) !== 2) {
++                exit(2);
++            }
++        }
++        pcntl_alarm(0);
++        exit(0);
++    }
++    fclose($pair[1]);
++    $children[$pid] = $pair[0];
++}
++
++foreach ($children as $pipe) {
++    fwrite($pipe, 'x');
++    fclose($pipe);
++}
++$failed = false;
++foreach (array_keys($children) as $reader => $pid) {
++    do {
++        $waited = pcntl_waitpid($pid, $status);
++    } while ($waited === -1 && pcntl_get_last_error() === PCNTL_EINTR);
++    if ($waited !== $pid) {
++        echo "Reader $reader: wait failed\n";
++        $failed = true;
++    } elseif (pcntl_wifsignaled($status)) {
++        $signal = pcntl_wtermsig($status);
++        echo "Reader $reader: signal $signal", $signal === SIGALRM ? " (watchdog)\n" : "\n";
++        $failed = true;
++    } elseif (!pcntl_wifexited($status) || pcntl_wexitstatus($status) !== 0) {
++        echo "Reader $reader: exit ", pcntl_wexitstatus($status), "\n";
++        $failed = true;
++    }
++}
++
++foreach ($paths as $i => $old) {
++    unlink($old);
++    unlink("$dir/new$i.php");
++}
++rmdir($dir);
++echo $failed ? "Failed\n" : "Done\n";
++?>
++--CLEAN--
++<?php
++foreach (glob(__DIR__ . '/gh24319_001.*', GLOB_ONLYDIR) ?: [] as $dir) {
++    foreach (glob($dir . '/*') ?: [] as $file) {
++        unlink($file);
++    }
++    rmdir($dir);
++}
++?>
++--EXPECT--
++Done
+diff --git a/ext/opcache/tests/gh24319_002.phpt b/ext/opcache/tests/gh24319_002.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/opcache/tests/gh24319_002.phpt
+@@ -0,0 +1,98 @@
++--TEST--
++GH-24319: Existing OPcache aliases follow later direct-to-indirect conversions
++--DESCRIPTION--
++An alias can already point to a direct cache entry when that entry is converted
++into another alias. Lookups must resolve the resulting chain, including after
++the final target is recompiled. Script enumeration must distinguish direct
++entries from aliases using a consistent snapshot. A conversion whose normalized
++target is the entry itself must not create an alias cycle. Protected shared
++memory is enabled to ensure that read-side atomic operations do not write.
++--SKIPIF--
++<?php
++if (!extension_loaded('Zend OPcache')) die('skip opcache extension not available');
++if (substr(PHP_OS, 0, 3) === 'WIN') die('skip Unix symlinks required');
++?>
++--INI--
++opcache.enable=1
++opcache.enable_cli=1
++opcache.jit=disable
++opcache.jit_buffer_size=0
++opcache.file_update_protection=0
++opcache.validate_timestamps=0
++opcache.revalidate_path=0
++opcache.protect_memory=1
++--FILE--
++<?php
++$dir = __DIR__ . '/gh24319_002.' . getmypid();
++mkdir($dir);
++foreach (['a' => 1, 'b' => 2, 'c' => 3] as $name => $value) {
++    file_put_contents("$dir/$name.php", "<?php return $value;\n");
++}
++var_dump(require "$dir/a.php");
++symlink("$dir/a.php", "$dir/alias.php");
++var_dump(require "$dir/alias.php");
++
++foreach (['a' => 'b', 'b' => 'c'] as $old => $new) {
++    opcache_invalidate("$dir/$old.php", true);
++    symlink("$dir/$new.php", "$dir/link");
++    rename("$dir/link", "$dir/$old.php");
++    clearstatcache(true);
++    var_dump(require "$dir/$old.php");
++    var_dump(require "$dir/alias.php");
++}
++$scripts = opcache_get_status()['scripts'];
++var_dump(isset($scripts["$dir/c.php"]));
++var_dump(isset($scripts["$dir/a.php"]), isset($scripts["$dir/b.php"]), isset($scripts["$dir/alias.php"]));
++
++// Replacing the final script must also update every existing alias chain.
++file_put_contents("$dir/c.php", "<?php return 6;\n");
++opcache_invalidate("$dir/c.php", true);
++var_dump(require "$dir/alias.php");
++var_dump(require "$dir/a.php");
++var_dump(require "$dir/b.php");
++var_dump(require "$dir/c.php");
++
++// Turn the original target into an alias of a name that previously pointed
++// back to it. The writer must not create a self-referential cache entry.
++file_put_contents("$dir/x.php", "<?php return 4;\n");
++var_dump(require "$dir/x.php");
++symlink("$dir/x.php", "$dir/y.php");
++var_dump(require "$dir/y.php");
++opcache_invalidate("$dir/x.php", true);
++unlink("$dir/y.php");
++file_put_contents("$dir/y.php", "<?php return 5;\n");
++symlink("$dir/y.php", "$dir/link");
++rename("$dir/link", "$dir/x.php");
++clearstatcache(true);
++var_dump(require "$dir/x.php");
++var_dump(require "$dir/y.php");
++
++foreach (glob($dir . '/*') as $file) unlink($file);
++rmdir($dir);
++?>
++--CLEAN--
++<?php
++foreach (glob(__DIR__ . '/gh24319_002.*', GLOB_ONLYDIR) ?: [] as $dir) {
++    foreach (glob($dir . '/*') ?: [] as $file) unlink($file);
++    rmdir($dir);
++}
++?>
++--EXPECT--
++int(1)
++int(1)
++int(2)
++int(2)
++int(3)
++int(3)
++bool(true)
++bool(false)
++bool(false)
++bool(false)
++int(6)
++int(6)
++int(6)
++int(6)
++int(4)
++int(4)
++int(5)
++int(5)
+diff --git a/ext/opcache/zend_accelerator_hash.c b/ext/opcache/zend_accelerator_hash.c
+--- a/ext/opcache/zend_accelerator_hash.c
++++ b/ext/opcache/zend_accelerator_hash.c
+@@ -33,7 +33,7 @@
+ {
+ 	accel_hash->num_entries = 0;
+ 	accel_hash->num_direct_entries = 0;
+-	memset(accel_hash->hash_table, 0, sizeof(zend_accel_hash_entry *)*accel_hash->max_num_entries);
++	memset(accel_hash->hash_table, 0, sizeof(*accel_hash->hash_table)*accel_hash->max_num_entries);
+ }
+ 
+ void zend_accel_hash_init(zend_accel_hash *accel_hash, zend_uint hash_size)
+@@ -52,7 +52,7 @@
+ 	accel_hash->max_num_entries = hash_size;
+ 
+ 	/* set up hash pointers table */
+-	accel_hash->hash_table = zend_shared_alloc(sizeof(zend_accel_hash_entry *)*accel_hash->max_num_entries);
++	accel_hash->hash_table = zend_shared_alloc(sizeof(*accel_hash->hash_table)*accel_hash->max_num_entries);
+ 	if (!accel_hash->hash_table) {
+ 		zend_accel_error(ACCEL_LOG_FATAL, "Insufficient shared memory!");
+ 		return;
+@@ -64,7 +64,7 @@
+ 		zend_accel_error(ACCEL_LOG_FATAL, "Insufficient shared memory!");
+ 		return;
+ 	}
+-	memset(accel_hash->hash_table, 0, sizeof(zend_accel_hash_entry *)*accel_hash->max_num_entries);
++	memset(accel_hash->hash_table, 0, sizeof(*accel_hash->hash_table)*accel_hash->max_num_entries);
+ }
+ 
+ /* Returns NULL if hash is full
+@@ -81,10 +81,12 @@
+ 	TSRMLS_FETCH();
+ #endif
+ 
++	ZEND_ASSERT(data != NULL && !((uintptr_t)data & ZEND_ACCEL_HASH_INDIRECT));
+ 	if (indirect) {
++		uintptr_t target;
+ 		indirect_bucket = (zend_accel_hash_entry*)data;
+-		while (indirect_bucket->indirect) {
+-			indirect_bucket = (zend_accel_hash_entry*)indirect_bucket->data;
++		while ((target = zend_accel_hash_load_data(indirect_bucket)) & ZEND_ACCEL_HASH_INDIRECT) {
++			indirect_bucket = zend_accel_hash_indirect_target(target);
+ 		}
+ 	}
+ 
+@@ -95,26 +97,30 @@
+ 	index = hash_value % accel_hash->max_num_entries;
+ 
+ 	/* try to see if the element already exists in the hash */
+-	entry = accel_hash->hash_table[index];
++	entry = zend_accel_hash_load_entry(&accel_hash->hash_table[index]);
+ 	while (entry) {
+ 		if (entry->hash_value == hash_value
+ 			&& entry->key_length == key_length
+ 			&& !memcmp(entry->key, key, key_length)) {
++			uintptr_t old_data = zend_accel_hash_load_data(entry);
+ 
+-			if (entry->indirect) {
+-				if (indirect_bucket) {
+-					entry->data = indirect_bucket;
+-				} else {
+-					((zend_accel_hash_entry*)entry->data)->data = data;
++			if (indirect_bucket) {
++				/* The target was resolved under the writer lock. Do not create
++				 * a self-reference when an existing alias resolves back to us. */
++				if (indirect_bucket != entry) {
++					if (!(old_data & ZEND_ACCEL_HASH_INDIRECT)) {
++						accel_hash->num_direct_entries--;
++					}
++					zend_accel_hash_store_data(entry,
++						(uintptr_t)indirect_bucket | ZEND_ACCEL_HASH_INDIRECT);
+ 				}
+ 			} else {
+-				if (indirect_bucket) {
+-					accel_hash->num_direct_entries--;
+-					entry->data = indirect_bucket;
+-					entry->indirect = 1;
+-				} else {
+-					entry->data = data;
++				zend_accel_hash_entry *target = entry;
++				while (old_data & ZEND_ACCEL_HASH_INDIRECT) {
++					target = zend_accel_hash_indirect_target(old_data);
++					old_data = zend_accel_hash_load_data(target);
+ 				}
++				zend_accel_hash_store_data(target, (uintptr_t)data);
+ 			}
+ 			return entry;
+ 		}
+@@ -128,18 +134,17 @@
+ 
+ 	entry = &accel_hash->hash_entries[accel_hash->num_entries++];
+ 	if (indirect) {
+-		entry->data = indirect_bucket;
+-		entry->indirect = 1;
++		entry->data = (uintptr_t)indirect_bucket | ZEND_ACCEL_HASH_INDIRECT;
+ 	} else {
+ 		accel_hash->num_direct_entries++;
+-		entry->data = data;
+-		entry->indirect = 0;
++		entry->data = (uintptr_t)data;
+ 	}
+ 	entry->hash_value = hash_value;
+ 	entry->key = key;
+ 	entry->key_length = key_length;
+-	entry->next = accel_hash->hash_table[index];
+-	accel_hash->hash_table[index] = entry;
++	entry->next = zend_accel_hash_load_entry(&accel_hash->hash_table[index]);
++	/* Publish only after both the entry and its referenced data are ready. */
++	zend_accel_hash_store_entry(&accel_hash->hash_table[index], entry);
+ 	return entry;
+ }
+ 
+@@ -161,16 +166,16 @@
+ #endif
+ 	index = hash_value % accel_hash->max_num_entries;
+ 
+-	entry = accel_hash->hash_table[index];
++	entry = zend_accel_hash_load_entry(&accel_hash->hash_table[index]);
+ 	while (entry) {
+ 		if (entry->hash_value == hash_value
+ 			&& entry->key_length == key_length
+ 			&& !memcmp(entry->key, key, key_length)) {
+-			if (entry->indirect) {
+-				return ((zend_accel_hash_entry *) entry->data)->data;
+-			} else {
+-				return entry->data;
++			uintptr_t value;
++			while ((value = zend_accel_hash_load_data(entry)) & ZEND_ACCEL_HASH_INDIRECT) {
++				entry = zend_accel_hash_indirect_target(value);
+ 			}
++			return (void *)value;
+ 		}
+ 		entry = entry->next;
+ 	}
+@@ -195,54 +200,18 @@
+ #endif
+ 	index = hash_value % accel_hash->max_num_entries;
+ 
+-	entry = accel_hash->hash_table[index];
++	entry = zend_accel_hash_load_entry(&accel_hash->hash_table[index]);
+ 	while (entry) {
+ 		if (entry->hash_value == hash_value
+ 			&& entry->key_length == key_length
+ 			&& !memcmp(entry->key, key, key_length)) {
+-			if (entry->indirect) {
+-				return (zend_accel_hash_entry *) entry->data;
+-			} else {
+-				return entry;
++			uintptr_t value;
++			while ((value = zend_accel_hash_load_data(entry)) & ZEND_ACCEL_HASH_INDIRECT) {
++				entry = zend_accel_hash_indirect_target(value);
+ 			}
++			return entry;
+ 		}
+ 		entry = entry->next;
+ 	}
+ 	return NULL;
+ }
+-
+-int zend_accel_hash_unlink(zend_accel_hash *accel_hash, char *key, zend_uint key_length)
+-{
+-	zend_ulong hash_value;
+-    zend_ulong index;
+-    zend_accel_hash_entry *entry, *last_entry=NULL;
+-#ifndef ZEND_WIN32
+-	TSRMLS_FETCH();
+-#endif
+-
+-	hash_value = zend_inline_hash_func(key, key_length);
+-#ifndef ZEND_WIN32
+-	hash_value ^= ZCG(root_hash);
+-#endif
+-	index = hash_value % accel_hash->max_num_entries;
+-
+-	entry = accel_hash->hash_table[index];
+-	while (entry) {
+-		if (entry->hash_value == hash_value
+-			&& entry->key_length == key_length
+-			&& !memcmp(entry->key, key, key_length)) {
+-			if (!entry->indirect) {
+-				accel_hash->num_direct_entries--;
+-			}
+-			if (last_entry) {
+-				last_entry->next = entry->next;
+-			} else {
+-				accel_hash->hash_table[index] = entry->next;
+-			}
+-			return SUCCESS;
+-		}
+-		last_entry = entry;
+-		entry = entry->next;
+-	}
+-	return FAILURE;
+-}
+diff --git a/ext/opcache/zend_accelerator_hash.h b/ext/opcache/zend_accelerator_hash.h
+--- a/ext/opcache/zend_accelerator_hash.h
++++ b/ext/opcache/zend_accelerator_hash.h
+@@ -23,7 +23,46 @@
+ #define ZEND_ACCELERATOR_HASH_H
+ 
+ #include "zend.h"
++#include <stdint.h>
+ 
++/* PHP < 8.2 has no zend_atomic.h */
++#if defined(__clang__) || ZEND_GCC_VERSION >= 4007
++# define ZEND_ATOMIC_FENCE_RELEASE() __atomic_thread_fence(__ATOMIC_RELEASE)
++# define ZEND_ATOMIC_FENCE_ACQUIRE() __atomic_thread_fence(__ATOMIC_ACQUIRE)
++#elif defined(__GNUC__)
++# define ZEND_ATOMIC_FENCE_RELEASE() __sync_synchronize()
++# define ZEND_ATOMIC_FENCE_ACQUIRE() __sync_synchronize()
++#elif defined(ZEND_WIN32)
++# define ZEND_ATOMIC_FENCE_RELEASE() MemoryBarrier()
++# define ZEND_ATOMIC_FENCE_ACQUIRE() MemoryBarrier()
++#else
++# define ZEND_ATOMIC_FENCE_RELEASE() ((void)0)
++# define ZEND_ATOMIC_FENCE_ACQUIRE() ((void)0)
++#endif
++
++/* Naturally aligned machine-word atomics. Loads must not use a
++ * read-modify-write operation: the storage may be mapped read-only. */
++static zend_always_inline uintptr_t zend_atomic_load_acquire_uintptr(const uintptr_t *ptr)
++{
++#if defined(__clang__) || ZEND_GCC_VERSION >= 4007
++	return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
++#else
++	uintptr_t value = *(const volatile uintptr_t *)ptr;
++	ZEND_ATOMIC_FENCE_ACQUIRE();
++	return value;
++#endif
++}
++
++static zend_always_inline void zend_atomic_store_release_uintptr(uintptr_t *ptr, uintptr_t value)
++{
++#if defined(__clang__) || ZEND_GCC_VERSION >= 4007
++	__atomic_store_n(ptr, value, __ATOMIC_RELEASE);
++#else
++	ZEND_ATOMIC_FENCE_RELEASE();
++	*(volatile uintptr_t *)ptr = value;
++#endif
++}
++
+ /*
+ 	zend_accel_hash - is a hash table allocated in shared memory and
+ 	distributed across simultaneously running processes. The hash tables have
+@@ -36,8 +75,10 @@
+ 	however, entries are still taken from the same 'hash_entries' array.
+ 	'key' and 'data' passed to zend_accel_hash_update() must be already
+ 	allocated in shared memory. Few keys may be resolved to the same data.
+-	using 'indirect' entries, that point to other entries ('data' is actually
+-	a pointer to another zend_accel_hash_entry).
++	using indirect entries, whose data is a tagged pointer to another entry.
++	The pointer and its kind are published together because readers do not
++	take the writer lock. Entries and scripts remain allocated until restart.
++	'data' must therefore be at least 2-byte aligned.
+ 	zend_accel_hash_update() requires exclusive lock, however,
+ 	zend_accel_hash_find() does not.
+ */
+@@ -47,14 +88,65 @@
+ struct _zend_accel_hash_entry {
+ 	zend_ulong             hash_value;
+ 	char                  *key;
+-	zend_uint              key_length;
++	/* Immutable after the entry is published, until zend_accel_hash_clean()
++	 * reuses all entries during an OPcache restart (when no readers remain). */
+ 	zend_accel_hash_entry *next;
+-	void                  *data;
+-	zend_bool              indirect;
++	/* Tagged pointer: bit 0 selects an indirect entry; otherwise the data. */
++	uintptr_t              data;
++	zend_uint              key_length;
+ };
+ 
++#define ZEND_ACCEL_HASH_INDIRECT ((uintptr_t) 1)
++
++static zend_always_inline zend_accel_hash_entry *zend_accel_hash_load_entry(const uintptr_t *ptr)
++{
++	return (zend_accel_hash_entry *)zend_atomic_load_acquire_uintptr(ptr);
++}
++
++static zend_always_inline void zend_accel_hash_store_entry(uintptr_t *ptr, zend_accel_hash_entry *value)
++{
++	zend_atomic_store_release_uintptr(ptr, (uintptr_t)value);
++}
++
++static zend_always_inline uintptr_t zend_accel_hash_load_data(const zend_accel_hash_entry *entry)
++{
++	return zend_atomic_load_acquire_uintptr(&entry->data);
++}
++
++static zend_always_inline void zend_accel_hash_store_data(zend_accel_hash_entry *entry, uintptr_t value)
++{
++	zend_atomic_store_release_uintptr(&entry->data, value);
++}
++
++static zend_always_inline zend_accel_hash_entry *zend_accel_hash_indirect_target(uintptr_t data)
++{
++	ZEND_ASSERT(data & ZEND_ACCEL_HASH_INDIRECT);
++	return (zend_accel_hash_entry *)(data & ~ZEND_ACCEL_HASH_INDIRECT);
++}
++
++/* An entry returned by find_entry() can become indirect before the caller
++ * uses it. Resolve each atomically loaded value, including newly formed chains. */
++static zend_always_inline void *zend_accel_hash_entry_data(const zend_accel_hash_entry *entry)
++{
++	while (1) {
++		uintptr_t data = zend_accel_hash_load_data(entry);
++		if (!(data & ZEND_ACCEL_HASH_INDIRECT)) {
++			return (void *)data;
++		}
++		entry = zend_accel_hash_indirect_target(data);
++	}
++}
++
++/* Enumerators need the kind and data from the same snapshot. */
++static zend_always_inline void *zend_accel_hash_direct_data(const zend_accel_hash_entry *entry)
++{
++	uintptr_t data = zend_accel_hash_load_data(entry);
++	return (data & ZEND_ACCEL_HASH_INDIRECT) ? NULL : (void *)data;
++}
++
+ typedef struct _zend_accel_hash {
+-	zend_accel_hash_entry **hash_table;
++	/* Bucket heads are untagged entry addresses. */
++	uintptr_t              *hash_table;
+ 	zend_accel_hash_entry  *hash_entries;
+ 	zend_uint               num_entries;
+ 	zend_uint               max_num_entries;
+@@ -81,11 +173,6 @@
+ 		char                   *key,
+ 		zend_uint               key_length);
+ 
+-int zend_accel_hash_unlink(
+-		zend_accel_hash        *accel_hash,
+-		char                   *key,
+-		zend_uint               key_length);
+-
+ static inline zend_bool zend_accel_hash_is_full(zend_accel_hash *accel_hash)
+ {
+ 	if (accel_hash->num_entries == accel_hash->max_num_entries) {
+diff --git a/ext/opcache/zend_accelerator_module.c b/ext/opcache/zend_accelerator_module.c
+--- a/ext/opcache/zend_accelerator_module.c
++++ b/ext/opcache/zend_accelerator_module.c
+@@ -517,14 +517,13 @@
+ 	MAKE_STD_ZVAL(return_value);
+ 	array_init(return_value);
+ 	for (i = 0; i<ZCSG(hash).max_num_entries; i++) {
+-		for (cache_entry = ZCSG(hash).hash_table[i]; cache_entry; cache_entry = cache_entry->next) {
++		for (cache_entry = zend_accel_hash_load_entry(&ZCSG(hash).hash_table[i]); cache_entry; cache_entry = cache_entry->next) {
+ 			zend_persistent_script *script;
+ 			char *str;
+ 			size_t len;
+ 
+-			if (cache_entry->indirect) continue;
+-
+-			script = (zend_persistent_script *)cache_entry->data;
++			script = zend_accel_hash_direct_data(cache_entry);
++			if (!script) continue;
+ 
+ 			MAKE_STD_ZVAL(persistent_script_report);
+ 			array_init(persistent_script_report);
+diff --git a/ext/pdo_firebird/firebird_statement.c b/ext/pdo_firebird/firebird_statement.c
+--- a/ext/pdo_firebird/firebird_statement.c
++++ b/ext/pdo_firebird/firebird_statement.c
+@@ -288,13 +288,18 @@
+ 	
+ 			stat = isc_get_segment(H->isc_status, &blobh, &seg_len, chunk_size, &(*ptr)[cur_len]);
+ 		}
+-	
+-		(*ptr)[*len++] = '\0';
+ 	
+ 		if (H->isc_status[0] == 1 && (stat != 0 && stat != isc_segstr_eof && stat != isc_segment)) {
++			/* PDO does not check the result of get_col() */
++			*ptr = NULL;
++			*len = 0;
+ 			H->last_app_error = "Error reading from BLOB";
+ 			goto fetch_blob_end;
+ 		}
++
++		/* the server may send fewer bytes than the total length it announced */
++		*len = cur_len;
++		(*ptr)[cur_len] = '\0';
+ 	}
+ 	result = 1;
+ 
+diff --git a/ext/session/mod_files.c b/ext/session/mod_files.c
+--- a/ext/session/mod_files.c
++++ b/ext/session/mod_files.c
+@@ -79,7 +79,7 @@
+ 	int n;
+ 
+ 	key_len = strlen(key);
+-	if (!data || key_len <= data->dirdepth ||
++	if (!data || key_len <= data->dirdepth || php_session_valid_key(key) == FAILURE ||
+ 		buflen < (strlen(data->basedir) + 2 * data->dirdepth + key_len + 5 + sizeof(FILE_PREFIX))) {
+ 		return NULL;
+ 	}
+diff --git a/ext/session/tests/GHSA-8mvj-9vcm-2r68-cookie.phpt b/ext/session/tests/GHSA-8mvj-9vcm-2r68-cookie.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/session/tests/GHSA-8mvj-9vcm-2r68-cookie.phpt
+@@ -0,0 +1,33 @@
++--TEST--
++GHSA-8mvj-9vcm-2r68 (Strict mode files handler stats paths outside save_path from a cookie)
++--SKIPIF--
++<?php
++if (!extension_loaded('session')) die('skip session extension not available');
++include('skipif.inc'); ?>
++--INI--
++session.save_handler=files
++session.name=PHPSESSID
++session.use_cookies=1
++session.use_only_cookies=1
++session.use_strict_mode=1
++session.cache_limiter=
++--COOKIE--
++PHPSESSID=x/../../GHSA-8mvj-9vcm-2r68-cookie.php
++--FILE--
++<?php
++$savePath = __DIR__ . '/GHSA-8mvj-9vcm-2r68-cookie';
++mkdir($savePath . '/sess_x', 0777, true);
++session_save_path($savePath);
++
++var_dump(session_start(), session_id() === $_COOKIE['PHPSESSID']);
++session_destroy();
++?>
++--CLEAN--
++<?php
++$savePath = __DIR__ . '/GHSA-8mvj-9vcm-2r68-cookie';
++@rmdir($savePath . '/sess_x');
++@rmdir($savePath);
++?>
++--EXPECT--
++bool(true)
++bool(false)
+diff --git a/ext/session/tests/GHSA-8mvj-9vcm-2r68-destroy.phpt b/ext/session/tests/GHSA-8mvj-9vcm-2r68-destroy.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/session/tests/GHSA-8mvj-9vcm-2r68-destroy.phpt
+@@ -0,0 +1,40 @@
++--TEST--
++GHSA-8mvj-9vcm-2r68 (SessionHandler::destroy() unlinks paths outside save_path)
++--SKIPIF--
++<?php
++if (!extension_loaded('session')) die('skip session extension not available');
++include('skipif.inc'); ?>
++--INI--
++session.save_handler=files
++session.use_cookies=0
++session.use_strict_mode=0
++session.cache_limiter=
++--FILE--
++<?php
++$savePath = __DIR__ . '/GHSA-8mvj-9vcm-2r68-destroy';
++$victim = __DIR__ . '/GHSA-8mvj-9vcm-2r68-destroy.txt';
++mkdir($savePath . '/sess_x', 0777, true);
++touch($savePath . '/sess_other');
++touch($victim);
++session_save_path($savePath);
++
++$handler = new SessionHandler();
++session_set_save_handler($handler);
++session_start();
++var_dump($handler->destroy('x/../../' . basename($victim)), file_exists($victim));
++var_dump($handler->destroy('other'), file_exists($savePath . '/sess_other'));
++?>
++--CLEAN--
++<?php
++$savePath = __DIR__ . '/GHSA-8mvj-9vcm-2r68-destroy';
++foreach (glob($savePath . '/sess_*') as $file) {
++    is_dir($file) ? rmdir($file) : unlink($file);
++}
++@rmdir($savePath);
++@unlink(__DIR__ . '/GHSA-8mvj-9vcm-2r68-destroy.txt');
++?>
++--EXPECT--
++bool(false)
++bool(true)
++bool(true)
++bool(false)
+diff --git a/ext/session/tests/GHSA-8mvj-9vcm-2r68.phpt b/ext/session/tests/GHSA-8mvj-9vcm-2r68.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/session/tests/GHSA-8mvj-9vcm-2r68.phpt
+@@ -0,0 +1,46 @@
++--TEST--
++GHSA-8mvj-9vcm-2r68 (Strict mode files handler stats paths outside save_path)
++--SKIPIF--
++<?php
++if (!extension_loaded('session')) die('skip session extension not available');
++include('skipif.inc'); ?>
++--INI--
++session.save_handler=files
++session.use_cookies=0
++session.use_strict_mode=1
++session.cache_limiter=
++--FILE--
++<?php
++$savePath = __DIR__ . '/GHSA-8mvj-9vcm-2r68';
++mkdir($savePath . '/sess_x', 0777, true);
++touch($savePath . '/sess_existing');
++session_save_path($savePath);
++
++function probe($id) {
++    session_id($id);
++    var_dump(session_start(), session_id() === $id);
++    session_destroy();
++}
++
++probe('x/../../' . basename(__FILE__));
++probe('x/../../missing');
++probe('existing');
++probe('missing');
++?>
++--CLEAN--
++<?php
++$savePath = __DIR__ . '/GHSA-8mvj-9vcm-2r68';
++foreach (glob($savePath . '/sess_*') as $file) {
++    is_dir($file) ? rmdir($file) : unlink($file);
++}
++@rmdir($savePath);
++?>
++--EXPECT--
++bool(true)
++bool(false)
++bool(true)
++bool(false)
++bool(true)
++bool(true)
++bool(true)
++bool(false)
+diff --git a/ext/soap/php_schema.c b/ext/soap/php_schema.c
+--- a/ext/soap/php_schema.c
++++ b/ext/soap/php_schema.c
+@@ -2085,7 +2085,12 @@
+ 		if (ctx->attributes != NULL) {
+ 			tmp = (sdlAttributePtr*)schema_find_by_ref(ctx->attributes, attr->ref);
+ 			if (tmp) {
++				if (zend_hash_index_exists(&ctx->fixupInProgress, (ulong)(zend_uintptr_t)*tmp)) {
++					soap_error1(E_ERROR, "Parsing Schema: recursive attribute 'ref' attribute '%s'", attr->ref);
++				}
++				zend_hash_index_update(&ctx->fixupInProgress, (ulong)(zend_uintptr_t)*tmp, tmp, sizeof(sdlAttributePtr), NULL);
+ 				schema_attribute_fixup(ctx, *tmp);
++				zend_hash_index_del(&ctx->fixupInProgress, (ulong)(zend_uintptr_t)*tmp);
+ 				if ((*tmp)->name != NULL && attr->name == NULL) {
+ 					attr->name = estrdup((*tmp)->name);
+ 				}
+@@ -2124,7 +2129,28 @@
+ 		}
+ 		efree(attr->ref);
+ 		attr->ref = NULL;
++	}
++}
++
++#ifndef SOAP_MAX_XML_DEPTH
++# define SOAP_MAX_XML_DEPTH 2048
++#endif
++
++static void schema_check_depth(unsigned int depth)
++{
++	if (depth > SOAP_MAX_XML_DEPTH) {
++		soap_error0(E_ERROR, "Parsing Schema: nesting level too deep");
++	}
++}
++
++static unsigned int schema_type_depth(sdlCtx *ctx, sdlTypePtr type)
++{
++	unsigned int *depth;
++
++	if (zend_hash_index_find(&ctx->typeDepths, (ulong)(zend_uintptr_t)type, (void**)&depth) == SUCCESS) {
++		return *depth;
+ 	}
++	return 0;
+ }
+ 
+ static void schema_attributegroup_fixup(sdlCtx *ctx, sdlAttributePtr attr, HashTable *ht)
+@@ -2132,10 +2158,15 @@
+ 	sdlTypePtr *tmp;
+ 	sdlAttributePtr *tmp_attr;
+ 
++	schema_check_depth(++ctx->fixupDepth);
+ 	if (attr->ref != NULL) {
+ 		if (ctx->attributeGroups != NULL) {
+ 			tmp = (sdlTypePtr*)schema_find_by_ref(ctx->attributeGroups, attr->ref);
+ 			if (tmp) {
++				if (zend_hash_index_exists(&ctx->fixupInProgress, (ulong)(zend_uintptr_t)*tmp)) {
++					soap_error1(E_ERROR, "Parsing Schema: recursive attributeGroup 'ref' attribute '%s'", attr->ref);
++				}
++				zend_hash_index_update(&ctx->fixupInProgress, (ulong)(zend_uintptr_t)*tmp, tmp, sizeof(sdlTypePtr), NULL);
+ 				if ((*tmp)->attributes) {
+ 					zend_hash_internal_pointer_reset((*tmp)->attributes);
+ 					while (zend_hash_get_current_data((*tmp)->attributes,(void**)&tmp_attr) == SUCCESS) {
+@@ -2173,20 +2204,28 @@
+ 						}
+ 					}
+ 				}
++				zend_hash_index_del(&ctx->fixupInProgress, (ulong)(zend_uintptr_t)*tmp);
+ 			}
+ 		}
+ 		efree(attr->ref);
+ 		attr->ref = NULL;
+ 	}
++	ctx->fixupDepth--;
+ }
+ 
+-static void schema_content_model_fixup(sdlCtx *ctx, sdlContentModelPtr model)
++static unsigned int schema_content_model_fixup(sdlCtx *ctx, sdlContentModelPtr model)
+ {
++	unsigned int depth = 0;
++
++	schema_check_depth(++ctx->fixupDepth);
+ 	switch (model->kind) {
+ 		case XSD_CONTENT_GROUP_REF: {
+ 			sdlTypePtr *tmp;
+ 
+ 			if (ctx->sdl->groups && zend_hash_find(ctx->sdl->groups, model->u.group_ref, strlen(model->u.group_ref)+1, (void**)&tmp) == SUCCESS) {
++				if (zend_hash_index_exists(&ctx->fixupInProgress, (ulong)(zend_uintptr_t)*tmp)) {
++					soap_error1(E_ERROR, "Parsing Schema: recursive group 'ref' attribute '%s'", model->u.group_ref);
++				}
+ 				schema_type_fixup(ctx,*tmp);
+ 				efree(model->u.group_ref);
+ 				model->kind = XSD_CONTENT_GROUP;
+@@ -2194,8 +2233,11 @@
+ 			} else {
+ 				soap_error1(E_ERROR, "Parsing Schema: unresolved group 'ref' attribute '%s'", model->u.group_ref);
+ 			}
+-			break;
+ 		}
++		/* fallthrough */
++		case XSD_CONTENT_GROUP:
++			depth = schema_type_depth(ctx, model->u.group);
++			break;
+ 		case XSD_CONTENT_CHOICE: {
+ 			if (model->max_occurs != 1) {
+ 				HashPosition pos;
+@@ -2219,7 +2261,9 @@
+ 
+ 			zend_hash_internal_pointer_reset(model->u.content);
+ 			while (zend_hash_get_current_data(model->u.content, (void**)&tmp) == SUCCESS) {
+-				schema_content_model_fixup(ctx, *tmp);
++				unsigned int tmp_depth = schema_content_model_fixup(ctx, *tmp);
++
++				depth = MAX(depth, tmp_depth);
+ 				zend_hash_move_forward(model->u.content);
+ 			}
+ 			break;
+@@ -2227,6 +2271,9 @@
+ 		default:
+ 			break;
+ 	}
++	ctx->fixupDepth--;
++	schema_check_depth(++depth);
++	return depth;
+ }
+ 
+ static void schema_type_fixup(sdlCtx *ctx, sdlTypePtr type)
+@@ -2234,6 +2281,9 @@
+ 	sdlTypePtr *tmp;
+ 	sdlAttributePtr *attr;
+ 
++	schema_check_depth(++ctx->fixupDepth);
++	zend_hash_index_update(&ctx->fixupInProgress, (ulong)(zend_uintptr_t)type, &type, sizeof(sdlTypePtr), NULL);
++
+ 	if (type->ref != NULL) {
+ 		if (ctx->sdl->elements != NULL) {
+ 			tmp = (sdlTypePtr*)schema_find_by_ref(ctx->sdl->elements, type->ref);
+@@ -2267,7 +2317,9 @@
+ 		}
+ 	}
+ 	if (type->model) {
+-		schema_content_model_fixup(ctx, type->model);
++		unsigned int depth = schema_content_model_fixup(ctx, type->model);
++
++		zend_hash_index_update(&ctx->typeDepths, (ulong)(zend_uintptr_t)type, &depth, sizeof(depth), NULL);
+ 	}
+ 	if (type->attributes) {
+ 		zend_hash_internal_pointer_reset(type->attributes);
+@@ -2284,6 +2336,8 @@
+ 			}
+ 		}
+ 	}
++	zend_hash_index_del(&ctx->fixupInProgress, (ulong)(zend_uintptr_t)type);
++	ctx->fixupDepth--;
+ }
+ 
+ void schema_pass2(sdlCtx *ctx)
+@@ -2291,6 +2345,9 @@
+ 	sdlPtr sdl = ctx->sdl;
+ 	sdlAttributePtr *attr;
+ 	sdlTypePtr *type;
++
++	zend_hash_init(&ctx->fixupInProgress, 0, NULL, NULL, 0);
++	zend_hash_init(&ctx->typeDepths, 0, NULL, NULL, 0);
+ 
+ 	if (ctx->attributes) {
+ 		zend_hash_internal_pointer_reset(ctx->attributes);
+@@ -2335,6 +2392,9 @@
+ 		zend_hash_destroy(ctx->attributeGroups);
+ 		efree(ctx->attributeGroups);
+ 	}
++
++	zend_hash_destroy(&ctx->fixupInProgress);
++	zend_hash_destroy(&ctx->typeDepths);
+ }
+ 
+ void delete_model(void *handle)
+diff --git a/ext/soap/php_sdl.h b/ext/soap/php_sdl.h
+--- a/ext/soap/php_sdl.h
++++ b/ext/soap/php_sdl.h
+@@ -76,6 +76,9 @@
+ 
+ 	HashTable *attributes;       /* array of sdlAttributePtr */
+ 	HashTable *attributeGroups;  /* array of sdlTypesPtr */
++	HashTable fixupInProgress;
++	HashTable typeDepths;        /* model depth by sdlTypePtr, a resolved group is not walked again */
++	unsigned int fixupDepth;
+ 	php_stream_context *context;
+ 	zval               *old_header;
+ } sdlCtx;
+diff --git a/ext/soap/tests/GHSA-2j6r-mvv5-p6pf-attrgroup.phpt b/ext/soap/tests/GHSA-2j6r-mvv5-p6pf-attrgroup.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-2j6r-mvv5-p6pf-attrgroup.phpt
+@@ -0,0 +1,55 @@
++--TEST--
++GHSA-2j6r-mvv5-p6pf: Stack overflow on a deep chain of schema attributeGroup references
++--SKIPIF--
++<?php
++if (!extension_loaded('soap')) die('skip soap extension not available');
++?>
++--INI--
++soap.wsdl_cache_enabled=0
++--FILE--
++<?php
++function server($n)
++{
++    $groups = '';
++    for ($i = 1; $i <= $n; $i++) {
++        $inner = $i < $n ? '<attributeGroup ref="tns:A' . ($i + 1) . '"/>' : '';
++        $groups .= '<attributeGroup name="A' . $i . '"><attribute name="a' . $i . '" type="string"/>' . $inner . '</attributeGroup>';
++    }
++
++    $file = __DIR__ . '/GHSA-2j6r-mvv5-p6pf-attrgroup.wsdl';
++    file_put_contents($file, <<<WSDL
++<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:tns="urn:test" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" targetNamespace="urn:test">
++ <types>
++  <xsd:schema targetNamespace="urn:test" xmlns="http://www.w3.org/2001/XMLSchema">
++   $groups
++   <element name="root"><complexType><attributeGroup ref="tns:A1"/></complexType></element>
++  </xsd:schema>
++ </types>
++ <message name="m"><part name="p" element="tns:root"/></message>
++ <portType name="pt"><operation name="op"><input message="tns:m"/></operation></portType>
++ <binding name="b" type="tns:pt"><soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
++  <operation name="op"><soap:operation soapAction=""/><input><soap:body use="literal"/></input></operation>
++ </binding>
++ <service name="s"><port name="p1" binding="tns:b"><soap:address location="http://localhost/x"/></port></service>
++</definitions>
++WSDL
++    );
++
++    new SoapServer($file);
++    echo "$n attributeGroups: loaded\n";
++}
++
++server(10);
++server(2000);
++server(2100);
++?>
++--CLEAN--
++<?php
++@unlink(__DIR__ . '/GHSA-2j6r-mvv5-p6pf-attrgroup.wsdl');
++?>
++--EXPECT--
++10 attributeGroups: loaded
++2000 attributeGroups: loaded
++<?xml version="1.0" encoding="UTF-8"?>
++<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/"><SOAP-ENV:Body><SOAP-ENV:Fault><faultcode>WSDL</faultcode><faultstring>SOAP-ERROR: Parsing Schema: nesting level too deep</faultstring></SOAP-ENV:Fault></SOAP-ENV:Body></SOAP-ENV:Envelope>
+diff --git a/ext/soap/tests/GHSA-2j6r-mvv5-p6pf.phpt b/ext/soap/tests/GHSA-2j6r-mvv5-p6pf.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-2j6r-mvv5-p6pf.phpt
+@@ -0,0 +1,104 @@
++--TEST--
++GHSA-2j6r-mvv5-p6pf: Stack overflow on a deep chain of schema group references
++--SKIPIF--
++<?php
++if (!extension_loaded('soap')) die('skip soap extension not available');
++?>
++--INI--
++soap.wsdl_cache_enabled=0
++--FILE--
++<?php
++function chain($n, $sequences = 1, $reverse = false)
++{
++    $groups = [];
++    for ($i = 1; $i <= $n; $i++) {
++        $inner = $i < $n ? '<group ref="tns:g' . ($i + 1) . '"/>' : '<element name="leaf" type="string"/>';
++        $groups[] = '<group name="g' . $i . '">' . str_repeat('<sequence>', $sequences) . $inner . str_repeat('</sequence>', $sequences) . '</group>';
++    }
++
++    return implode('', $reverse ? array_reverse($groups) : $groups);
++}
++
++function siblings($n)
++{
++    $groups = '';
++    for ($i = 1; $i <= $n; $i++) {
++        $groups .= '<group name="s' . $i . '"><sequence><element name="e' . $i . '" type="string"/></sequence></group>';
++    }
++
++    return $groups . '<group name="g1"><sequence><group ref="tns:s1"/><group ref="tns:s' . $n . '"/></sequence></group>';
++}
++
++$file = __DIR__ . '/GHSA-2j6r-mvv5-p6pf.wsdl';
++$cases = [
++    'chain of 10' => chain(10),
++    'chain of 500' => chain(500),
++    'chain of 600' => chain(600),
++    'reversed chain of 600' => chain(600, 1, true),
++    'reversed chain of 1000' => chain(1000, 1, true),
++    'chain of 63 with 30 nested sequences' => chain(63, 30),
++    '5000 sibling groups' => siblings(5000),
++];
++
++foreach ($cases as $name => $groups) {
++    file_put_contents($file, <<<WSDL
++<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:tns="urn:test" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" targetNamespace="urn:test">
++ <types>
++  <xsd:schema targetNamespace="urn:test" xmlns="http://www.w3.org/2001/XMLSchema">
++   $groups
++   <element name="root"><complexType><group ref="tns:g1"/></complexType></element>
++  </xsd:schema>
++ </types>
++ <message name="m"><part name="p" element="tns:root"/></message>
++ <portType name="pt"><operation name="op"><input message="tns:m"/></operation></portType>
++ <binding name="b" type="tns:pt"><soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
++  <operation name="op"><soap:operation soapAction=""/><input><soap:body use="literal"/></input></operation>
++ </binding>
++ <service name="s"><port name="p1" binding="tns:b"><soap:address location="http://localhost/x"/></port></service>
++</definitions>
++WSDL
++    );
++
++    echo "$name: ";
++    try {
++        $client = new SoapClient($file);
++        var_dump($client->__getTypes());
++    } catch (Exception $e) {
++        echo get_class($e), ": ", $e->getMessage(), "\n";
++    }
++}
++?>
++--CLEAN--
++<?php
++@unlink(__DIR__ . '/GHSA-2j6r-mvv5-p6pf.wsdl');
++?>
++--EXPECT--
++chain of 10: array(1) {
++  [0]=>
++  string(29) "struct root {
++ string leaf;
++}"
++}
++chain of 500: array(1) {
++  [0]=>
++  string(29) "struct root {
++ string leaf;
++}"
++}
++chain of 600: SoapFault: SOAP-ERROR: Parsing Schema: nesting level too deep
++reversed chain of 600: array(1) {
++  [0]=>
++  string(29) "struct root {
++ string leaf;
++}"
++}
++reversed chain of 1000: SoapFault: SOAP-ERROR: Parsing Schema: nesting level too deep
++chain of 63 with 30 nested sequences: SoapFault: SOAP-ERROR: Parsing Schema: nesting level too deep
++5000 sibling groups: array(1) {
++  [0]=>
++  string(42) "struct root {
++ string e1;
++ string e5000;
++}"
++}
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9-ref.phpt b/ext/soap/tests/GHSA-m3cq-rxj5-32q9-ref.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9-ref.phpt
+@@ -0,0 +1,26 @@
++--TEST--
++GHSA-m3cq-rxj5-32q9: attribute refs to a named global attribute still resolve
++--SKIPIF--
++<?php
++if (!extension_loaded('soap')) die('skip soap extension not available');
++?>
++--FILE--
++<?php
++$client = new SoapClient(__DIR__ . '/GHSA-m3cq-rxj5-32q9/ref.wsdl', ['cache_wsdl' => WSDL_CACHE_NONE]);
++var_dump($client->__getTypes());
++?>
++--EXPECT--
++array(3) {
++  [0]=>
++  string(30) "struct first {
++ string lang;
++}"
++  [1]=>
++  string(31) "struct second {
++ string lang;
++}"
++  [2]=>
++  string(32) "struct grouped {
++ string lang;
++}"
++}
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9-server.phpt b/ext/soap/tests/GHSA-m3cq-rxj5-32q9-server.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9-server.phpt
+@@ -0,0 +1,14 @@
++--TEST--
++GHSA-m3cq-rxj5-32q9: SoapServer rejects a self-referential global attribute from an unused imported schema
++--SKIPIF--
++<?php
++if (!extension_loaded('soap')) die('skip soap extension not available');
++?>
++--FILE--
++<?php
++new SoapServer(__DIR__ . '/GHSA-m3cq-rxj5-32q9/server.wsdl', ['cache_wsdl' => WSDL_CACHE_NONE]);
++echo "unreachable\n";
++?>
++--EXPECT--
++<?xml version="1.0" encoding="UTF-8"?>
++<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/"><SOAP-ENV:Body><SOAP-ENV:Fault><faultcode>WSDL</faultcode><faultstring>SOAP-ERROR: Parsing Schema: recursive attribute 'ref' attribute 'urn:cycle:A'</faultstring></SOAP-ENV:Fault></SOAP-ENV:Body></SOAP-ENV:Envelope>
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9.phpt b/ext/soap/tests/GHSA-m3cq-rxj5-32q9.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9.phpt
+@@ -0,0 +1,24 @@
++--TEST--
++GHSA-m3cq-rxj5-32q9: self-referential global schema attribute is rejected
++--SKIPIF--
++<?php
++if (!extension_loaded('soap')) die('skip soap extension not available');
++?>
++--FILE--
++<?php
++foreach (['inline', 'unprefixed', 'wsdl-import-wsdl', 'wsdl-import-xsd', 'xsd-import', 'xsd-include', 'xsd-redefine'] as $fixture) {
++    try {
++        new SoapClient(__DIR__ . "/GHSA-m3cq-rxj5-32q9/$fixture.wsdl", ['cache_wsdl' => WSDL_CACHE_NONE]);
++    } catch (SoapFault $e) {
++        echo "$fixture: {$e->getMessage()}\n";
++    }
++}
++?>
++--EXPECT--
++inline: SOAP-ERROR: Parsing Schema: recursive attribute 'ref' attribute 'urn:cycle:A'
++unprefixed: SOAP-ERROR: Parsing Schema: recursive attribute 'ref' attribute ':A'
++wsdl-import-wsdl: SOAP-ERROR: Parsing Schema: recursive attribute 'ref' attribute 'urn:cycle:A'
++wsdl-import-xsd: SOAP-ERROR: Parsing Schema: recursive attribute 'ref' attribute 'urn:cycle:A'
++xsd-import: SOAP-ERROR: Parsing Schema: recursive attribute 'ref' attribute 'urn:cycle:A'
++xsd-include: SOAP-ERROR: Parsing Schema: recursive attribute 'ref' attribute 'urn:cycle:A'
++xsd-redefine: SOAP-ERROR: Parsing Schema: recursive attribute 'ref' attribute 'urn:cycle:A'
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9/cycle.xsd b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/cycle.xsd
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/cycle.xsd
+@@ -0,0 +1,4 @@
++<?xml version="1.0"?>
++<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:cycle">
++ <xsd:attribute ref="undeclared:A"/>
++</xsd:schema>
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9/inline.wsdl b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/inline.wsdl
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/inline.wsdl
+@@ -0,0 +1,8 @@
++<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:tns="urn:cycle" targetNamespace="urn:cycle">
++ <types>
++  <xsd:schema targetNamespace="urn:cycle">
++   <xsd:attribute ref="tns:A"/>
++  </xsd:schema>
++ </types>
++</definitions>
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9/ref.wsdl b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/ref.wsdl
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/ref.wsdl
+@@ -0,0 +1,30 @@
++<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:tns="urn:ref" targetNamespace="urn:ref">
++ <types>
++  <xsd:schema targetNamespace="urn:ref">
++   <xsd:attribute name="lang" type="xsd:string"/>
++   <xsd:attributeGroup name="g">
++    <xsd:attribute ref="tns:lang"/>
++   </xsd:attributeGroup>
++   <xsd:complexType name="first">
++    <xsd:attribute ref="tns:lang"/>
++   </xsd:complexType>
++   <xsd:complexType name="second">
++    <xsd:attribute ref="tns:lang"/>
++   </xsd:complexType>
++   <xsd:complexType name="grouped">
++    <xsd:attributeGroup ref="tns:g"/>
++   </xsd:complexType>
++  </xsd:schema>
++ </types>
++ <message name="m"><part name="p" type="tns:first"/></message>
++ <portType name="pt"><operation name="op"><input message="tns:m"/></operation></portType>
++ <binding name="b" type="tns:pt">
++  <soap:binding style="rpc" transport="http://schemas.xmlsoap.org/soap/http"/>
++  <operation name="op">
++   <soap:operation soapAction="op"/>
++   <input><soap:body use="literal" namespace="urn:ref"/></input>
++  </operation>
++ </binding>
++ <service name="s"><port name="p" binding="tns:b"><soap:address location="http://localhost/"/></port></service>
++</definitions>
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9/server.wsdl b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/server.wsdl
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/server.wsdl
+@@ -0,0 +1,18 @@
++<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:tns="urn:main" targetNamespace="urn:main">
++ <types>
++  <xsd:schema targetNamespace="urn:main">
++   <xsd:import namespace="urn:cycle" schemaLocation="cycle.xsd"/>
++  </xsd:schema>
++ </types>
++ <message name="m"><part name="p" type="xsd:string"/></message>
++ <portType name="pt"><operation name="op"><input message="tns:m"/></operation></portType>
++ <binding name="b" type="tns:pt">
++  <soap:binding style="rpc" transport="http://schemas.xmlsoap.org/soap/http"/>
++  <operation name="op">
++   <soap:operation soapAction="op"/>
++   <input><soap:body use="literal" namespace="urn:main"/></input>
++  </operation>
++ </binding>
++ <service name="s"><port name="p" binding="tns:b"><soap:address location="http://localhost/"/></port></service>
++</definitions>
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9/unprefixed.wsdl b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/unprefixed.wsdl
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/unprefixed.wsdl
+@@ -0,0 +1,8 @@
++<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
++ <types>
++  <xsd:schema>
++   <xsd:attribute ref="A"/>
++  </xsd:schema>
++ </types>
++</definitions>
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9/wsdl-import-wsdl.wsdl b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/wsdl-import-wsdl.wsdl
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/wsdl-import-wsdl.wsdl
+@@ -0,0 +1,4 @@
++<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/">
++ <import namespace="urn:cycle" location="inline.wsdl"/>
++</definitions>
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9/wsdl-import-xsd.wsdl b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/wsdl-import-xsd.wsdl
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/wsdl-import-xsd.wsdl
+@@ -0,0 +1,4 @@
++<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/">
++ <import namespace="urn:cycle" location="cycle.xsd"/>
++</definitions>
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9/xsd-import.wsdl b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/xsd-import.wsdl
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/xsd-import.wsdl
+@@ -0,0 +1,8 @@
++<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
++ <types>
++  <xsd:schema targetNamespace="urn:main">
++   <xsd:import namespace="urn:cycle" schemaLocation="cycle.xsd"/>
++  </xsd:schema>
++ </types>
++</definitions>
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9/xsd-include.wsdl b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/xsd-include.wsdl
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/xsd-include.wsdl
+@@ -0,0 +1,8 @@
++<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
++ <types>
++  <xsd:schema targetNamespace="urn:cycle">
++   <xsd:include schemaLocation="cycle.xsd"/>
++  </xsd:schema>
++ </types>
++</definitions>
+diff --git a/ext/soap/tests/GHSA-m3cq-rxj5-32q9/xsd-redefine.wsdl b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/xsd-redefine.wsdl
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/GHSA-m3cq-rxj5-32q9/xsd-redefine.wsdl
+@@ -0,0 +1,8 @@
++<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
++ <types>
++  <xsd:schema targetNamespace="urn:cycle">
++   <xsd:redefine schemaLocation="cycle.xsd"/>
++  </xsd:schema>
++ </types>
++</definitions>
+diff --git a/ext/soap/tests/schema-selfref-attrgroup.phpt b/ext/soap/tests/schema-selfref-attrgroup.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/schema-selfref-attrgroup.phpt
+@@ -0,0 +1,46 @@
++--TEST--
++SOAP XML Schema: self-referential attributeGroup fix-up recursion is rejected
++--SKIPIF--
++<?php
++if (!extension_loaded('soap')) die('skip soap extension not available');
++?>
++--FILE--
++<?php
++$wsdl = '<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
++             xmlns:tns="urn:test" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
++ <types>
++  <xsd:schema targetNamespace="urn:test" xmlns="http://www.w3.org/2001/XMLSchema">
++   <attributeGroup name="A">
++    <attribute name="a" type="string"/>
++    <attributeGroup ref="tns:A"/>
++   </attributeGroup>
++   <element name="root">
++    <complexType><attributeGroup ref="tns:A"/></complexType>
++   </element>
++  </xsd:schema>
++ </types>
++ <message name="m"><part name="p" element="tns:root"/></message>
++ <portType name="pt"><operation name="op"><input message="tns:m"/></operation></portType>
++ <binding name="b" type="tns:pt"><soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"/>
++  <operation name="op"><soap:operation soapAction="" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"/><input><soap:body use="literal" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"/></input></operation>
++ </binding>
++ <service name="s"><port name="p1" binding="tns:b"><soap:address location="http://localhost/x" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"/></port></service>
++</definitions>';
++$file = __DIR__ . '/schema-selfref-attrgroup.wsdl';
++file_put_contents($file, $wsdl);
++try {
++	$c = new SoapClient($file, ['exceptions' => true, 'cache_wsdl' => WSDL_CACHE_NONE]);
++	echo "parsed ok\n";
++} catch (Exception $e) {
++	echo get_class($e), ": ", substr($e->getMessage(), 0, 120), "\n";
++}
++echo "done\n";
++?>
++--CLEAN--
++<?php
++@unlink(__DIR__ . '/schema-selfref-attrgroup.wsdl');
++?>
++--EXPECTF--
++SoapFault: SOAP-ERROR: Parsing Schema: recursive attributeGroup 'ref' attribute '%s'
++done
+diff --git a/ext/soap/tests/schema-selfref-group.phpt b/ext/soap/tests/schema-selfref-group.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/soap/tests/schema-selfref-group.phpt
+@@ -0,0 +1,48 @@
++--TEST--
++SOAP XML Schema: self-referential group fix-up recursion is rejected
++--SKIPIF--
++<?php
++if (!extension_loaded('soap')) die('skip soap extension not available');
++?>
++--FILE--
++<?php
++$wsdl = '<?xml version="1.0"?>
++<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
++             xmlns:tns="urn:test" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
++ <types>
++  <xsd:schema targetNamespace="urn:test" xmlns="http://www.w3.org/2001/XMLSchema">
++   <group name="A">
++    <sequence>
++     <element name="a" type="string"/>
++     <group ref="tns:A"/>
++    </sequence>
++   </group>
++   <element name="root">
++    <complexType><group ref="tns:A"/></complexType>
++   </element>
++  </xsd:schema>
++ </types>
++ <message name="m"><part name="p" element="tns:root"/></message>
++ <portType name="pt"><operation name="op"><input message="tns:m"/></operation></portType>
++ <binding name="b" type="tns:pt"><soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"/>
++  <operation name="op"><soap:operation soapAction="" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"/><input><soap:body use="literal" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"/></input></operation>
++ </binding>
++ <service name="s"><port name="p1" binding="tns:b"><soap:address location="http://localhost/x" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"/></port></service>
++</definitions>';
++$file = __DIR__ . '/schema-selfref-group.wsdl';
++file_put_contents($file, $wsdl);
++try {
++	$c = new SoapClient($file, ['exceptions' => true, 'cache_wsdl' => WSDL_CACHE_NONE]);
++	echo "parsed ok\n";
++} catch (Exception $e) {
++	echo get_class($e), ": ", substr($e->getMessage(), 0, 120), "\n";
++}
++echo "done\n";
++?>
++--CLEAN--
++<?php
++@unlink(__DIR__ . '/schema-selfref-group.wsdl');
++?>
++--EXPECTF--
++SoapFault: SOAP-ERROR: Parsing Schema: recursive group 'ref' attribute '%s'
++done
+diff --git a/ext/standard/exec.c b/ext/standard/exec.c
+--- a/ext/standard/exec.c
++++ b/ext/standard/exec.c
+@@ -275,7 +275,65 @@
+ 	php_exec_ex(INTERNAL_FUNCTION_PARAM_PASSTHRU, 3);
+ }
+ /* }}} */
++
++#ifndef PHP_WIN32
++/* PHP 5.6 resets the multibyte conversion state with php_mblen(NULL, 0). */
++#ifndef php_mb_reset
++# define php_mb_reset() php_ignore_value(php_mblen(NULL, 0))
++#endif
++
++/* Check whether a multibyte character has a byte that the shell can read as syntax. */
++static zend_bool php_escape_shell_mb_has_syntax(const char *s, int len)
++{
++	int i;
++
++	for (i = 0; i < len; i++) {
++		if ((unsigned char) s[i] < 0x80 && !ZEND_IS_DIGIT(s[i])) {
++			return 1;
++		}
++	}
++	return 0;
++}
++
++/* No multibyte encoding has trail bytes below 0x30, but BSD libc accepts any trail byte for GBK, Big5, Shift_JIS and EUC. */
++static zend_bool php_escape_shell_mb_is_bogus(const char *s, int len)
++{
++	int i;
++
++	for (i = 1; i < len; i++) {
++		unsigned char c = (unsigned char) s[i];
++
++		/* Longer characters have no ASCII bytes other than digits either. */
++		if (c < 0x30 || (len > 2 && c < 0x80 && !ZEND_IS_DIGIT(c))) {
++			return 1;
++		}
++	}
++	return 0;
++}
++
++/* Split a digit from a preceding lead byte, as they can start a GB18030 character. */
++static size_t php_escape_shell_split_digit(char *out, size_t y, char quote)
++{
++	if (y > 1 && ZEND_IS_DIGIT(out[y - 1]) && (unsigned char) out[y - 2] >= 0x80) {
++		out[y + 1] = out[y - 1];
++		out[y - 1] = quote;
++		out[y] = quote;
++		y += 2;
++	}
++	return y;
++}
+ 
++/* Keep a preceding lead byte from taking the next byte as part of its character. */
++static size_t php_escape_shell_cmd_sync(char *out, size_t y, char quote)
++{
++	if (y > 0 && (unsigned char) out[y - 1] >= 0x80) {
++		out[y++] = quote;
++		out[y++] = quote;
++	}
++	return y;
++}
++#endif
++
+ /* {{{ php_escape_shell_cmd
+    Escape all chars that could possibly be used to
+    break out of a shell command
+@@ -289,9 +347,13 @@
+ {
+ 	register int x, y;
+ 	size_t l = strlen(str);
+-	uint64_t estimate = (2 * (uint64_t)l) + 1;
++	uint64_t estimate = (4 * (uint64_t)l) + 1;
+ 	char *cmd;
+ 	char *p = NULL;
++#ifndef PHP_WIN32
++	/* End of the last multibyte character in str. */
++	size_t mb_end = 0;
++#endif
+ 
+ 	TSRMLS_FETCH();
+ 
+@@ -301,21 +363,53 @@
+ 		return NULL;
+ 	}
+ 
+-	cmd = safe_emalloc(2, l, 1);
++	cmd = safe_emalloc(4, l, 1);
++#ifndef PHP_WIN32
++	/* Do not continue a character left incomplete by an earlier call. */
++	php_mb_reset();
++#endif
+ 
+ 	for (x = 0, y = 0; x < l; x++) {
++#ifndef PHP_WIN32
++		int mb_len = x < mb_end ? 1 : php_mblen(str + x, (l - x));
++#else
+ 		int mb_len = php_mblen(str + x, (l - x));
++#endif
+ 
+ 		/* skip non-valid multibyte characters */
+ 		if (mb_len < 0) {
++#ifndef PHP_WIN32
++			php_mb_reset();
++#endif
+ 			continue;
+-		} else if (mb_len > 1) {
++		}
++#ifndef PHP_WIN32
++		if (mb_len > 1) {
++			/* Skip the lead byte of a character the libc should have rejected, as glibc does. */
++			if (php_escape_shell_mb_is_bogus(str + x, mb_len)) {
++				php_mb_reset();
++				continue;
++			}
++			mb_end = x + mb_len;
++			/* Escape each byte of a character that can hold shell syntax. */
++			if (php_escape_shell_mb_has_syntax(str + x, mb_len)) {
++				mb_len = 1;
++			}
++		}
++#endif
++		if (mb_len > 1) {
+ 			memcpy(cmd + y, str + x, mb_len);
+ 			y += mb_len;
+ 			x += mb_len - 1;
+ 			continue;
+ 		}
+ 
++#ifndef PHP_WIN32
++		/* A digit after a lead byte can start a GB18030 character that takes the next byte. */
++		if (ZEND_IS_DIGIT(str[x])) {
++			y = php_escape_shell_cmd_sync(cmd, y, p ? *p : '\'');
++		}
++#endif
+ 		switch (str[x]) {
+ #ifndef PHP_WIN32
+ 			case '"':
+@@ -325,6 +419,7 @@
+ 				} else if (p && *p == str[x]) {
+ 					p = NULL;
+ 				} else {
++					y = php_escape_shell_cmd_sync(cmd, y, p ? *p : '\'');
+ 					cmd[y++] = '\\';
+ 				}
+ 				cmd[y++] = str[x];
+@@ -362,6 +457,15 @@
+ #ifdef PHP_WIN32
+ 				cmd[y++] = '^';
+ #else
++				if (p && x < mb_end) {
++					/* Leave the quoted string, where the backslash would be kept. */
++					cmd[y++] = *p;
++					cmd[y++] = '\\';
++					cmd[y++] = str[x];
++					cmd[y++] = *p;
++					break;
++				}
++				y = php_escape_shell_cmd_sync(cmd, y, p ? *p : '\'');
+ 				cmd[y++] = '\\';
+ #endif
+ 				/* fall-through */
+@@ -396,6 +500,13 @@
+ 	size_t l = strlen(str);
+ 	char *cmd;
+ 	uint64_t estimate = (4 * (uint64_t)l) + 3;
++#ifdef PHP_WIN32
++	/* Backslash characters at the end of the output, not bytes inside a character. */
++	size_t trailing_backslashes = 0;
++#else
++	/* End of the last multibyte character in str and of the last one in the output, which is not split. */
++	size_t mb_end = 0, mb_out = 0;
++#endif
+ 
+ 	TSRMLS_FETCH();
+ 
+@@ -410,22 +521,54 @@
+ #ifdef PHP_WIN32
+ 	cmd[y++] = '"';
+ #else
++	/* Do not continue a character left incomplete by an earlier call. */
++	php_mb_reset();
+ 	cmd[y++] = '\'';
+ #endif
+ 
+ 	for (x = 0; x < l; x++) {
++#ifndef PHP_WIN32
++		int mb_len = x < mb_end ? 1 : php_mblen(str + x, (l - x));
++#else
+ 		int mb_len = php_mblen(str + x, (l - x));
++#endif
+ 
+ 		/* skip non-valid multibyte characters */
+ 		if (mb_len < 0) {
++#ifndef PHP_WIN32
++			php_mb_reset();
++#endif
+ 			continue;
+-		} else if (mb_len > 1) {
++		}
++#ifndef PHP_WIN32
++		if (mb_len > 1) {
++			/* Skip the lead byte of a character the libc should have rejected, as glibc does. */
++			if (php_escape_shell_mb_is_bogus(str + x, mb_len)) {
++				php_mb_reset();
++				continue;
++			}
++			mb_end = x + mb_len;
++			/* Escape each byte of a character that can hold a quote. */
++			if (php_escape_shell_mb_has_syntax(str + x, mb_len)) {
++				mb_len = 1;
++			}
++		}
++#endif
++		if (mb_len > 1) {
+ 			memcpy(cmd + y, str + x, mb_len);
+ 			y += mb_len;
+ 			x += mb_len - 1;
++#ifdef PHP_WIN32
++			trailing_backslashes = 0;
++#else
++			mb_out = y;
++#endif
+ 			continue;
+ 		}
+ 
++#ifdef PHP_WIN32
++		trailing_backslashes = str[x] == '\\' ? trailing_backslashes + 1 : 0;
++#endif
+ 		switch (str[x]) {
+ #ifdef PHP_WIN32
+ 		case '"':
+@@ -435,6 +578,9 @@
+ 			break;
+ #else
+ 		case '\'':
++			if (y != mb_out) {
++				y = php_escape_shell_split_digit(cmd, y, '\'');
++			}
+ 			cmd[y++] = '\'';
+ 			cmd[y++] = '\\';
+ 			cmd[y++] = '\'';
+@@ -445,16 +591,15 @@
+ 		}
+ 	}
+ #ifdef PHP_WIN32
+-	if (y > 0 && '\\' == cmd[y - 1]) {
+-		int k = 0, n = y - 1;
+-		for (; n >= 0 && '\\' == cmd[n]; n--, k++);
+-		if (k % 2) {
+-			cmd[y++] = '\\';
+-		}
++	if (trailing_backslashes % 2) {
++		cmd[y++] = '\\';
+ 	}
+ 
+ 	cmd[y++] = '"';
+ #else
++	if (y != mb_out) {
++		y = php_escape_shell_split_digit(cmd, y, '\'');
++	}
+ 	cmd[y++] = '\'';
+ #endif
+ 	cmd[y] = '\0';
+diff --git a/ext/standard/tests/general_functions/ghsa-m3cg-vcm6-v2vc-hang.phpt b/ext/standard/tests/general_functions/ghsa-m3cg-vcm6-v2vc-hang.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/standard/tests/general_functions/ghsa-m3cg-vcm6-v2vc-hang.phpt
+@@ -0,0 +1,19 @@
++--TEST--
++GHSA-m3cg-vcm6-v2vc (pending double-byte lead byte hangs escapeshellarg() after a locale change)
++--SKIPIF--
++<?php
++if (!setlocale(LC_CTYPE, 'zh_CN.GBK', 'zh_CN.gbk')) die('skip zh_CN.GBK locale not available');
++if (!setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8')) die('skip C.UTF-8 locale not available');
++?>
++--FILE--
++<?php
++setlocale(LC_CTYPE, 'zh_CN.GBK', 'zh_CN.gbk');
++var_dump(bin2hex(escapeshellarg("photo\x81")));
++/* what RSHUTDOWN does after a script called setlocale() */
++setlocale(LC_ALL, 'C');
++setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8');
++var_dump(escapeshellarg("hello"));
++?>
++--EXPECT--
++string(14) "2770686f746f27"
++string(7) "'hello'"
+diff --git a/ext/standard/tests/general_functions/ghsa-m3cg-vcm6-v2vc.phpt b/ext/standard/tests/general_functions/ghsa-m3cg-vcm6-v2vc.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/standard/tests/general_functions/ghsa-m3cg-vcm6-v2vc.phpt
+@@ -0,0 +1,23 @@
++--TEST--
++GHSA-m3cg-vcm6-v2vc (escapeshellarg()/escapeshellcmd() keep a partial multibyte character across calls)
++--SKIPIF--
++<?php
++if (!setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8')) die('skip C.UTF-8 locale not available');
++?>
++--FILE--
++<?php
++setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8');
++
++var_dump(bin2hex(escapeshellarg("file\xE3\x81")));
++/* leaves \xC3 pending, which must not affect the following calls */
++var_dump(escapeshellarg("file\xC3"));
++var_dump(escapeshellarg("/etc/passwd"));
++var_dump(escapeshellcmd("ls -la; rm -rf /"));
++var_dump(bin2hex(escapeshellarg("\xA9 x")));
++?>
++--EXPECT--
++string(12) "2766696c6527"
++string(6) "'file'"
++string(13) "'/etc/passwd'"
++string(17) "ls -la\; rm -rf /"
++string(8) "27207827"
+diff --git a/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-bash.phpt b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-bash.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-bash.phpt
+@@ -0,0 +1,37 @@
++--TEST--
++GHSA-8w5p-3fr7-83xp (neutralize multibyte shell syntax before a locale-aware shell)
++--SKIPIF--
++<?php
++if (substr(PHP_OS, 0, 3) === 'WIN') die('skip not for Windows');
++if (!setlocale(LC_CTYPE, 'zh_CN.GBK', 'zh_CN.gbk')) die('skip zh_CN.GBK locale not available');
++if (!is_executable('/bin/bash')) die('skip /bin/bash not available');
++/* BSD libc accepts any GBK trail byte, so a GBK shell swallows the escape and fails closed */
++if (escapeshellcmd("\x81\x7f") === "\x81\x7f") die('skip libc does not validate GBK trail bytes');
++?>
++--FILE--
++<?php
++require __DIR__ . '/ghsa-wxf2-5vpc-9r32.inc';
++
++$locale = setlocale(LC_CTYPE, 'zh_CN.GBK', 'zh_CN.gbk');
++/* bash decodes the command in the locale set by LC_ALL */
++ghsa_wxf2_run(function ($cmd) use ($locale) {
++    $proc = proc_open('exec /bin/bash -c "$GHSA_CMD"', [1 => ['pipe', 'w']], $pipes, null, ['LC_ALL' => $locale, 'GHSA_CMD' => $cmd]);
++    $out = stream_get_contents($pipes[1]);
++    fclose($pipes[1]);
++    proc_close($proc);
++    return $out;
++});
++?>
++--EXPECT--
++61817c7072696e746620494e4a4543544544 -> 618127275c7c7072696e746620494e4a4543544544
++  args: [61817c7072696e7466][494e4a4543544544]
++6181607072696e746620494e4a454354454460 -> 618127275c607072696e746620494e4a45435445445c60
++  args: [6181607072696e7466][494e4a454354454460]
++61955c3b7072696e746620494e4a4543544544 -> 619527275c5c5c3b7072696e746620494e4a4543544544
++  args: [61955c3b7072696e7466][494e4a4543544544]
++61955cb57c -> 619527275c5cb527275c7c
++  args: [61955cb57c]
++2761817c7072696e746620494e4a454354454427 -> 276181275c7c277072696e746620494e4a454354454427
++  args: [61817c7072696e746620494e4a4543544544]
++226181607072696e746620494e4a454354454460955c22 -> 226181225c60227072696e746620494e4a45435445445c6095225c5c2222
++  args: [6181607072696e746620494e4a454354454460955c]
+diff --git a/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-bsd.phpt b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-bsd.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-bsd.phpt
+@@ -0,0 +1,37 @@
++--TEST--
++GHSA-8w5p-3fr7-83xp (a libc that accepts any trail byte and its shell read the same characters)
++--SKIPIF--
++<?php
++if (substr(PHP_OS, 0, 3) === 'WIN') die('skip not for Windows');
++if (!setlocale(LC_CTYPE, 'ja_JP.eucJP', 'ja_JP.EUC-JP')) die('skip ja_JP.eucJP locale not available');
++if (!setlocale(LC_CTYPE, 'zh_CN.GBK', 'zh_CN.gbk')) die('skip zh_CN.GBK locale not available');
++if (!is_executable('/bin/bash')) die('skip /bin/bash not available');
++if (escapeshellcmd("\x81\x7f") !== "\x81\x7f") die('skip libc validates GBK trail bytes');
++?>
++--FILE--
++<?php
++function run($locale, $cmd)
++{
++    $proc = proc_open('exec /bin/bash -c "$GHSA_CMD"', [1 => ['pipe', 'w']], $pipes, null, ['LC_ALL' => $locale, 'GHSA_CMD' => $cmd]);
++    echo bin2hex(stream_get_contents($pipes[1])), "\n";
++    fclose($pipes[1]);
++    proc_close($proc);
++}
++
++/* The digit is a trail byte for bash too, so nothing can be put before it. */
++$locale = setlocale(LC_CTYPE, 'zh_CN.GBK', 'zh_CN.gbk');
++$arg = escapeshellarg("a\x815");
++echo bin2hex($arg), "\n";
++run($locale, "printf '[%s]' " . $arg . ' ' . escapeshellarg("\nprintf INJECTED\n"));
++
++/* The lead byte of a three byte character would take the escaping backslash. */
++$locale = setlocale(LC_CTYPE, 'ja_JP.eucJP', 'ja_JP.EUC-JP');
++$cmd = escapeshellcmd("a\x8fb|printf INJECTED");
++echo bin2hex($cmd), "\n";
++run($locale, "printf '[%s]' " . $cmd);
++?>
++--EXPECT--
++2761813527
++5b6181355d5b0a7072696e746620494e4a45435445440a5d
++61625c7c7072696e746620494e4a4543544544
++5b61627c7072696e74665d5b494e4a45435445445d
+diff --git a/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-output.phpt b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-output.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-output.phpt
+@@ -0,0 +1,73 @@
++--TEST--
++GHSA-8w5p-3fr7-83xp (ambiguous multibyte shell syntax is neutralized on every platform)
++--SKIPIF--
++<?php
++/* Windows splits characters by the command decoder, not the C runtime locale.
++ * See ghsa-wxf2-5vpc-9r32-win32.phpt. */
++if (substr(PHP_OS, 0, 3) === 'WIN') die('skip not for Windows');
++$locales = substr(PHP_OS, 0, 3) === 'WIN'
++    ? ['.936', 'Chinese_China.936']
++    : ['zh_CN.GBK', 'zh_CN.gbk'];
++foreach ($locales as $locale) {
++    if (setlocale(LC_CTYPE, $locale)) {
++        return;
++    }
++}
++die('skip GBK locale not available');
++?>
++--FILE--
++<?php
++$locales = substr(PHP_OS, 0, 3) === 'WIN'
++    ? ['.936', 'Chinese_China.936']
++    : ['zh_CN.GBK', 'zh_CN.gbk'];
++foreach ($locales as $locale) {
++    if (setlocale(LC_CTYPE, $locale)) {
++        break;
++    }
++}
++
++$cmdMetacharacters = ['|', '`', '\\', '^', '{', '}', '~', '%', '!', '"', "'"];
++foreach ($cmdMetacharacters as $meta) {
++    if (substr(PHP_OS, 0, 3) !== 'WIN' && ($meta === '%' || $meta === '!')) {
++        echo bin2hex($meta), ": not shell syntax\n";
++        continue;
++    }
++    $input = "\x81" . $meta;
++    echo bin2hex($meta), ': ', escapeshellcmd($input) === $input ? 'RAW' : 'safe', "\n";
++}
++
++/* Some libc implementations accept the shell's quote delimiter as a trail byte. */
++$delimiter = substr(PHP_OS, 0, 3) === 'WIN' ? '"' : "'";
++$input = "\x81" . $delimiter;
++echo 'arg delimiter: ', (strpos(escapeshellarg($input), $input) !== false) ? 'RAW' : 'safe', "\n";
++foreach (['%', '!', '\\'] as $meta) {
++    if (substr(PHP_OS, 0, 3) !== 'WIN') {
++        echo 'arg ', bin2hex($meta), ": not shell syntax\n";
++        continue;
++    }
++    $input = "\x81" . $meta;
++    echo 'arg ', bin2hex($meta), ': ', (strpos(escapeshellarg($input), $input) !== false) ? 'RAW' : 'safe', "\n";
++}
++echo 'paired command delimiter: ', bin2hex(escapeshellcmd($delimiter . "\x81" . $delimiter)), "\n";
++
++$legitimate = "\x81A\x81B\x81a\x81b";
++echo 'legitimate: ', bin2hex(escapeshellcmd($legitimate)), "\n";
++?>
++--EXPECTREGEX--
++7c: safe
++60: safe
++5c: safe
++5e: safe
++7b: safe
++7d: safe
++7e: safe
++25: (safe|not shell syntax)
++21: (safe|not shell syntax)
++22: safe
++27: safe
++arg delimiter: safe
++arg 25: (safe|not shell syntax)
++arg 21: (safe|not shell syntax)
++arg 5c: (safe|not shell syntax)
++paired command delimiter: (2727|5c27|5e225e22|5e22)
++legitimate: 8141814281618162
+diff --git a/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-reverse-gb18030.phpt b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-reverse-gb18030.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-reverse-gb18030.phpt
+@@ -0,0 +1,49 @@
++--TEST--
++GHSA-8w5p-3fr7-83xp (digit after UTF-8 cannot start a GB18030 character that takes shell syntax)
++--SKIPIF--
++<?php
++if (substr(PHP_OS, 0, 3) === 'WIN') die('skip not for Windows');
++if (!setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8')) die('skip C.UTF-8 locale not available');
++if (!setlocale(LC_CTYPE, 'zh_CN.GB18030', 'zh_CN.gb18030')) die('skip zh_CN.GB18030 locale not available');
++if (!is_executable('/bin/bash')) die('skip /bin/bash not available');
++?>
++--FILE--
++<?php
++$locale = setlocale(LC_CTYPE, 'zh_CN.GB18030', 'zh_CN.gb18030');
++setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8');
++
++/* bash decodes the command in the locale set by LC_ALL */
++function run($cmd, $locale)
++{
++    $proc = proc_open('exec /bin/bash -c "$GHSA_CMD"', [1 => ['pipe', 'w']], $pipes, null, ['LC_ALL' => $locale, 'GHSA_CMD' => $cmd]);
++    $out = stream_get_contents($pipes[1]);
++    fclose($pipes[1]);
++    proc_close($proc);
++    return $out;
++}
++
++/* The backslash would be the third byte of a four byte character */
++$escaped = escapeshellcmd("a\xE4\xB8\x810&printf INJECTED");
++echo $escaped, "\n", run("printf '[%s]' " . $escaped, $locale), "\n";
++
++/* The closing quote would be the third byte of a four byte character */
++$escaped = escapeshellarg("a\xE6\x9C\xAC1") . ' ' . escapeshellarg(';printf INJECTED;');
++echo $escaped, "\n", run("printf '[%s]' " . $escaped, $locale), "\n";
++
++/* The space would be the third byte of a four byte character */
++$escaped = escapeshellcmd("\xE5\x8A\x9F9 *");
++echo $escaped, "\n", run("printf '[%s]' " . $escaped, $locale), "\n";
++
++/* The opening quote would be the third byte of a four byte character */
++$escaped = escapeshellcmd("\xE6\x9C\xAC0'x' y");
++echo $escaped, "\n", run("printf '[%s]' " . $escaped, $locale), "\n";
++?>
++--EXPECT--
++a丁''0\&printf INJECTED
++[a丁0&printf][INJECTED]
++'a本''1' ';printf INJECTED;'
++[a本1][;printf INJECTED;]
++功''9 \*
++[功9][*]
++本''0'x' y
++[本0x][y]
+diff --git a/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-reverse.phpt b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-reverse.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-reverse.phpt
+@@ -0,0 +1,25 @@
++--TEST--
++GHSA-8w5p-3fr7-83xp (shell metacharacter after UTF-8 cannot use its escape as a GBK trail byte)
++--SKIPIF--
++<?php
++if (substr(PHP_OS, 0, 3) === 'WIN') die('skip not for Windows');
++if (!setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8')) die('skip C.UTF-8 locale not available');
++if (!setlocale(LC_CTYPE, 'zh_CN.GBK', 'zh_CN.gbk')) die('skip zh_CN.GBK locale not available');
++if (!is_executable('/bin/bash')) die('skip /bin/bash not available');
++/* BSD libc accepts any GBK trail byte, so a GBK shell swallows the escape and fails closed */
++if (escapeshellcmd("\x81\x7f") === "\x81\x7f") die('skip libc does not validate GBK trail bytes');
++?>
++--FILE--
++<?php
++setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8');
++$escaped = escapeshellcmd("a\xE4\xB8\x81|true");
++echo bin2hex($escaped), "\n";
++
++$locale = setlocale(LC_CTYPE, 'zh_CN.GBK', 'zh_CN.gbk');
++setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8');
++$proc = proc_open('exec /bin/bash -c "$GHSA_CMD"', [], $pipes, null, ['LC_ALL' => $locale, 'GHSA_CMD' => 'false ' . $escaped]);
++var_dump(proc_close($proc));
++?>
++--EXPECT--
++61e4b88127275c7c74727565
++int(1)
+diff --git a/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-utf8.phpt b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-utf8.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32-utf8.phpt
+@@ -0,0 +1,54 @@
++--TEST--
++GHSA-8w5p-3fr7-83xp (UTF-8 text is kept and means the same to the shell)
++--SKIPIF--
++<?php
++if (substr(PHP_OS, 0, 3) === 'WIN') die('skip not for Windows');
++if (!setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8', 'en_US.UTF-8', 'en_US.utf8')) die('skip UTF-8 locale not available');
++?>
++--FILE--
++<?php
++setlocale(LC_CTYPE, 'C.UTF-8', 'C.utf8', 'en_US.UTF-8', 'en_US.utf8');
++
++$commands = [
++    'grep "日本" f',
++    "it's café's",
++    '日本(1).txt',
++    'café1|x',
++    'ls 日本1 x',
++    '"日本1$x"',
++    "'日本|x'",
++];
++foreach ($commands as $input) {
++    $escaped = escapeshellcmd($input);
++    echo $escaped, "\n  ", shell_exec("printf '[%s]' " . $escaped), "\n";
++}
++
++$arguments = ['日本', '日本1', "日本1'x", '日本12'];
++foreach ($arguments as $input) {
++    $escaped = escapeshellarg($input);
++    echo $escaped, "\n  ", shell_exec("printf '[%s]' " . $escaped), "\n";
++}
++?>
++--EXPECT--
++grep "日本" f
++  [grep][日本][f]
++it's café's
++  [its cafés]
++日本''\(1\).txt
++  [日本(1).txt]
++café''1\|x
++  [café1|x]
++ls 日本''1 x
++  [ls][日本1][x]
++"日本""1\$x"
++  [日本1$x]
++'日本''\|x'
++  [日本\|x]
++'日本'
++  [日本]
++'日本''1'
++  [日本1]
++'日本''1'\''x'
++  [日本1'x]
++'日本12'
++  [日本12]
+diff --git a/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32.inc b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32.inc
+new file mode 100644
+--- /dev/null
++++ b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32.inc
+@@ -0,0 +1,25 @@
++<?php
++/* Inputs that hide shell syntax in valid GBK characters */
++function ghsa_wxf2_inputs()
++{
++    return [
++        "a\x81|printf INJECTED",
++        "a\x81`printf INJECTED`",
++        "a\x95\x5c;printf INJECTED",
++        "a\x95\x5c\xb5\x7c",
++        /* The same inside quoted strings */
++        "'a\x81|printf INJECTED'",
++        "\"a\x81`printf INJECTED`\x95\x5c\"",
++    ];
++}
++
++/* Print the escaped command and each argument the shell passed to printf */
++function ghsa_wxf2_run(callable $exec)
++{
++    foreach (ghsa_wxf2_inputs() as $input) {
++        $escaped = escapeshellcmd($input);
++        echo bin2hex($input), " -> ", bin2hex($escaped), "\n";
++        $out = (string) $exec("printf '[%s]' " . $escaped);
++        echo "  args: ", preg_replace_callback('/\[([^]]*)\]/', function ($m) { return '[' . bin2hex($m[1]) . ']'; }, $out), "\n";
++    }
++}
+diff --git a/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32.phpt b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32.phpt
+new file mode 100644
+--- /dev/null
++++ b/ext/standard/tests/general_functions/ghsa-wxf2-5vpc-9r32.phpt
+@@ -0,0 +1,28 @@
++--TEST--
++GHSA-8w5p-3fr7-83xp (neutralize multibyte shell syntax before a byte-oriented shell)
++--SKIPIF--
++<?php
++if (substr(PHP_OS, 0, 3) === 'WIN') die('skip not for Windows');
++if (!setlocale(LC_CTYPE, 'zh_CN.GBK', 'zh_CN.gbk')) die('skip zh_CN.GBK locale not available');
++?>
++--FILE--
++<?php
++require __DIR__ . '/ghsa-wxf2-5vpc-9r32.inc';
++
++setlocale(LC_CTYPE, 'zh_CN.GBK', 'zh_CN.gbk');
++/* /bin/sh reads the command as bytes */
++ghsa_wxf2_run('shell_exec');
++?>
++--EXPECT--
++61817c7072696e746620494e4a4543544544 -> 618127275c7c7072696e746620494e4a4543544544
++  args: [61817c7072696e7466][494e4a4543544544]
++6181607072696e746620494e4a454354454460 -> 618127275c607072696e746620494e4a45435445445c60
++  args: [6181607072696e7466][494e4a454354454460]
++61955c3b7072696e746620494e4a4543544544 -> 619527275c5c5c3b7072696e746620494e4a4543544544
++  args: [61955c3b7072696e7466][494e4a4543544544]
++61955cb57c -> 619527275c5cb527275c7c
++  args: [61955cb57c]
++2761817c7072696e746620494e4a454354454427 -> 276181275c7c277072696e746620494e4a454354454427
++  args: [61817c7072696e746620494e4a4543544544]
++226181607072696e746620494e4a454354454460955c22 -> 226181225c60227072696e746620494e4a45435445445c6095225c5c2222
++  args: [6181607072696e746620494e4a454354454460955c]
+diff --git a/main/main.c b/main/main.c
+--- a/main/main.c
++++ b/main/main.c
+@@ -1680,6 +1680,14 @@
+ 		PG(modules_activated)=1;
+ 	} zend_catch {
+ 		retval = FAILURE;
++		/* cgi, fpm and litespeed skip php_request_shutdown() when startup fails */
++		if (SG(rfc1867_uploaded_files)) {
++			destroy_uploaded_files_hash(TSRMLS_C);
++		}
++		if (SG(request_info).request_body) {
++			php_stream_close(SG(request_info).request_body);
++			SG(request_info).request_body = NULL;
++		}
+ 	} zend_end_try();
+ 
+ 	SG(sapi_started) = 1;
+diff --git a/main/rfc1867.c b/main/rfc1867.c
+--- a/main/rfc1867.c
++++ b/main/rfc1867.c
+@@ -204,6 +204,7 @@
+ 	zend_hash_apply(SG(rfc1867_uploaded_files), (apply_func_t) unlink_filename TSRMLS_CC);
+ 	zend_hash_destroy(SG(rfc1867_uploaded_files));
+ 	FREE_HASHTABLE(SG(rfc1867_uploaded_files));
++	SG(rfc1867_uploaded_files) = NULL;
+ }
+ /* }}} */
+ 
+diff --git a/sapi/apache2handler/php_apache.h b/sapi/apache2handler/php_apache.h
+--- a/sapi/apache2handler/php_apache.h
++++ b/sapi/apache2handler/php_apache.h
+@@ -42,12 +42,36 @@
+ #else
+ 	struct stat finfo;
+ #endif
+-	/* Whether or not we've processed PHP in the output filters yet. */
+-	int request_processed;
+ 	/* final content type */
+ 	char *content_type;
++	/* Defer Apache errors until request shutdown. */
++	struct ap_filter_t *request_error_filter;
++	struct ap_filter_t *response_filter;
++	int request_error;
++	zend_bool response_started;
++	zend_bool response_finished;
++	request_rec *request;
++	request_rec *deferred_request;
++	const char *deferred_handler;
++	struct ap_filter_t *deferred_filter;
++	int deferred_keepalive;
++	/* Defer the bailout of an include until Apache returns. */
++	zend_bool bailout;
+ } php_struct;
+ 
++static inline zend_bool php_apache_request_interrupted(php_struct *ctx)
++{
++	return ctx->request_error || ctx->deferred_request || ctx->response_finished;
++}
++
++static inline void php_apache_resume_bailout(php_struct *ctx)
++{
++	if (ctx->bailout) {
++		ctx->bailout = 0;
++		zend_bailout();
++	}
++}
++
+ void *merge_php_config(apr_pool_t *p, void *base_conf, void *new_conf);
+ void *create_php_config(apr_pool_t *p, char *dummy);
+ char *get_php_config(void *conf, char *name, size_t name_len);
+diff --git a/sapi/apache2handler/php_functions.c b/sapi/apache2handler/php_functions.c
+--- a/sapi/apache2handler/php_functions.c
++++ b/sapi/apache2handler/php_functions.c
+@@ -21,6 +21,7 @@
+ #define ZEND_INCLUDE_FULL_WINDOWS_HEADERS
+ 
+ #include "php.h"
++#include "php_main.h"
+ #include "ext/standard/php_smart_str.h"
+ #include "ext/standard/info.h"
+ #include "ext/standard/head.h"
+@@ -74,10 +75,16 @@
+ 	char *filename;
+ 	int filename_len;
+ 	request_rec *rr;
++	php_struct *ctx = SG(server_context);
++	int flush_status = 0, status;
+ 
+ 	if (zend_parse_parameters(ZEND_NUM_ARGS() TSRMLS_CC, "p", &filename, &filename_len) == FAILURE) {
+ 		return;
+ 	}
++	if (php_apache_request_interrupted(ctx) || ctx->bailout) {
++		php_apache_resume_bailout(ctx);
++		RETURN_FALSE;
++	}
+ 
+ 	if (!(rr = php_apache_lookup_uri(filename TSRMLS_CC))) {
+ 		php_error_docref(NULL TSRMLS_CC, E_WARNING, "Unable to include '%s' - URI lookup failed", filename);
+@@ -96,14 +103,33 @@
+ 
+ 	/* Ensure that the ap_r* layer for the main request is flushed, to
+ 	 * work around http://issues.apache.org/bugzilla/show_bug.cgi?id=17629 */
+-	ap_rflush(rr->main);
+-
+-	if (ap_run_sub_req(rr)) {
+-		php_error_docref(NULL TSRMLS_CC, E_WARNING, "Unable to include '%s' - request execution failed", filename);
++	if (!php_apache_request_interrupted(ctx)) {
++		flush_status = ap_rflush(rr->main);
++	}
++	if (php_apache_request_interrupted(ctx) || ctx->bailout) {
+ 		ap_destroy_sub_req(rr);
++		php_apache_resume_bailout(ctx);
++		if (flush_status < 0) {
++			php_handle_aborted_connection();
++		}
+ 		RETURN_FALSE;
++	}
++	if (flush_status < 0) {
++		if (!PG(ignore_user_abort)) {
++			ap_destroy_sub_req(rr);
++			php_handle_aborted_connection();
++			RETURN_FALSE;
++		}
++		php_handle_aborted_connection();
+ 	}
++
++	status = ap_run_sub_req(rr);
+ 	ap_destroy_sub_req(rr);
++	php_apache_resume_bailout(ctx);
++	if (status) {
++		php_error_docref(NULL TSRMLS_CC, E_WARNING, "Unable to include '%s' - request execution failed", filename);
++		RETURN_FALSE;
++	}
+ 	RETURN_TRUE;
+ }
+ /* }}} */
+diff --git a/sapi/apache2handler/sapi_apache2.c b/sapi/apache2handler/sapi_apache2.c
+--- a/sapi/apache2handler/sapi_apache2.c
++++ b/sapi/apache2handler/sapi_apache2.c
+@@ -69,6 +69,22 @@
+ #define PHP_SOURCE_MAGIC_TYPE "application/x-httpd-php-source"
+ #define PHP_SCRIPT "php5-script"
+ 
++static ap_filter_rec_t *php_request_error_filter_handle;
++static ap_filter_rec_t *php_response_filter_handle;
++static ap_filter_rec_t *php_deferred_request_filter_handle;
++/* SG(server_context) does not track the full request lifetime. */
++#ifdef ZTS
++# if !defined(__CYGWIN__) && defined(WIN32)
++static __declspec(thread) php_struct *php_apache_active_request;
++# else
++static __thread php_struct *php_apache_active_request;
++# endif
++#else
++static php_struct *php_apache_active_request;
++#endif
++
++enum { PHP_APACHE_STARTING, PHP_APACHE_RUNNING };
++
+ /* A way to specify the location of the php.ini dir in an apache directive */
+ char *apache2_php_ini_path_override = NULL;
+ 
+@@ -77,11 +93,17 @@
+ {
+ 	request_rec *r;
+ 	php_struct *ctx;
++	int status;
+ 
+ 	ctx = SG(server_context);
+ 	r = ctx->r;
+ 
+-	if (ap_rwrite(str, str_length, r) < 0) {
++	if (php_apache_request_interrupted(ctx)) {
++		return str_length;
++	}
++	status = ap_rwrite(str, str_length, r);
++	php_apache_resume_bailout(ctx);
++	if (status < 0) {
+ 		php_handle_aborted_connection();
+ 	}
+ 
+@@ -96,6 +118,10 @@
+ 
+ 	ctx = SG(server_context);
+ 
++	if (php_apache_request_interrupted(ctx)) {
++		return 0;
++	}
++
+ 	switch (op) {
+ 		case SAPI_HEADER_DELETE:
+ 			apr_table_unset(ctx->r->headers_out, sapi_header->header);
+@@ -156,6 +182,14 @@
+ 	php_struct *ctx = SG(server_context);
+ 	const char *sline = SG(sapi_headers).http_status_line;
+ 
++	if (php_apache_request_interrupted(ctx)) {
++		if (ctx->content_type) {
++			efree(ctx->content_type);
++			ctx->content_type = NULL;
++		}
++		return SAPI_HEADER_SENT_SUCCESSFULLY;
++	}
++
+ 	ctx->r->status = SG(sapi_headers).http_response_code;
+ 
+ 	/* httpd requires that r->status_line is set to the first digit of
+@@ -208,10 +242,57 @@
+ 		buf += len;
+ 		len = count_bytes - tlen;
+ 	}
++	php_apache_resume_bailout(ctx);
+ 
+ 	return tlen;
+ }
+ 
++static apr_status_t php_apache_request_error_filter(ap_filter_t *f, apr_bucket_brigade *brigade)
++{
++	php_struct *ctx = f->ctx;
++	apr_bucket *bucket;
++
++	if (!ctx) {
++		ap_remove_output_filter(f);
++		return ap_pass_brigade(f->next, brigade);
++	}
++	if (php_apache_request_interrupted(ctx)) {
++		/* Discard output from the failed request. */
++		apr_brigade_cleanup(brigade);
++		return APR_SUCCESS;
++	}
++
++	for (bucket = APR_BRIGADE_FIRST(brigade);
++			bucket != APR_BRIGADE_SENTINEL(brigade);
++			bucket = APR_BUCKET_NEXT(bucket)) {
++		if (AP_BUCKET_IS_ERROR(bucket) && !ctx->response_started) {
++			/* Defer Apache error handling. */
++			ctx->request_error = ((ap_bucket_error *) bucket->data)->status;
++			apr_brigade_cleanup(brigade);
++			return AP_FILTER_ERROR;
++		}
++		if (APR_BUCKET_IS_EOS(bucket) && !f->r->main) {
++			/* Apache ended the response of the main request, discard later output. */
++			ctx->response_finished = 1;
++			break;
++		}
++	}
++
++	return ap_pass_brigade(f->next, brigade);
++}
++
++static apr_status_t php_apache_response_filter(ap_filter_t *f, apr_bucket_brigade *brigade)
++{
++	php_struct *ctx = f->ctx;
++
++	if (!ctx) {
++		ap_remove_output_filter(f);
++	} else if (!APR_BRIGADE_EMPTY(brigade)) {
++		ctx->response_started = 1;
++	}
++	return ap_pass_brigade(f->next, brigade);
++}
++
+ static struct stat*
+ php_apache_sapi_get_stat(TSRMLS_D)
+ {
+@@ -291,13 +372,12 @@
+ {
+ 	php_struct *ctx;
+ 	request_rec *r;
++	int status;
+ 	TSRMLS_FETCH();
+ 
+ 	ctx = server_context;
+ 
+-	/* If we haven't registered a server_context yet,
+-	 * then don't bother flushing. */
+-	if (!server_context) {
++	if (!ctx || php_apache_request_interrupted(ctx)) {
+ 		return;
+ 	}
+ 
+@@ -308,7 +388,9 @@
+ 	r->status = SG(sapi_headers).http_response_code;
+ 	SG(headers_sent) = 1;
+ 
+-	if (ap_rflush(r) < 0 || r->connection->aborted) {
++	status = ap_rflush(r);
++	php_apache_resume_bailout(ctx);
++	if (status < 0 || r->connection->aborted) {
+ 		php_handle_aborted_connection();
+ 	}
+ }
+@@ -533,6 +615,74 @@
+ 	}
+ }
+ 
++static apr_status_t php_deferred_request_filter(ap_filter_t *f, apr_bucket_brigade *brigade)
++{
++	php_struct *ctx = f->ctx;
++	apr_bucket *bucket;
++
++	if (!ctx) {
++		ap_remove_output_filter(f);
++		return ap_pass_brigade(f->next, brigade);
++	}
++	for (bucket = APR_BRIGADE_FIRST(brigade);
++			bucket != APR_BRIGADE_SENTINEL(brigade);
++			bucket = APR_BUCKET_NEXT(bucket)) {
++		if (AP_BUCKET_IS_ERROR(bucket)) {
++			/* A failed body read must keep the connection closed. */
++			ctx->deferred_keepalive = AP_CONN_CLOSE;
++			break;
++		}
++	}
++	apr_brigade_cleanup(brigade);
++	return APR_SUCCESS;
++}
++
++static zend_bool php_apache_is_php_handler(request_rec *r)
++{
++	return r->handler && (!strcmp(r->handler, PHP_MAGIC_TYPE)
++		|| !strcmp(r->handler, PHP_SOURCE_MAGIC_TYPE) || !strcmp(r->handler, PHP_SCRIPT));
++}
++
++/* Subrequests of the active request are includes, even through SSI or internal redirects. */
++static zend_bool php_apache_is_include(request_rec *r, php_struct *ctx)
++{
++	request_rec *main;
++
++	if (strcmp(r->protocol, "INCLUDED")) {
++		return 0;
++	}
++	for (main = r->main; main; main = main->main) {
++		if (main == ctx->r || main == ctx->request) {
++			return 1;
++		}
++	}
++	return 0;
++}
++
++static int php_apache_defer_request(request_rec *r, php_struct *ctx)
++{
++	ap_filter_t *filter;
++
++	if (r->pool != ctx->request->pool || !r->prev) {
++		ap_log_rerror(APLOG_MARK, APLOG_ERR, 0, r,
++			"Nested PHP request cannot run inside the active PHP request");
++		return HTTP_INTERNAL_SERVER_ERROR;
++	}
++	/* Input errors follow the latest internal redirect. */
++	filter = ap_add_output_filter_handle(
++		php_deferred_request_filter_handle, ctx, r, r->connection);
++	if (!ctx->deferred_request) {
++		ctx->deferred_request = r;
++		ctx->deferred_handler = r->handler;
++		ctx->deferred_filter = filter;
++		ctx->deferred_keepalive = r->connection->keepalive;
++	}
++	/* Apache must not finalize this response or discard the request body yet. */
++	r->connection->keepalive = AP_CONN_CLOSE;
++	r->eos_sent = 1;
++	return DONE;
++}
++
+ static int php_handler(request_rec *r)
+ {
+ 	php_struct * volatile ctx;
+@@ -541,16 +691,34 @@
+ 	apr_bucket *bucket;
+ 	apr_status_t rv;
+ 	request_rec * volatile parent_req = NULL;
++	zend_vm_stack vm_stack;
++	void **vm_stack_top;
++	zend_execute_data *current_execute_data;
++	zend_bool in_execution;
++	zend_op_array *active_op_array;
++	zval **return_value_ptr_ptr;
+ 	TSRMLS_FETCH();
+ 
+ #define PHPAP_INI_OFF php_apache_ini_dtor(r, parent_req TSRMLS_CC);
+ 
+ 	conf = ap_get_module_config(r->per_dir_config, &php5_module);
+ 
+-	/* apply_config() needs r in some cases, so allocate server_context early */
+-	ctx = SG(server_context);
+-	if (ctx == NULL || (ctx && ctx->request_processed && !strcmp(r->protocol, "INCLUDED"))) {
+-normal:
++	ctx = php_apache_active_request;
++	if (ctx) {
++		if (!php_apache_is_php_handler(r)
++				&& (!r->handler || strcmp(r->handler, "text/html")
++					|| !(r->finfo.protection & APR_UEXECUTE))) {
++			return DECLINED;
++		}
++		if (php_apache_request_interrupted(ctx) || ctx->bailout
++				|| ctx->state == PHP_APACHE_STARTING || !EG(active)
++				|| !php_apache_is_include(r, ctx)) {
++			return php_apache_defer_request(r, ctx);
++		}
++	}
++
++	/* apply_config() needs r in some cases. */
++	if (ctx == NULL) {
+ 		ctx = SG(server_context) = apr_pcalloc(r->pool, sizeof(*ctx));
+ 		/* register a cleanup so we clear out the SG(server_context)
+ 		 * after each request. Note: We pass in the pointer to the
+@@ -558,6 +726,7 @@
+ 		 */
+ 		apr_pool_cleanup_register(r->pool, (void *)&SG(server_context), php_server_context_cleanup, apr_pool_cleanup_null);
+ 		ctx->r = r;
++		ctx->request = r;
+ 		ctx = NULL; /* May look weird to null it here, but it is to catch the right case in the first_try later on */
+ 	} else {
+ 		parent_req = ctx->r;
+@@ -565,9 +734,9 @@
+ 	}
+ 	apply_config(conf);
+ 
+-	if (strcmp(r->handler, PHP_MAGIC_TYPE) && strcmp(r->handler, PHP_SOURCE_MAGIC_TYPE) && strcmp(r->handler, PHP_SCRIPT)) {
++	if (!php_apache_is_php_handler(r)) {
+ 		/* Check for xbithack in this case. */
+-		if (!AP2(xbithack) || strcmp(r->handler, "text/html") || !(r->finfo.protection & APR_UEXECUTE)) {
++		if (!AP2(xbithack) || !r->handler || strcmp(r->handler, "text/html") || !(r->finfo.protection & APR_UEXECUTE)) {
+ 			PHPAP_INI_OFF;
+ 			return DECLINED;
+ 		}
+@@ -608,39 +777,40 @@
+ 		ap_add_cgi_vars(r);
+ 	}
+ 
+-zend_first_try {
++if (ctx == NULL) {
++	EG(bailout) = NULL;
++}
++/* Only an include runs inside an active executor. */
++vm_stack = EG(argument_stack);
++vm_stack_top = parent_req ? vm_stack->top : NULL;
++current_execute_data = EG(current_execute_data);
++in_execution = EG(in_execution);
++active_op_array = EG(active_op_array);
++return_value_ptr_ptr = EG(return_value_ptr_ptr);
++zend_try {
+ 
+ 	if (ctx == NULL) {
++		request_rec *response = r;
++
++		while (response->main) {
++			response = response->main;
++		}
+ 		brigade = apr_brigade_create(r->pool, r->connection->bucket_alloc);
+ 		ctx = SG(server_context);
+ 		ctx->brigade = brigade;
++		ctx->response_started = response->sent_bodyct || response->eos_sent;
++		ctx->response_filter = ap_add_output_filter_handle(
++			php_response_filter_handle, ctx, response, response->connection);
++		ctx->request_error_filter = ap_add_output_filter_handle(
++			php_request_error_filter_handle, ctx, r, r->connection);
+ 
+-		if (php_apache_request_ctor(r, ctx TSRMLS_CC)!=SUCCESS) {
++		php_apache_active_request = ctx;
++		if (php_apache_request_ctor(r, ctx TSRMLS_CC) != SUCCESS
++				|| php_apache_request_interrupted(ctx)) {
+ 			zend_bailout();
+ 		}
++		ctx->state = PHP_APACHE_RUNNING;
+ 	} else {
+-		if (!parent_req) {
+-			parent_req = ctx->r;
+-		}
+-		if (parent_req && parent_req->handler &&
+-				strcmp(parent_req->handler, PHP_MAGIC_TYPE) &&
+-				strcmp(parent_req->handler, PHP_SOURCE_MAGIC_TYPE) &&
+-				strcmp(parent_req->handler, PHP_SCRIPT)) {
+-			if (php_apache_request_ctor(r, ctx TSRMLS_CC)!=SUCCESS) {
+-				zend_bailout();
+-			}
+-		}
+-
+-		/*
+-		 * check if coming due to ErrorDocument
+-		 * We make a special exception of 413 (Invalid POST request) as the invalidity of the request occurs
+-		 * during processing of the request by PHP during POST processing. Therefor we need to re-use the exiting
+-		 * PHP instance to handle the request rather then creating a new one.
+-		*/
+-		if (parent_req && parent_req->status != HTTP_OK && parent_req->status != 413 && strcmp(r->protocol, "INCLUDED")) {
+-			parent_req = NULL;
+-			goto normal;
+-		}
+ 		ctx->r = r;
+ 		brigade = ctx->brigade;
+ 	}
+@@ -673,12 +843,59 @@
+ 			apr_psprintf(ctx->r->pool, "%" APR_SIZE_T_FMT, zend_memory_peak_usage(1 TSRMLS_CC)));
+ 	}
+ 
++} zend_catch {
++	if (parent_req && (EG(argument_stack) != vm_stack || vm_stack->top != vm_stack_top)) {
++		/* The request cannot continue after a bailout in a running include. */
++		ctx->bailout = 1;
++	} else if (parent_req) {
++		/* The including script continues, so restore what the bailout has reset. */
++		EG(current_execute_data) = current_execute_data;
++		EG(in_execution) = in_execution;
++		/* zend_execute_scripts() restores these only when it returns */
++		EG(active_op_array) = active_op_array;
++		EG(return_value_ptr_ptr) = return_value_ptr_ptr;
++	}
+ } zend_end_try();
+ 
+ 	if (!parent_req) {
+ 		php_apache_request_dtor(r TSRMLS_CC);
+-		ctx->request_processed = 1;
++		php_apache_active_request = NULL;
++		ap_remove_output_filter(ctx->request_error_filter);
++		ap_remove_output_filter(ctx->response_filter);
+ 		apr_brigade_cleanup(brigade);
++		if (ctx->deferred_request) {
++			request_rec *deferred = ctx->deferred_request;
++			request_rec *prev;
++			const char *handler = deferred->handler;
++			int status;
++
++			ap_remove_output_filter(ctx->deferred_filter);
++			deferred->connection->keepalive = ctx->deferred_keepalive;
++			for (prev = deferred; prev; prev = prev->prev) {
++				prev->eos_sent = 0;
++			}
++			apr_pool_cleanup_run(r->pool, (void *)&SG(server_context), php_server_context_cleanup);
++			/* Its filters were already inserted and initialized. */
++			deferred->handler = ctx->deferred_handler;
++			status = ap_run_handler(deferred);
++			deferred->handler = handler;
++			/* ap_die() finalizes the request for OK only since Apache 2.4.16. */
++			if (status == OK || status == DONE) {
++				ap_finalize_request_protocol(deferred);
++			} else {
++				ap_die(status == DECLINED ? HTTP_INTERNAL_SERVER_ERROR : status, deferred);
++			}
++			return DONE;
++		}
++		if (ctx->request_error) {
++			/* Run Apache error handling after PHP shutdown. */
++			apr_pool_cleanup_run(r->pool, (void *)&SG(server_context), php_server_context_cleanup);
++			return ctx->request_error;
++		}
++		if (ctx->response_finished) {
++			apr_pool_cleanup_run(r->pool, (void *)&SG(server_context), php_server_context_cleanup);
++			return OK;
++		}
+ 		bucket = apr_bucket_eos_create(r->connection->bucket_alloc);
+ 		APR_BRIGADE_INSERT_TAIL(brigade, bucket);
+ 
+@@ -704,6 +921,12 @@
+ 
+ void php_ap2_register_hook(apr_pool_t *p)
+ {
++	php_response_filter_handle = ap_register_output_filter(
++		"PHP_RESPONSE", php_apache_response_filter, NULL, AP_FTYPE_PROTOCOL + 1);
++	php_deferred_request_filter_handle = ap_register_output_filter(
++		"PHP_DEFERRED_REQUEST", php_deferred_request_filter, NULL, AP_FTYPE_RESOURCE - 1);
++	php_request_error_filter_handle = ap_register_output_filter(
++		"PHP_REQUEST_ERROR", php_apache_request_error_filter, NULL, AP_FTYPE_RESOURCE - 1);
+ 	ap_hook_pre_config(php_pre_config, NULL, NULL, APR_HOOK_MIDDLE);
+ 	ap_hook_post_config(php_apache_server_startup, NULL, NULL, APR_HOOK_MIDDLE);
+ 	ap_hook_handler(php_handler, NULL, NULL, APR_HOOK_MIDDLE);
+diff --git a/sapi/cli/tests/bug44564.phpt b/sapi/cli/tests/bug44564.phpt
+--- a/sapi/cli/tests/bug44564.phpt
++++ b/sapi/cli/tests/bug44564.phpt
+@@ -16,7 +16,7 @@
+ 
+ ?>
+ --EXPECT--
+-string(13) "f\{o\}\<€\>"
++string(15) "f\{o\}\<€''\>"
+ string(10) "'f~|;*Þ?'"
+-string(13) "\?€®đæ\?"
++string(15) "\?€®đæ''\?"
+ string(10) "'aŊł€'"
+diff --git a/sapi/fpm/status.html.in b/sapi/fpm/status.html.in
+--- a/sapi/fpm/status.html.in
++++ b/sapi/fpm/status.html.in
+@@ -284,7 +284,11 @@
+ 				try {
+ 					json = JSON.parse(txt);
+ 				} catch (e) {
+-					doc_status.innerHTML =  "Error while parsing json: '" + e + "': <br /><pre>" + txt + "</pre>";
++					var pre = document.createElement("pre");
++					pre.textContent = txt;
++					doc_status.textContent = "Error while parsing json: '" + e + "': ";
++					doc_status.appendChild(document.createElement("br"));
++					doc_status.appendChild(pre);
+ 					return;
+ 				}
+ 
+@@ -301,11 +305,11 @@
+ 					}
+ 					var cell = row.insertCell(row.cells.length);
+ 					cell.className = "e";
+-					cell.innerHTML = key;
++					cell.textContent = key;
+ 
+ 					cell = row.insertCell(row.cells.length);
+ 					cell.className = "v";
+-					cell.innerHTML = value;
++					cell.textContent = value;
+ 				}
+ 
+ 				if (json.processes) {
+@@ -326,52 +330,52 @@
+ 						var c = odd++ % 2 == 0 ? "v" : "w";
+ 						var row = table.insertRow(-1);
+ 						row.className = c;
+-						row.insertCell(-1).innerHTML = proc.pid;
++						row.insertCell(-1).textContent = proc.pid;
+ 						row.cells[row.cells.length - 1].__search_v = proc.pid;
+ 						row.cells[row.cells.length - 1].__search_t = 0;
+ 
+-						row.insertCell(-1).innerHTML = date(proc['start time'] * 1000);;
++						row.insertCell(-1).textContent = date(proc['start time'] * 1000);;
+ 						row.cells[row.cells.length - 1].__search_v = proc['start time'];
+ 						row.cells[row.cells.length - 1].__search_t = 0;
+ 
+-						row.insertCell(-1).innerHTML = time_s(proc['start since']);
++						row.insertCell(-1).textContent = time_s(proc['start since']);
+ 						row.cells[row.cells.length - 1].__search_v = proc['start since'];
+ 						row.cells[row.cells.length - 1].__search_t = 0;
+ 
+-						row.insertCell(-1).innerHTML = proc.requests;
++						row.insertCell(-1).textContent = proc.requests;
+ 						row.cells[row.cells.length - 1].__search_v = proc.requests;
+ 						row.cells[row.cells.length - 1].__search_t = 0;
+ 
+-						row.insertCell(-1).innerHTML = time_u(proc['request duration']);
++						row.insertCell(-1).textContent = time_u(proc['request duration']);
+ 						row.cells[row.cells.length - 1].__search_v = proc['request duration'];
+ 						row.cells[row.cells.length - 1].__search_t = 0;
+ 
+-						row.insertCell(-1).innerHTML = proc['request method'];
++						row.insertCell(-1).textContent = proc['request method'];
+ 						row.cells[row.cells.length - 1].__search_v = proc['request method'];
+ 						row.cells[row.cells.length - 1].__search_t = 1;
+ 
+-						row.insertCell(-1).innerHTML = proc['request uri'];
++						row.insertCell(-1).textContent = proc['request uri'];
+ 						row.cells[row.cells.length - 1].__search_v = proc['request uri'];
+ 						row.cells[row.cells.length - 1].__search_t = 1;
+ 
+-						row.insertCell(-1).innerHTML = proc['content length'];
++						row.insertCell(-1).textContent = proc['content length'];
+ 						row.cells[row.cells.length - 1].__search_v = proc['content length'];
+ 						row.cells[row.cells.length - 1].__search_t = 0;
+ 
+-						row.insertCell(-1).innerHTML = proc.user;
++						row.insertCell(-1).textContent = proc.user;
+ 						row.cells[row.cells.length - 1].__search_v = proc.user;
+ 						row.cells[row.cells.length - 1].__search_t = 1;
+ 
+-						row.insertCell(-1).innerHTML = proc.script;
++						row.insertCell(-1).textContent = proc.script;
+ 						row.cells[row.cells.length - 1].__search_v = proc.script;
+ 						row.cells[row.cells.length - 1].__search_t = 1;
+ 
+ 						if (cpumem) {
+-							row.insertCell(-1).innerHTML = cpu(proc['last request cpu']);
++							row.insertCell(-1).textContent = cpu(proc['last request cpu']);
+ 							row.cells[row.cells.length - 1].__search_v = proc['last request cpu'];
+ 							row.cells[row.cells.length - 1].__search_t = 0;
+ 
+-							row.insertCell(-1).innerHTML = memory(proc['last request memory']);
++							row.insertCell(-1).textContent = memory(proc['last request memory']);
+ 							row.cells[row.cells.length - 1].__search_v = proc['last request memory'];
+ 							row.cells[row.cells.length - 1].__search_t = 0;
+ 						}
+@@ -442,10 +446,10 @@
+ 			function time_u(t) {
+ 				var r = "";
+ 				if (t < 1000) {
+-					return t + '&micro;s'
++					return t + '\u00b5s'
+ 				}
+ 
+-				r = (t % 1000) + '&micro;s';
++				r = (t % 1000) + '\u00b5s';
+ 				t = Math.floor(t / 1000);
+ 				if (t < 1000) {
+ 					return t + 'ms ' + r;
+diff --git a/sapi/fpm/tests/ghsa-626f-5vcj-8h2p-oom.phpt b/sapi/fpm/tests/ghsa-626f-5vcj-8h2p-oom.phpt
+new file mode 100644
+--- /dev/null
++++ b/sapi/fpm/tests/ghsa-626f-5vcj-8h2p-oom.phpt
+@@ -0,0 +1,124 @@
++--TEST--
++FPM: GHSA-626f-5vcj-8h2p - uploaded files are removed when the request startup runs out of memory
++--SKIPIF--
++<?php include "skipif.inc"; ?>
++--FILE--
++<?php
++
++include "include.inc";
++
++function record($type, $content)
++{
++    return pack('CCnnCC', 1, $type, 1, strlen($content), 0, 0) . $content;
++}
++
++function encode_length($length)
++{
++    return $length < 128 ? chr($length) : pack('N', $length | 0x80000000);
++}
++
++function params(array $params)
++{
++    $encoded = '';
++    foreach ($params as $name => $value) {
++        $encoded .= encode_length(strlen($name)) . encode_length(strlen($value)) . $name . $value;
++    }
++    return $encoded;
++}
++
++$logfile = dirname(__FILE__).'/php-fpm.log.tmp';
++$port = 9000+PHP_INT_SIZE;
++$uploadDir = sys_get_temp_dir() . '/fpm-ghsa-626f-5vcj-8h2p';
++@mkdir($uploadDir);
++
++$cfg = <<<EOT
++[global]
++error_log = $logfile
++[unconfined]
++listen = 127.0.0.1:$port
++pm = static
++pm.max_children = 1
++php_admin_value[upload_tmp_dir] = $uploadDir
++php_admin_value[memory_limit] = 8M
++php_admin_value[post_max_size] = 64M
++php_admin_value[upload_max_filesize] = 64M
++php_admin_flag[display_errors] = Off
++php_admin_flag[log_errors] = On
++EOT;
++
++$script = dirname(__FILE__) . '/ghsa-626f-5vcj-8h2p-oom.src.php';
++file_put_contents($script, '<?php echo "script ran\n";');
++
++$fpm = run_fpm($cfg, $tail);
++if (is_resource($fpm)) {
++    fpm_display_log($tail, 2);
++
++    /* A field larger than memory_limit runs the parser out of memory while
++     * php_request_startup() reads the body, after the file part was saved */
++    $body = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f.txt\"\r\n\r\nx\r\n"
++        . "--B\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n"
++        . str_repeat('A', 12 * 1024 * 1024) . "\r\n--B--\r\n";
++
++    $request = record(1, pack('nCxxxxx', 1, 0)) . record(4, params(array(
++        'GATEWAY_INTERFACE' => 'FastCGI/1.0',
++        'REQUEST_METHOD' => 'POST',
++        'SCRIPT_FILENAME' => $script,
++        'SERVER_PROTOCOL' => 'HTTP/1.1',
++        'CONTENT_TYPE' => 'multipart/form-data; boundary=B',
++        'CONTENT_LENGTH' => (string) strlen($body),
++    ))) . record(4, '');
++    foreach (str_split($body, 65535) as $chunk) {
++        $request .= record(5, $chunk);
++    }
++    $request .= record(5, '');
++
++    $socket = fsockopen('127.0.0.1', $port);
++    stream_set_timeout($socket, 5);
++    $written = 0;
++    while ($written < strlen($request)) {
++        /* the worker exits while the body is still being sent */
++        $n = @fwrite($socket, substr($request, $written, 1048576));
++        if (!$n) {
++            break;
++        }
++        $written += $n;
++    }
++    stream_get_contents($socket);
++    fclose($socket);
++
++    /* Wait until the child exits */
++    $exited = false;
++    for ($i = 0; $i < 20 && !$exited; $i++) {
++        $line = fgets($tail);
++        if ($line === false) {
++            break;
++        }
++        $exited = preg_match('/child \d+ exited with code \d+/', $line) === 1;
++    }
++    if (!$exited) {
++        echo "The child did not exit\n";
++    }
++    var_dump(glob($uploadDir . '/*'));
++
++    proc_terminate($fpm);
++    stream_get_contents($tail);
++    fclose($tail);
++    proc_close($fpm);
++}
++
++?>
++--EXPECTF--
++[%d-%s-%d %d:%d:%d] NOTICE: fpm is running, pid %d
++[%d-%s-%d %d:%d:%d] NOTICE: ready to handle connections
++array(0) {
++}
++--CLEAN--
++<?php
++    @unlink(dirname(__FILE__).'/php-fpm.log.tmp');
++    @unlink(dirname(__FILE__).'/ghsa-626f-5vcj-8h2p-oom.src.php');
++    $uploadDir = sys_get_temp_dir() . '/fpm-ghsa-626f-5vcj-8h2p';
++    foreach (glob($uploadDir . '/*') as $file) {
++        unlink($file);
++    }
++    @rmdir($uploadDir);
++?>
+diff --git a/tests/basic/GHSA-626f-5vcj-8h2p.phpt b/tests/basic/GHSA-626f-5vcj-8h2p.phpt
+new file mode 100644
+--- /dev/null
++++ b/tests/basic/GHSA-626f-5vcj-8h2p.phpt
+@@ -0,0 +1,38 @@
++--TEST--
++GHSA-626f-5vcj-8h2p: uploaded files are removed when the request startup runs out of memory
++--SKIPIF--
++<?php require dirname(__FILE__) . "/oom_rfc1867_skipif.inc"; ?>
++--FILE--
++<?php
++require dirname(__FILE__) . '/oom_rfc1867.inc';
++
++function ghsa_626f_body($fh)
++{
++    oom_rfc1867_part($fh,
++        "Content-Disposition: form-data; name=\"file\"; filename=\"file.txt\"\r\nContent-Type: text/plain",
++        'x');
++    fwrite($fh, '--' . OOM_RFC1867_BOUNDARY . "\r\n"
++        . "Content-Disposition: form-data; name=\"f\"\r\n\r\n");
++    oom_rfc1867_fill($fh, 6 * 1024 * 1024, 'x');
++    fwrite($fh, "\r\n");
++}
++
++$dir = sys_get_temp_dir() . '/GHSA-626f-5vcj-8h2p';
++@mkdir($dir);
++
++oom_rfc1867_request('ghsa_626f_body', '8M', array('upload_tmp_dir=' . $dir));
++
++var_dump(glob($dir . '/*'));
++?>
++--CLEAN--
++<?php
++$dir = sys_get_temp_dir() . '/GHSA-626f-5vcj-8h2p';
++foreach (glob($dir . '/*') as $file) {
++    unlink($file);
++}
++@rmdir($dir);
++?>
++--EXPECTF--
++%AFatal error: Allowed memory size of 8388608 bytes exhausted %S(tried to allocate %d bytes) in Unknown on line 0
++array(0) {
++}
+diff --git a/tests/basic/oom_rfc1867.inc b/tests/basic/oom_rfc1867.inc
+new file mode 100644
+--- /dev/null
++++ b/tests/basic/oom_rfc1867.inc
+@@ -0,0 +1,88 @@
++<?php
++
++/* Helpers for the GHSA-626f-5vcj-8h2p test.
++ *
++ * The test posts a multipart/form-data body to php-cgi with a small
++ * memory_limit and every input limit raised, so that only the memory limit
++ * bounds what the parser accumulates. */
++
++const OOM_RFC1867_BOUNDARY = '---------------------------12345';
++
++function oom_rfc1867_part($fh, $headers, $body)
++{
++    fwrite($fh, '--' . OOM_RFC1867_BOUNDARY . "\r\n" . $headers . "\r\n\r\n" . $body . "\r\n");
++}
++
++/* Writes $bytes bytes of $char, a chunk at a time, so the test itself doesn't
++ * need a multi-megabyte string in memory. */
++function oom_rfc1867_fill($fh, $bytes, $char = 'A')
++{
++    while ($bytes > 0) {
++        $chunk = min($bytes, 1024 * 1024);
++        fwrite($fh, str_repeat($char, $chunk));
++        $bytes -= $chunk;
++    }
++}
++
++/* Calls $writeBody() to write the body parts, appends the closing boundary,
++ * posts the result and prints what php-cgi reported.
++ *
++ * $extraIni is passed as additional -d options. */
++function oom_rfc1867_request($writeBody, $memoryLimit = '8M', array $extraIni = array(), $target = null)
++{
++    $bodyFile = tempnam(sys_get_temp_dir(), 'oom_rfc1867');
++    $fh = fopen($bodyFile, 'wb');
++    call_user_func($writeBody, $fh);
++    fwrite($fh, '--' . OOM_RFC1867_BOUNDARY . "--\r\n");
++    fclose($fh);
++
++    $cmd = array(
++        getenv('TEST_PHP_CGI_EXECUTABLE'),
++        '-C',
++        '-n',
++        '-d', 'memory_limit=' . $memoryLimit,
++        '-d', 'post_max_size=1G',
++        '-d', 'upload_max_filesize=1G',
++        '-d', 'max_input_vars=10000000',
++        '-d', 'max_file_uploads=1000000',
++        '-d', 'max_multipart_body_parts=10000000',
++        '-d', 'max_input_time=-1',
++        '-d', 'html_errors=0',
++        '-d', 'display_startup_errors=1',
++    );
++
++    foreach ($extraIni as $ini) {
++        $cmd[] = '-d';
++        $cmd[] = $ini;
++    }
++
++    $env = array_merge($_ENV, array(
++        'REDIRECT_STATUS' => '1',
++        'CONTENT_TYPE' => 'multipart/form-data; boundary=' . OOM_RFC1867_BOUNDARY,
++        'CONTENT_LENGTH' => filesize($bodyFile),
++        'REQUEST_METHOD' => 'POST',
++        'SCRIPT_FILENAME' => $target !== null ? $target : dirname(__FILE__) . '/oom_rfc1867_target.inc',
++    ));
++
++    $spec = array(
++        0 => array('file', $bodyFile, 'r'),
++        1 => array('pipe', 'w'),
++        2 => array('pipe', 'w'),
++    );
++
++    $pipes = array();
++    $handle = proc_open('exec ' . implode(' ', array_map('escapeshellarg', $cmd)), $spec, $pipes, getcwd(), $env);
++    $out = stream_get_contents($pipes[1]);
++    $err = stream_get_contents($pipes[2]);
++    fclose($pipes[1]);
++    fclose($pipes[2]);
++    proc_close($handle);
++    unlink($bodyFile);
++
++    /* Drop the CGI headers, keep the body. */
++    $out = preg_replace("/^.*?\r\n\r\n/s", '', $out);
++    echo trim(str_replace("\r\n", "\n", $out)), "\n";
++    if ($err !== '') {
++        echo 'stderr: ', trim($err), "\n";
++    }
++}
+diff --git a/tests/basic/oom_rfc1867_skipif.inc b/tests/basic/oom_rfc1867_skipif.inc
+new file mode 100644
+--- /dev/null
++++ b/tests/basic/oom_rfc1867_skipif.inc
+@@ -0,0 +1,7 @@
++<?php
++if (!getenv('TEST_PHP_CGI_EXECUTABLE')) {
++    die("skip php-cgi not available");
++}
++if (substr(PHP_OS, 0, 3) == 'WIN') {
++    die("skip not for Windows in CI - probably resource issue");
++}
+diff --git a/tests/basic/oom_rfc1867_target.inc b/tests/basic/oom_rfc1867_target.inc
+new file mode 100644
+--- /dev/null
++++ b/tests/basic/oom_rfc1867_target.inc
+@@ -0,0 +1,2 @@
++<?php
++printf("post=%d files=%d\n", count($_POST), count($_FILES));
