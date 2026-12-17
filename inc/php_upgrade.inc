@@ -1479,6 +1479,10 @@ fi
 
 sar_call
 
+# strip extensions before PHP-FPM restarts onto the new build: stripping after
+# the restart left the running php-fpm mapping "(deleted)" pre-strip copies
+strip_php_extensions
+
     if [[ "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9' ]] && [[ "$SWITCH_PHPFPM_SYSTEMD" = [yY] && -f "/usr/local/src/centminmod/tools/php-systemd.sh" && ! -f /usr/lib/systemd/system/php-fpm.service ]]; then
       /usr/local/src/centminmod/tools/php-systemd.sh fpm-systemd
         if [ ! -f /etc/systemd/system/php-fpm.service.d/failure-restart.conf ]; then
@@ -1617,7 +1621,6 @@ if [[ "$PHPMUVER" = '5.6' && -f "${CONFIGSCANDIR}/timezonedb.ini" ]]; then
         cmservice php-fpm restart >/dev/null 2>&1
     fi
 fi
-    strip_php_extensions
     if [[ "$PHP_SECURED" = [yY] ]]; then
         echo "***************************************************"
         checksec_phpext
