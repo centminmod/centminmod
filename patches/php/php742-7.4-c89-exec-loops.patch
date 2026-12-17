@@ -1,0 +1,47 @@
+From: Centmin Mod own fix for php742-from-8.2.37-to-7.4.patch
+Subject: [PATCH] GHSA-8w5p-3fr7-83xp, GHSA-m3cg-vcm6-v2vc: build the shell escaping backport with GCC before 5, PHP 7.4
+
+The 17 December 2026 PHP 7.4 backports (php742-from-8.2.37-to-7.4.patch, part
+"Fix GHSA-8w5p-3fr7-83xp, GHSA-m3cg-vcm6-v2vc: multibyte shell escaping") add two
+helpers to ext/standard/exec.c that declare their loop counter in the for
+statement. PHP 7.4.33's configure does not ask for C99, and GCC before 5
+defaults to gnu89, so a build with the system GCC on CentOS 6 (4.4.7) or
+CentOS 7 (4.8.5) stops with "'for' loop initial declarations are only allowed
+in C99 mode". Centmin Mod normally builds PHP 7.4 there with devtoolset GCC,
+which is not affected; this fix covers a server without devtoolset.
+
+Apply after php742-from-8.2.37-to-7.4.patch. No change in behaviour.
+Changes:
+- ext/standard/exec.c: php_escape_shell_mb_has_syntax() and
+  php_escape_shell_mb_is_bogus() declare their loop counter before the loop.
+Not changed:
+- The size_t loop in the PHP_WIN32 branch of the same file: Linux does not
+  build it.
+- PHP 8.0 and 8.1: their configure calls AC_PROG_CC_C99, which asks the
+  compiler for C99 mode, so their copies of these loops are left as they are.
+---
+diff --git a/ext/standard/exec.c b/ext/standard/exec.c
+--- a/ext/standard/exec.c
++++ b/ext/standard/exec.c
+@@ -284,7 +284,9 @@
+ /* Check whether a multibyte character has a byte that the shell can read as syntax. */
+ static zend_bool php_escape_shell_mb_has_syntax(const char *s, int len)
+ {
+-	for (int i = 0; i < len; i++) {
++	int i;
++
++	for (i = 0; i < len; i++) {
+ 		if ((unsigned char) s[i] < 0x80 && !ZEND_IS_DIGIT(s[i])) {
+ 			return 1;
+ 		}
+@@ -295,7 +297,9 @@
+ /* No multibyte encoding has trail bytes below 0x30, but BSD libc accepts any trail byte for GBK, Big5, Shift_JIS and EUC. */
+ static zend_bool php_escape_shell_mb_is_bogus(const char *s, int len)
+ {
+-	for (int i = 1; i < len; i++) {
++	int i;
++
++	for (i = 1; i < len; i++) {
+ 		unsigned char c = (unsigned char) s[i];
+ 
+ 		/* Longer characters have no ASCII bytes other than digits either. */
