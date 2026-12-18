@@ -757,6 +757,15 @@ php_patches() {
         dos2unix php5640-own-8.2.37-to-5.6.patch
         patch -p1 < php5640-own-8.2.37-to-5.6.patch
       fi
+      if [ ! -f php5640-cve-2026-109618.patch ]; then
+        echo
+        echo "patching PHP 5.6 for bug #cve-2026-109618"
+        echo "https://github.com/php/php-src/security/advisories/GHSA-w8hw-w9fx-j79w"
+        echo
+        cp -a $CUR_DIR/patches/php/php5640-cve-2026-109618.patch php5640-cve-2026-109618.patch
+        dos2unix php5640-cve-2026-109618.patch
+        patch -p1 < php5640-cve-2026-109618.patch
+      fi
     fi
 
     if [[ "$PHPVER_ID" = '70213' || "$PHPVER_ID" = '70125' ]]; then
