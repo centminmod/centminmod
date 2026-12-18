@@ -1486,9 +1486,9 @@ aws_lc_build() (
 # AWS_LC_RPM_REVOKED is used; with none, AWS-LC builds from source. Add lines
 # only after the RPMs are uploaded.
 AWS_LC_RPMS='
-5.16.0-1 el8 6da64971631ee1c08b00ddac115f2bd5bdcca9d970b63f7c9c39e237b45b4989
-5.16.0-1 el9 cdf1f2a0549ef940049f2d2672f69ffa511d168c85fc6cce1a4198cbdab7a0b4
-5.16.0-1 el10 1d30656cbc0bee3d65e92aa49a69556df6a2d722ad76bcb8de5a17bfb02ad459
+5.18.0-1 el8 b2198be5dc457891c533fe3c3c62bee79fabd5fa6f32704208c02533ae32ce90
+5.18.0-1 el9 1ebe1d80cf85926bdcd3f97a77b827f884e3bcdf75352a98f0bf98445a35b0c1
+5.18.0-1 el10 f95ea5920d40ec5f909f12d2750da3f44eda6fae06cb7b6808b22b0eec3661bb
 '
 # Withdrawn RPMs as <version>-<release>.el<N> (5.16.0-1.el10): never installed,
 # and replaced when found installed. Only ever add lines.
