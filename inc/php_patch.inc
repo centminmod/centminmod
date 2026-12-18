@@ -881,6 +881,10 @@ php_patches() {
               rm "$temp_file"
             fi
           fi
+        elif [[ ! -f "php7033-${bugid}.patch" ]]; then
+          echo
+          echo "Patching failed for bug #${bugid}"
+          echo "Patch file not found: $CUR_DIR/patches/php/php7033-${bugid}.patch"
         else
           echo "php7033-${bugid}.patch patch file already applied"
         fi
@@ -939,6 +943,10 @@ php_patches() {
               rm "$temp_file"
             fi
           fi
+        elif [[ ! -f "php7133-${bugid}.patch" ]]; then
+          echo
+          echo "Patching failed for bug #${bugid}"
+          echo "Patch file not found: $CUR_DIR/patches/php/php7133-${bugid}.patch"
         else
           echo "php7133-${bugid}.patch patch file already applied"
         fi
@@ -1025,6 +1033,10 @@ php_patches() {
               rm "$temp_file"
             fi
           fi
+        elif [[ ! -f "php7234-${bugid}.patch" ]]; then
+          echo
+          echo "Patching failed for bug #${bugid}"
+          echo "Patch file not found: $CUR_DIR/patches/php/php7234-${bugid}.patch"
         else
           echo "php7234-${bugid}.patch patch file already applied"
         fi
@@ -1102,6 +1114,10 @@ php_patches() {
             # Remove the temporary file
             rm "$temp_file"
           fi
+        elif [[ ! -f "php7331-${bugid}.patch" ]]; then
+          echo
+          echo "Patching failed for bug #${bugid}"
+          echo "Patch file not found: $CUR_DIR/patches/php/php7331-${bugid}.patch"
         else
           echo "php7331-${bugid}.patch patch file already applied"
         fi
@@ -1208,6 +1224,10 @@ php_patches() {
                   # Remove the temporary file
                   rm "$temp_file"
               fi
+          elif [[ ! -f "php742-${bugid}.patch" ]]; then
+            echo
+            echo "Patching failed for bug #${bugid}"
+            echo "Patch file not found: $CUR_DIR/patches/php/php742-${bugid}.patch"
           else
             echo "php742-${bugid}.patch patch file already applied"
           fi
@@ -1265,6 +1285,10 @@ php_patches() {
                   # Remove the temporary file
                   rm "$temp_file"
               fi
+          elif [[ ! -f "php80-${bugid}.patch" ]]; then
+              echo
+              echo "Patching failed for bug #${bugid}"
+              echo "Patch file not found: $CUR_DIR/patches/php/php80-${bugid}.patch"
           else
               echo "php80-${bugid}.patch patch file already applied"
           fi
@@ -1322,8 +1346,73 @@ php_patches() {
                   # Remove the temporary file
                   rm "$temp_file"
               fi
+          elif [[ ! -f "php81-${bugid}.patch" ]]; then
+              echo
+              echo "Patching failed for bug #${bugid}"
+              echo "Patch file not found: $CUR_DIR/patches/php/php81-${bugid}.patch"
           else
               echo "php81-${bugid}.patch patch file already applied"
+          fi
+      done
+  fi
+  if [[ "$PHPVER_ID" -ge '80237' && "$PHPVER_ID" -le '80299' ]]; then
+      # for 8.2.37 and later: PHP 8.2 EOL backports (8.2.37 is the final 8.2 release)
+      phpeighttwo_bugids=''
+
+      for bugid in $phpeighttwo_bugids; do
+          if [[ ! -f "php8237-${bugid}.patch" && -f "$CUR_DIR/patches/php/php8237-${bugid}.patch" ]]; then
+              echo
+              if [[ "$bugid" != 'php-openssl-cert' ]]; then
+                  echo "Patching PHP 8.2.x for bug #${bugid}"
+                  echo "https://bugs.php.net/bug.php?id=${bugid}"
+              fi
+              echo
+
+              # Copy the patch file
+              cp -a $CUR_DIR/patches/php/php8237-${bugid}.patch php8237-${bugid}.patch
+              dos2unix php8237-${bugid}.patch
+
+              # Attempt to apply the patch
+              patch_out=$(patch -p1 < php8237-${bugid}.patch 2>&1)
+              patch_rc=$?
+              printf '%s\n' "$patch_out"
+              if [[ "$patch_rc" -eq 0 ]]; then
+                  echo "Patch applied successfully for bug #${bugid}"
+              elif php_patch_news_only_reject "php8237-${bugid}.patch" "$patch_rc" "$patch_out"; then
+                  echo "NEWS-only reject for bug #${bugid}: code hunks applied, keeping original NEWS"
+                  [[ -f NEWS.orig ]] && mv -f NEWS.orig NEWS
+                  rm -f NEWS.rej
+              else
+                  echo "Patching failed for bug #${bugid}"
+
+                  # Check each target file for .orig and .rej files
+                  # Create a temporary file
+                  temp_file=$(mktemp)
+
+                  # Use grep to find the necessary information and store it in the temporary file
+                  grep -oP '(?<=\+\+\+ )[^\s]+' "php8237-${bugid}.patch" > "$temp_file"
+
+                  # Read from the temporary file
+                  while read -r file; do
+                    # Remove the 'b/' prefix from the filename
+                    file=$(echo "$file" | sed 's/b\///')
+                    # Check if the original and reject files exist
+                    if [[ -f "$file.orig" && -f "$file.rej" ]]; then
+                      echo "Restoring original file: $file"
+                      mv -f "$file.orig" "$file"
+                      rm "$file.rej"
+                    fi
+                  done < "$temp_file"
+
+                  # Remove the temporary file
+                  rm "$temp_file"
+              fi
+          elif [[ ! -f "php8237-${bugid}.patch" ]]; then
+              echo
+              echo "Patching failed for bug #${bugid}"
+              echo "Patch file not found: $CUR_DIR/patches/php/php8237-${bugid}.patch"
+          else
+              echo "php8237-${bugid}.patch patch file already applied"
           fi
       done
   fi
@@ -1362,6 +1451,10 @@ php_patches() {
         else
           echo "Patch applied successfully for bug #${bugid}"
         fi
+      elif [[ ! -f "php8226-${bugid}.patch" ]]; then
+        echo
+        echo "Patching failed for bug #${bugid}"
+        echo "Patch file not found: $CUR_DIR/patches/php/php8226-${bugid}.patch"
       else
         echo "php8226-${bugid}.patch patch file already applied"
       fi
@@ -1402,6 +1495,10 @@ php_patches() {
         else
           echo "Patch applied successfully for bug #${bugid}"
         fi
+      elif [[ ! -f "php8314-${bugid}.patch" ]]; then
+        echo
+        echo "Patching failed for bug #${bugid}"
+        echo "Patch file not found: $CUR_DIR/patches/php/php8314-${bugid}.patch"
       else
         echo "php8314-${bugid}.patch patch file already applied"
       fi
@@ -1442,6 +1539,10 @@ php_patches() {
         else
           echo "Patch applied successfully for bug #${bugid}"
         fi
+      elif [[ ! -f "php841-${bugid}.patch" ]]; then
+        echo
+        echo "Patching failed for bug #${bugid}"
+        echo "Patch file not found: $CUR_DIR/patches/php/php841-${bugid}.patch"
       else
         echo "php841-${bugid}.patch patch file already applied"
       fi
