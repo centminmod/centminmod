@@ -5,15 +5,22 @@ install_libmaxmindb() {
   if [ ! -f /usr/local/nginx-dep/lib/libmaxminddb.so ]; then
     pushd "$DIR_TMP"
     rm -rf libmaxminddb
-    git clone --recursive https://github.com/maxmind/libmaxminddb
+    # a failed clone must leave the caller's pushd/popd stack as it was: an extra
+    # popd here sends the caller's later nginx configure into the wrong directory
+    if ! git clone --recursive https://github.com/maxmind/libmaxminddb; then
+      cecho "libmaxminddb git clone failed, skipping the libmaxminddb install" $boldyellow
+      popd
+      return 1
+    fi
     cd libmaxminddb
     ./bootstrap
     make clean && make distclean
-    pushd t/libtap
-    make clean
-    make$MAKETHREADS
-    make install
-    popd
+    if pushd t/libtap; then
+      make clean
+      make$MAKETHREADS
+      make install
+      popd
+    fi
     CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --prefix=/usr/local/nginx-dep
     make$MAKETHREADS
     make install
