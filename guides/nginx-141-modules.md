@@ -74,10 +74,17 @@ These apply on your next nginx rebuild, with no settings to change:
 | headers-more | 0.40 → 0.41 | Content type matches ignore case and parameters |
 | echo | 0.65 → 0.66 | |
 | ngx_http_redis | 0.4.0-cmm → 0.4.1-cmm | |
-| ModSecurity | git master → pinned releases | libmodsecurity `MODSECURITY_LIBVER='3.0.17'` and connector `MODSECURITY_NGINXVER='1.0.4'`, now from github.com/owasp-modsecurity |
+| ModSecurity | libmodsecurity 3.0.17 → 3.0.18, connector 1.0.4 → 1.0.5 | 3.0.18 fixes 18 security advisories and 1.0.5 fixes 12, including worker crashes and CPU exhaustion. Both are pinned releases from github.com/owasp-modsecurity. Builds before 141.00beta01 used git master |
 | nginx_upstream_check_module | pinned commit | nginx 1.29.6+ gets a patch that fixes a peer lock left held with `hash` and `ip_hash` upstreams |
 
-ModSecurity users should note that connector v1.0.4 runs in nginx's rewrite and preaccess phases. The git master build used before ran in the access phase.
+ModSecurity 3.0.18 and connector 1.0.5 change behaviour you can see. Read the upstream release notes for [libmodsecurity v3.0.18](https://github.com/owasp-modsecurity/ModSecurity/releases/tag/v3.0.18) and [ModSecurity-nginx v1.0.5](https://github.com/owasp-modsecurity/ModSecurity-nginx/releases/tag/v1.0.5) before you rebuild. Centmin Mod adds `modsecurity on` only to the default vhost in `/usr/local/nginx/conf/conf.d/virtual.conf`, so other vhosts change only if you added the directive to them. The changes you are most likely to notice:
+
+- The connector now runs in nginx's access phase, after `limit_req` and `limit_conn`, as the git master builds before 141.00beta01 did. v1.0.4 ran in the rewrite and preaccess phases. ModSecurity no longer inspects a request that nginx answers before the access phase, for example with a `return` in a location.
+- With `modsecurity on`, nginx stops answering range requests. The connector removes the client's `Range` and `If-Range` headers, and nginx sends the full response without `Accept-Ranges`.
+- After an internal redirect into a location with other rules, such as from `try_files`, `index`, `X-Accel-Redirect` or `error_page`, ModSecurity inspects the request again. The audit log then gets two records for it.
+- The connector drops 103 Early Hints responses. Add `modsecurity_early_hints pass;` to forward them as before.
+- Response body rules in phase 4 now run for every response, and request body rules in phase 2 run even when `SecRequestBodyAccess` is off. With `SecRuleEngine On`, CRS rules that never fired on your site can now block requests.
+- An unset `SecRequestBodyLimit` now means 128 MB, an unset `SecResponseBodyLimit` means 512 KB, and the default limit action is `Reject`. Centmin Mod's `/usr/local/nginx/modsec/modsecurity.conf` sets all four, so your limits stay as they are unless you removed those lines.
 
 ## New Modules On by Default
 
@@ -359,7 +366,7 @@ On EL8, EL9 and EL10 the default system OpenSSL means it is skipped. Use JA4 ins
 
   `NGXDYNAMIC_MANUALOVERRIDE='y'` keeps them.
 - **New config templates are copied only when missing.** On the next centmin.sh run, `/usr/local/nginx/conf/mcp_proxy.conf`, `mcp_proxy_http.conf` and empty `aicrawlers/` maps are copied in, and existing files are never overwritten. Your own `botlimit.conf` is not changed: see [AI Crawler Maps](nginx-ai-crawlers.md) for updating it.
-- **ModSecurity moves to the pinned v1.0.4 connector** on the next rebuild (see the phase note above).
+- **ModSecurity moves to libmodsecurity 3.0.18 and connector 1.0.5** on the next rebuild. Read the behaviour changes under Security and Version Updates before you rebuild.
 
 ## Troubleshooting
 

@@ -2228,13 +2228,13 @@
 # ModSecurity Library Version
 # libmodsecurity release tag, inc/mod_security.inc adds the 'v' prefix
 # Reference: https://github.com/owasp-modsecurity/ModSecurity/releases
-#MODSECURITY_LIBVER='3.0.17'
+#MODSECURITY_LIBVER='3.0.18'
 
 # ModSecurity-nginx Connector Version
-# Connector release tag, inc/mod_security.inc adds the 'v' prefix. v1.0.4 hooks the
-# REWRITE/PREACCESS phases; the unreleased master branch moved to the ACCESS phase
+# Connector release tag, inc/mod_security.inc adds the 'v' prefix. v1.0.5 runs in the
+# ACCESS phase, after limit_req/limit_conn; v1.0.4 and older hooked REWRITE/PREACCESS
 # Reference: https://github.com/owasp-modsecurity/ModSecurity-nginx/releases
-#MODSECURITY_NGINXVER='1.0.4'
+#MODSECURITY_NGINXVER='1.0.5'
 
 # Nginx TLS Fingerprint Module
 # SSL/TLS Handshake Fingerprinting Module Integration

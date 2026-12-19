@@ -1,5 +1,5 @@
 modsecurity_install() {
-  local newowaspver=n crs_new crs_old crs_ok crs_f crs_setup modsec_mainconf_ok
+  local newowaspver=n crs_new crs_old crs_ok crs_f crs_setup modsec_mainconf_ok modsec_yajl_opt=''
   if [[ "$NGINX_MODSECURITY" = [yY] && "$DYNAMIC_SUPPORT" = [yY] ]]; then
     MODSEC_INSTALLED=y
     # DEVTOOLSETSEVEN='y'
@@ -356,14 +356,19 @@ modsecurity_install() {
       fi
     fi
    
-    if [[ ! -f /usr/bin/json_verify && ! -f /usr/include/yajl/yajl_common.h ]]; then
-      yum -y install yajl yajl-devel
-    fi
-    if [ ! -f /usr/bin/json_verify ]; then
-      yum -y install yajl
-    fi
-    if [ ! -f /usr/include/yajl/yajl_common.h ]; then
-      yum -y install yajl-devel
+    if [[ "$CENTOS_TEN" -eq 10 ]]; then
+      # EL10 has no yajl packages, build yajl into /usr/local/nginx-dep
+      modsec_yajl_install && modsec_yajl_opt=' --with-yajl=/usr/local/nginx-dep'
+    else
+      if [[ ! -f /usr/bin/json_verify && ! -f /usr/include/yajl/yajl_common.h ]]; then
+        yum -y install yajl yajl-devel
+      fi
+      if [ ! -f /usr/bin/json_verify ]; then
+        yum -y install yajl
+      fi
+      if [ ! -f /usr/include/yajl/yajl_common.h ]; then
+        yum -y install yajl-devel
+      fi
     fi
     if [ ! -f /usr/bin/ssdeep ]; then
       yum -y install ssdeep ssdeep-devel
@@ -388,14 +393,14 @@ modsecurity_install() {
     ./build.sh
     if [[ -f /usr/local/nginx-dep/lib/libmaxminddb.so && "$NGINX_MODSECURITY_MAXMIND" = [yY] ]]; then
       export PKG_CONFIG_PATH=/usr/lib64/pkgconfig:/usr/share/pkgconfig:/usr/local/nginx-dep/lib/pkgconfig
-      ./configure --prefix=/usr/local/nginx-dep
+      ./configure --prefix=/usr/local/nginx-dep${modsec_yajl_opt}
       # ./configure --prefix=/usr/local/nginx-dep --with-maxmind=/usr/local/nginx-dep
     elif [[ -f /usr/local/nginx-dep/lib/libmaxminddb.so && "$NGINX_MODSECURITY_MAXMIND" = [nN] ]]; then
       export PKG_CONFIG_PATH=/usr/lib64/pkgconfig:/usr/share/pkgconfig:/usr/local/nginx-dep/lib/pkgconfig
-      ./configure --prefix=/usr/local/nginx-dep --without-maxmind
+      ./configure --prefix=/usr/local/nginx-dep --without-maxmind${modsec_yajl_opt}
     else
       export PKG_CONFIG_PATH=/usr/lib64/pkgconfig:/usr/share/pkgconfig:/usr/local/nginx-dep/lib/pkgconfig
-      ./configure --prefix=/usr/local/nginx-dep
+      ./configure --prefix=/usr/local/nginx-dep${modsec_yajl_opt}
     fi
     make${MAKETHREADS}
     make install
@@ -407,8 +412,8 @@ modsecurity_install() {
         echo "setup MODSEC_OPT"
         pushd "$DIR_TMP"
         rm -rf ModSecurity-nginx
-        # v1.0.4 hooks REWRITE/PREACCESS phases, the unreleased master branch
-        # moved to the ACCESS phase
+        # v1.0.5 runs in the ACCESS phase, after limit_req/limit_conn; v1.0.4
+        # and older hooked the REWRITE/PREACCESS phases
         git clone --depth 1 -b "v${MODSECURITY_NGINXVER}" https://github.com/owasp-modsecurity/ModSecurity-nginx.git
         ls -lah "${DIR_TMP}/ModSecurity-nginx"
         if [ -d "${DIR_TMP}/ModSecurity-nginx" ]; then
@@ -561,6 +566,51 @@ EOF
       sed -i 's|^    modsecurity_rules_file \/usr\/local\/nginx\/modsec\/main.conf;|    #modsecurity_rules_file \/usr\/local\/nginx\/modsec\/main.conf;|g' /usr/local/nginx/conf/conf.d/virtual.conf
     fi
   fi
+}
+
+modsec_yajl_install() {
+  # libmodsecurity 3.0.18+ built without YAJL sets REQBODY_ERROR for every JSON request
+  # body, so rule 200002 rejects it with SecRuleEngine On. Build yajl 2.1.0, the last
+  # upstream release, with patches/yajl/ (CVE-2017-16516, CVE-2022-24795,
+  # CVE-2023-33460, CMake 4) into /usr/local/nginx-dep
+  local yajl_ver='2.1.0'
+  local yajl_sha256='3fb73364a5a30efe615046d07e6db9d09fd2b41c763c5f7d3bfb121cd5c5ac5a'
+  local yajl_tgz="yajl-${yajl_ver}.tar.gz"
+  local yajl_patch yajl_ok=y
+  pushd "$DIR_TMP" >/dev/null || return 1
+  # reuse a downloaded tarball only when its sha256 matches
+  if ! echo "${yajl_sha256}  ${yajl_tgz}" | sha256sum -c --status - 2>/dev/null; then
+    rm -f "$yajl_tgz"
+    wget -4 -O "$yajl_tgz" "https://github.com/lloyd/yajl/archive/refs/tags/${yajl_ver}.tar.gz"
+  fi
+  if ! echo "${yajl_sha256}  ${yajl_tgz}" | sha256sum -c --status - 2>/dev/null; then
+    rm -f "$yajl_tgz"
+    yajl_ok=n
+  else
+    rm -rf "yajl-${yajl_ver}"
+    if tar xzf "$yajl_tgz" && cd "yajl-${yajl_ver}"; then
+      for yajl_patch in "${CUR_DIR}/patches/yajl/yajl-${yajl_ver}-"*.patch; do
+        patch -p1 < "$yajl_patch" || { yajl_ok=n; break; }
+      done
+      if [[ "$yajl_ok" = y ]]; then
+        mkdir build && cd build &&
+        cmake -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_FLAGS="-fstack-protector-strong -D_FORTIFY_SOURCE=2" \
+        -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,relro,-z,now" \
+        -DCMAKE_INSTALL_PREFIX=/usr/local/nginx-dep \
+        -DCMAKE_INSTALL_RPATH=/usr/local/nginx-dep/lib \
+        .. && make${MAKETHREADS} && make install || yajl_ok=n
+      fi
+    else
+      yajl_ok=n
+    fi
+  fi
+  popd >/dev/null
+  if [[ "$yajl_ok" = y && -f /usr/local/nginx-dep/include/yajl/yajl_parse.h && -f /usr/local/nginx-dep/lib/libyajl.so ]]; then
+    return 0
+  fi
+  cecho "yajl ${yajl_ver} download, checksum or build failed: libmodsecurity is built without JSON support and rejects JSON request bodies with SecRuleEngine On" $boldyellow
+  return 1
 }
 
 modsec_virtualconf() {
