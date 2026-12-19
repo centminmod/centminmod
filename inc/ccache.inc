@@ -228,8 +228,9 @@ if [ "$CCACHEINSTALL" == 'y' ]; then
       fi
       ccache -M $CCACHESIZE
     fi
-  elif [[ "$CCACHE_YUM_INSTALL" != 'y' ]]; then
-    # Original source compilation method for CentOS 7 or when CCACHE_YUM_INSTALL='n'
+  elif [[ "$CCACHE_YUM_INSTALL" != 'y' ]] || [[ "$CENTOS_EIGHT" != '8' && "$CENTOS_NINE" != '9' && "$CENTOS_TEN" != '10' ]]; then
+    # Original source compilation method for CentOS 6/7 or when CCACHE_YUM_INSTALL='n'.
+    # CentOS 6/7 always take it: the EPEL route above is EL8+ only.
     if [ -f /usr/bin/ccache ]; then
       OLDERCM_INSTALL=y
     fi
