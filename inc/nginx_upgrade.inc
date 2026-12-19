@@ -239,6 +239,26 @@ nginx_upgrade_failed() {
     return 0
 }
 
+# Remove old nginx, OpenSSL, LibreSSL and PCRE source tarballs and directories
+# from $DIR_TMP, keeping the versions this build uses. Only names with a version
+# number after the prefix are touched (not openssl-quic-nginx, openssl-tls1.3,
+# pcre2-*, freenginx-* or Angie), and an empty version variable keeps its family.
+nginx_source_cleanup() {
+    local entry name
+    [[ -n "$DIR_TMP" && -d "$DIR_TMP" && -n "$ngver" ]] || return 0
+    for entry in "$DIR_TMP"/nginx-1.* "$DIR_TMP"/openssl-[0-9]* "$DIR_TMP"/libressl-[0-9]* "$DIR_TMP"/pcre-[0-9]*; do
+        [[ -e "$entry" || -L "$entry" ]] || continue
+        name=${entry##*/}
+        case "$name" in
+            "nginx-${ngver}"|"nginx-${ngver}".*) continue ;;
+            "openssl-${OPENSSL_VERSION}"*|"libressl-${LIBRESSL_VERSION}"*) continue ;;
+            "pcre-${PCRE_VERSION}"*|"pcre-${NGINX_PCREVER:-$PCRE_VERSION}"*) continue ;;
+        esac
+        echo "removing old source: $entry"
+        rm -rf -- "$entry"
+    done
+}
+
 pcre_check_nginx(){
     # checks for $NGINX_PCRE_TWO='y'
     {
@@ -1678,14 +1698,9 @@ if [[ "$NGINX_STICKY" = [yY] ]]; then
     fi
 fi
 
-# clean up /svr-setup downloads directory of older PHP source tarball/directories
-for pattern in "nginx-1*" "ngx_pagespeed*" "incubator-pagespeed-ngx*" "libressl*" "openssl*" "pcre-*"; do
-  latest_version=$(ls -v "$DIR_TMP"/"$pattern" 2>/dev/null | tail -n 1)
-  if [ -n "$latest_version" ]; then
-    find "$DIR_TMP" -maxdepth 1 \( -name "$pattern" ! -name "$latest_version" \) -print
-    find "$DIR_TMP" -maxdepth 1 \( -name "$pattern" ! -name "$latest_version" \) -exec rm -rf {} \;
-  fi
-done
+# clean up /svr-setup downloads directory of older nginx, OpenSSL, LibreSSL
+# and PCRE source tarballs/directories
+nginx_source_cleanup
 
 # nginx upgrade logs older than 90 days will be gzip compressed to save space 
 # & older logs than 120 days deleted
