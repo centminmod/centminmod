@@ -285,14 +285,15 @@ tee() { [[ "$FAILPHASE" != patch-tee ]] || { command cat >/dev/null; return 7; }
 print('PASS: actual PHP patch copy/conversion/application/tee failures propagate and failed markers clear')
 
 # Exercise an existing restoration branch without running a real patch or GNU grep.
+# A listed patch file that is missing stops the build, so stage the real 7.0 set.
 setup = '''
 CUR_DIR="$DIR_TMP/patchrepo"; PHP_PATCH=y; PHPMUVER=7.0; PHPVER_ID=70033
-mkdir -p "$CUR_DIR/patches/php"; echo fixture > "$CUR_DIR/patches/php/php7033-78862.patch"
+mkdir -p "$CUR_DIR/patches/php"; command cp "''' + str(REPO / 'patches/php') + '''"/php7033-*.patch "$CUR_DIR/patches/php/"
 cd "$DIR_TMP"; patch() { event patch-apply; return 7; }; dos2unix() { :; }
 grep() { [[ "$1" != -oP ]] || return 0; command grep "$@"; }; rm() { command rm "$@"; }
 '''
-result, events, _ = run(body=PATCHES + '\nphp_patches; status=$?; [[ ! -f php7033-78862.patch ]] || exit 9; exit "$status"\n', setup=setup)
-assert result.returncode != 0 and 'patch-apply' in events, (events, result.stderr)
+result, events, _ = run(body=PATCHES + '\nphp_patches; status=$?; ! compgen -G "php7033-*.patch" >/dev/null || exit 9; exit "$status"\n', setup=setup)
+assert result.returncode == 1 and 'patch-apply' in events, (result.returncode, events, result.stderr)
 print('PASS: actual PHP patch restoration path returns failure and clears its marker')
 
 IGBINARY = (REPO / 'inc/igbinary.inc').read_text()
