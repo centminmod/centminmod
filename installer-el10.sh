@@ -15,6 +15,33 @@ set -o pipefail
 # aborts the installer.
 trap '_rc=$?; _jobs=$(jobs -p); [ -n "$_jobs" ] && kill $_jobs 2>/dev/null; exit $_rc' INT TERM
 #######################################################
+# No new installs on CentOS 6/7 (EL6/EL7), checked before anything else runs:
+# the locale and CA certificate fixes below already call yum on EL7. Existing
+# CentOS 6/7 servers are not affected; this file only does fresh installs.
+# CMM_DEV_INSTALL_EL67=y in the environment allows it, for development
+# testing only:  CMM_DEV_INSTALL_EL67=y bash installer-el10.sh
+el67_major=''
+if [ -f /etc/system-release ] && grep -q '^Amazon Linux AMI' /etc/system-release; then
+  el67_major=6
+elif [ -f /etc/redhat-release ]; then
+  el67_major=$(sed -n 's/.* release \([0-9][0-9]*\).*/\1/p' /etc/redhat-release | head -n 1)
+fi
+if [[ "$el67_major" = '6' || "$el67_major" = '7' ]]; then
+  if [[ "$CMM_DEV_INSTALL_EL67" = [yY] ]]; then
+    echo
+    echo "WARNING: CMM_DEV_INSTALL_EL67=y: unsupported EL${el67_major} install, for development testing only"
+    echo
+  else
+    echo
+    head -n 1 /etc/redhat-release 2>/dev/null || head -n 1 /etc/system-release
+    echo "New Centmin Mod installs are not supported on CentOS 6 or CentOS 7 (EL6/EL7)."
+    echo "Please install on AlmaLinux or Rocky Linux 8, 9 or 10."
+    echo
+    exit 1
+  fi
+fi
+unset el67_major
+#######################################################
 # some OS image templates are missing some locales that need to be installed
 check_install_locale() {
   # test grep exit status (not output); no -q, as an early grep -q exit can
