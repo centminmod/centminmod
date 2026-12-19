@@ -296,6 +296,24 @@ result, events, _ = run(body=PATCHES + '\nphp_patches; status=$?; ! compgen -G "
 assert result.returncode == 1 and 'patch-apply' in events, (result.returncode, events, result.stderr)
 print('PASS: actual PHP patch restoration path returns failure and clears its marker')
 
+# The EOL 7.0/7.1 lists include mysqlnd-fix, applied only when PHP_MYSQLND_PATCH_FIX is enabled.
+for branch, version_id, prefix in (('7.0', 70033, 'php7033'), ('7.1', 70133, 'php7133')):
+    block = PATCHES.split(f'if [[ "$PHPMUVER" = \'{branch}\'', 1)[1]
+    bugids = block.split("phpseven_bugids='", 1)[1].split("'", 1)[0].split()
+    assert 'mysqlnd-fix' in bugids, (branch, bugids)
+    for toggle in ('y', 'n'):
+        setup = f'''
+CUR_DIR="$DIR_TMP/patchrepo"; PHP_PATCH=y; PHPMUVER={branch}; PHPVER_ID={version_id}; PHP_MYSQLND_PATCH_FIX={toggle}
+mkdir -p "$CUR_DIR/patches/php"; command cp "{REPO / 'patches/php'}"/{prefix}-*.patch "$CUR_DIR/patches/php/"
+cd "$DIR_TMP"; patch() {{ event patch-apply; command cat >/dev/null; }}; dos2unix() {{ :; }}; rm() {{ command rm "$@"; }}
+'''
+        result, events, _ = run(body=PATCHES + f'\nphp_patches; status=$?; [[ ! -f {prefix}-mysqlnd-fix.patch ]] || event mysqlnd-marker; exit "$status"\n', setup=setup)
+        assert result.returncode == 0, (branch, toggle, result.stdout[-2000:], result.stderr)
+        assert ('mysqlnd-marker' in events) == (toggle == 'y'), (branch, toggle, events)
+        assert events.count('patch-apply') == len(bugids) - (toggle == 'n'), (branch, toggle, events.count('patch-apply'), len(bugids))
+        assert ('skipping PHP' in result.stdout) == (toggle == 'n'), (branch, toggle)
+print('PASS: PHP 7.0/7.1 EOL lists apply mysqlnd-fix only when PHP_MYSQLND_PATCH_FIX is enabled')
+
 IGBINARY = (REPO / 'inc/igbinary.inc').read_text()
 ig_setup = r'''
 PHP_INSTALL=y; IGBINARY_INSTALL=y; IGBINARYGIT=n; IGBINARY_VERSION=3.2.16; INITIALINSTALL=y
