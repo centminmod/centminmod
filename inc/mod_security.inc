@@ -392,8 +392,8 @@ modsecurity_install() {
         echo "setup MODSEC_OPT"
         pushd "$DIR_TMP"
         rm -rf ModSecurity-nginx
-        # v1.0.4 hooks REWRITE/PREACCESS phases, the unreleased master branch
-        # moved to the ACCESS phase
+        # v1.0.5 runs in the ACCESS phase, after limit_req/limit_conn; v1.0.4
+        # and older hooked the REWRITE/PREACCESS phases
         git clone --depth 1 -b "v${MODSECURITY_NGINXVER}" https://github.com/owasp-modsecurity/ModSecurity-nginx.git
         ls -lah "${DIR_TMP}/ModSecurity-nginx"
         if [ -d "${DIR_TMP}/ModSecurity-nginx" ]; then
