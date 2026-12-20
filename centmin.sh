@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='635'
+SCRIPT_INCREMENTVER='636'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -2471,6 +2471,17 @@ elif [[ "$CENTOS_SIX" -eq '6' ]]; then
     DEVTOOLSETEIGHT='n'
     DEVTOOLSETSEVEN='y'
     export PATH="/opt/rh/devtoolset-7/root/usr/bin:$PATH"
+  fi
+  # devtoolset binutils on CentOS 6 have no lib/bfd-plugins, so ar and ranlib can't index
+  # -flto objects and LTO links against static libraries (nginx's OpenSSL) fail with
+  # undefined references: link the devtoolset GCC's LTO plugin there
+  el6_lto_plugin=$(gcc -print-prog-name=liblto_plugin.so 2>/dev/null)
+  if [[ "$el6_lto_plugin" = /opt/rh/devtoolset-*/liblto_plugin.so && -f "$el6_lto_plugin" ]]; then
+    el6_bfd_plugins="${el6_lto_plugin%%/usr/*}/usr/lib/bfd-plugins"
+    if [[ ! -e "$el6_bfd_plugins/liblto_plugin.so" ]]; then
+      mkdir -p "$el6_bfd_plugins"
+      ln -s "$el6_lto_plugin" "$el6_bfd_plugins/liblto_plugin.so"
+    fi
   fi
 fi
 
