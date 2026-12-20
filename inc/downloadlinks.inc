@@ -82,9 +82,11 @@ CENTOSSIXAXIVOFILE="axivo-release-6-1.noarch.rpm"
 CENTOSSIXAXIVO="http://rpm.axivo.com/${CENTOSSIXAXIVOFILE}"
 CENTOSSIXAXIVOLOCAL="${LOCALCENTMINMOD_MIRROR}/centminmodparts/repos/${CENTOSSIXAXIVOFILE}"
 
-# Centmin Mod mirror of the EL6 Remi packages it installs (ImageMagick6, libmemcached-last,
-# oniguruma5php): Remi moved EL6 to its archive and no longer serves remi-release-6.rpm
-CENTOSSIXREMIBASEURL="${LOCALCENTMINMOD_MIRROR:-https://parts.centminmod.com}/centminmodparts/rpms/remi/el6/x86_64/"
+# Centmin Mod mirror of the EL6 Remi packages it installs (ImageMagick6, libicu-last,
+# libmemcached-last, oniguruma5php): Remi moved EL6 to its archive and no longer serves
+# remi-release-6.rpm. The mirror caches repodata/repomd.xml for 31 days, so a changed
+# package set goes in a new versioned directory (v2 added libicu-last for PHP intl)
+CENTOSSIXREMIBASEURL="${LOCALCENTMINMOD_MIRROR:-https://parts.centminmod.com}/centminmodparts/rpms/remi/el6/v2/x86_64/"
 
 CENTOSSIXATRPMSFILE="atrpms-repo-6-7.el6.x86_64.rpm"
 CENTOSSIXATRPMS="http://dl.atrpms.net/all/${CENTOSSIXATRPMSFILE}"
