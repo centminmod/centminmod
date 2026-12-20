@@ -802,21 +802,25 @@ php_patches() {
       for bugid in $phpseven_bugids; do
         if [[ ! -f "php7033-${bugid}.patch" && -f "$CUR_DIR/patches/php/php7033-${bugid}.patch" ]]; then
           echo
-          if [[ "$bugid" != 'php-openssl-cert' ]]; then
-            echo "Patching PHP 7.0.33+ for bug #${bugid}"
-            echo "https://bugs.php.net/bug.php?id=${bugid}"
-          elif [[ "$bugid" = 'sqlite3-defensive' ]]; then
+          if [[ "$bugid" = 'sqlite3-defensive' ]]; then
             echo "patching PHP 7.0.33+ sqlite3-defensive patch"
           elif [[ "$bugid" = 'php-openssl-cert' ]]; then
             echo "patching PHP 7.0.33+ php-openssl-cert patch"
           elif [[ "$bugid" = 'php-openssl-cert2' ]]; then
             echo "patching PHP 7.0.33+ php-openssl-cert patch #2"
-          elif [[ "$bugid" = 'mysqlnd-fix' && "$PHP_MYSQLND_PATCH_FIX" = [yY] ]]; then
-            echo "patching PHP 7.0.33 backport mysqlnd fix from PHP 7.3 for MariaDB issue https://jira.mariadb.org/browse/MDEV-24121"
-            echo
-            cp -a $CUR_DIR/patches/php/php7033-${bugid}.patch php7033-${bugid}.patch
-            dos2unix php7033-${bugid}.patch
-            patch -p1 < php7033-${bugid}.patch
+          elif [[ "$bugid" = 'mysqlnd-fix' ]]; then
+            if [[ "$PHP_MYSQLND_PATCH_FIX" = [yY] ]]; then
+              echo "patching PHP 7.0.33 backport mysqlnd fix from PHP 7.3 for MariaDB issue https://jira.mariadb.org/browse/MDEV-24121"
+              echo
+              cp -a $CUR_DIR/patches/php/php7033-${bugid}.patch php7033-${bugid}.patch
+              dos2unix php7033-${bugid}.patch
+              patch -p1 < php7033-${bugid}.patch
+            else
+              echo "skipping PHP 7.0.33 mysqlnd fix (PHP_MYSQLND_PATCH_FIX='$PHP_MYSQLND_PATCH_FIX')"
+            fi
+          else
+            echo "Patching PHP 7.0.33+ for bug #${bugid}"
+            echo "https://bugs.php.net/bug.php?id=${bugid}"
           fi
           if [[ "$bugid" != 'mysqlnd-fix' ]]; then
             echo
@@ -866,19 +870,23 @@ php_patches() {
       for bugid in $phpseven_bugids; do
         if [[ ! -f "php7133-${bugid}.patch" && -f "$CUR_DIR/patches/php/php7133-${bugid}.patch" ]]; then
           echo
-          if [[ "$bugid" != 'php-openssl-cert' ]]; then
-            echo "Patching PHP 7.1.33+ for bug #${bugid}"
-            echo "https://bugs.php.net/bug.php?id=${bugid}"
-          elif [[ "$bugid" = 'sqlite3-defensive' ]]; then
+          if [[ "$bugid" = 'sqlite3-defensive' ]]; then
             echo "patching PHP 7.1.33+ sqlite3-defensive patch"
           elif [[ "$bugid" = 'php-openssl-cert' ]]; then
             echo "patching PHP 7.1.33+ php-openssl-cert patch"
-          elif [[ "$bugid" = 'mysqlnd-fix' && "$PHP_MYSQLND_PATCH_FIX" = [yY] ]]; then
-            echo "patching PHP 7.1.33 backport mysqlnd fix from PHP 7.3 for MariaDB issue https://jira.mariadb.org/browse/MDEV-24121"
-            echo
-            cp -a $CUR_DIR/patches/php/php7133-${bugid}.patch php7133-${bugid}.patch
-            dos2unix php7133-${bugid}.patch
-            patch -p1 < php7133-${bugid}.patch
+          elif [[ "$bugid" = 'mysqlnd-fix' ]]; then
+            if [[ "$PHP_MYSQLND_PATCH_FIX" = [yY] ]]; then
+              echo "patching PHP 7.1.33 backport mysqlnd fix from PHP 7.3 for MariaDB issue https://jira.mariadb.org/browse/MDEV-24121"
+              echo
+              cp -a $CUR_DIR/patches/php/php7133-${bugid}.patch php7133-${bugid}.patch
+              dos2unix php7133-${bugid}.patch
+              patch -p1 < php7133-${bugid}.patch
+            else
+              echo "skipping PHP 7.1.33 mysqlnd fix (PHP_MYSQLND_PATCH_FIX='$PHP_MYSQLND_PATCH_FIX')"
+            fi
+          else
+            echo "Patching PHP 7.1.33+ for bug #${bugid}"
+            echo "https://bugs.php.net/bug.php?id=${bugid}"
           fi
           if [[ "$bugid" != 'mysqlnd-fix' ]]; then
             echo
