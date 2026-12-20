@@ -1910,6 +1910,28 @@ gccdevtools() {
   fi
 }
 
+el6_devtoolset() {
+  # CentOS 6 system GCC 4.4.7 rejects current build flags (-fstack-protector-strong), so the
+  # installer's own builds and centmin.sh's fail with "C compiler cannot create executables".
+  # Install devtoolset-9, the newest the CentOS 6.10 SCLo repo has, and put it first in PATH;
+  # centmin.sh's CentOS 6 devtoolset routine then uses it too. Needs working SCLo repos.
+  if [[ "$CENTOS_SIX" != '6' ]]; then
+    return 0
+  fi
+  if [[ ! -x /opt/rh/devtoolset-9/root/usr/bin/gcc || ! -x /opt/rh/devtoolset-9/root/usr/bin/g++ ]]; then
+    if ! rpm -q centos-release-scl >/dev/null 2>&1; then
+      time $YUMDNFBIN -y -q install centos-release-scl
+    fi
+    time $YUMDNFBIN -y -q install devtoolset-9-gcc devtoolset-9-gcc-c++ devtoolset-9-binutils
+  fi
+  if [[ -x /opt/rh/devtoolset-9/root/usr/bin/gcc && -x /opt/rh/devtoolset-9/root/usr/bin/g++ ]]; then
+    export PATH="/opt/rh/devtoolset-9/root/usr/bin:$PATH"
+    echo "CentOS 6: using $(gcc --version | head -n1)"
+  else
+    echo "WARNING: devtoolset-9 install failed: CentOS 6 source builds need the CentOS SCLo repos"
+  fi
+}
+
 source_pcreinstall() {
   if [[ "$(/usr/local/bin/pcre-config --version 2>&1 | grep -q ${ALTPCRE_VERSION} >/dev/null 2>&1; echo $?)" != '0' ]]; then
   cd "$DIR_TMP"
@@ -2953,6 +2975,7 @@ rm -rf /etc/centminmod/email-secondary.ini
 
 if [[ "$DEF" = 'novalue' ]]; then
   {
+  el6_devtoolset
   # devtoolset SCL repo only supports 64bit OSes
   if [[ "$LOWMEM_INSTALL" != [yY] && "$(uname -m)" = 'x86_64' ]]; then
     if [[ "$CHECK_LXD" = [yY] || ! -f /usr/bin/gcc ]]; then
