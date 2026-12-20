@@ -727,6 +727,10 @@ fi
 
 ###############################################################################
 if [[ "$CENTOS_SIX" = '6' ]]; then
+    # archive.mariadb.org's mariadb-10.4 centos6 repodata no longer matches its re-signed
+    # RPMs (yum: "Package does not match intended download"): use the Centmin Mod mirror
+    # copy of the same MariaDB-signed 10.4.17 and galera-4 RPMs with rebuilt repodata
+    MDB_MIRROR_BASEURL='https://parts.centminmod.com/centminmodparts/rpms/mariadb-10.4.17'
 
     if [ "$MARIADB55ARCH" == 'x86_64' ]; then
 
@@ -995,6 +999,10 @@ if [[ "$CENTOS_SIX" = '6' ]]; then
     cecho "yum -q -y install MariaDB-client MariaDB-common MariaDB-compat MariaDB-devel MariaDB-server MariaDB-shared${DISABLEOTHERREPO}" $boldgreen
     echo "*************************************************"
     echo ""
+    if ! rpm -q socat >/dev/null 2>&1; then
+        # galera-4 needs socat, which CentOS 6 only has in EPEL
+        yum -y install socat
+    fi
     time yum -y install MariaDB-client MariaDB-common MariaDB-compat MariaDB-devel MariaDB-server MariaDB-shared${DISABLEOTHERREPO}
 
     cp -a /etc/my.cnf /etc/my.cnf-newold
