@@ -576,6 +576,26 @@ is_mariadb_active() {
     fi
 }
 
+if [[ "$CENTOS_SIX" = '6' ]]; then
+  # CentOS 6 has no systemd, and MariaDB 10.4 runs as mysqld, not the mariadbd
+  # the container checks above look for: use the mysql init script instead
+  el6_mysql_service() {
+    local action=$1
+    shift
+    if [[ "$1" = '-q' || "$1" = '--quiet' ]]; then
+      service mysql "$action" >/dev/null 2>&1
+    else
+      service mysql "$action"
+    fi
+  }
+  start_mariadb() { el6_mysql_service start "$@"; }
+  stop_mariadb() { el6_mysql_service stop "$@"; }
+  restart_mariadb() { el6_mysql_service restart "$@"; }
+  status_mariadb() { el6_mysql_service status "$@"; }
+  is_mariadb_active() { service mysql status >/dev/null 2>&1; }
+  enable_mariadb() { chkconfig mysql on; }
+fi
+
 # if [[ "$(systemctl is-active mariadb)" != 'active' ]]; then
 #   systemctl start mariadb
 # fi

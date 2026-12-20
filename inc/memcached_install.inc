@@ -258,11 +258,23 @@ if [[ "$FPMRPM_LIBEVENT" = [yY] && "$(uname -m)" = 'x86_64' ]]; then
 else
     cd "$DIR_TMP"
     #tar xfz release-${LIBEVENT_VERSION}-stable.tar.gz
-    cd "libevent-release-${LIBEVENT_VERSION}-stable"
+    if [[ "$CENTOS_SIX" = '6' ]]; then
+        # autogen.sh needs autoconf 2.67+ and libtool 2.4.2+ but CentOS 6 has 2.63 and 2.2.6,
+        # so build from the release tarball, which ships a generated configure
+        if [ ! -f "libevent-${LIBEVENT_VERSION}-stable/configure" ]; then
+            wget ${WGETOPT} -O "libevent-${LIBEVENT_VERSION}-stable.tar.gz" "${LIBEVENTRELEASELINK}" --tries=3
+            tar xzf "libevent-${LIBEVENT_VERSION}-stable.tar.gz"
+        fi
+        cd "libevent-${LIBEVENT_VERSION}-stable"
+    else
+        cd "libevent-release-${LIBEVENT_VERSION}-stable"
+    fi
     if [[ "$INITIALINSTALL" != [yY] ]]; then
         make clean
     fi
-    ./autogen.sh
+    if [[ "$CENTOS_SIX" != '6' ]]; then
+        ./autogen.sh
+    fi
     CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" CXXFLAGS="-fPIC -O2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --prefix="/usr/${LIBDIR}"
     make${MAKETHREADS}
     make install
@@ -510,6 +522,8 @@ elif [[ "$LIBMEMCACHED_YUM" = [yY] ]]; then
         if [[ "$INITIALINSTALL" != [yY] ]]; then
             make clean
         fi
+        # GCC 9 rejects memflush.cc's pointer == false comparisons
+        sed -i 's|opt_servers == false|!opt_servers|' clients/memflush.cc
         ./config/autorun.sh
         ./configure
         time make${MAKETHREADS}
@@ -530,6 +544,8 @@ else
     if [[ "$INITIALINSTALL" != [yY] ]]; then
         make clean
     fi
+    # GCC 9 rejects memflush.cc's pointer == false comparisons
+    sed -i 's|opt_servers == false|!opt_servers|' clients/memflush.cc
     ./config/autorun.sh
     ./configure
     time make${MAKETHREADS}

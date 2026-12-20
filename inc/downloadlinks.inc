@@ -82,9 +82,9 @@ CENTOSSIXAXIVOFILE="axivo-release-6-1.noarch.rpm"
 CENTOSSIXAXIVO="http://rpm.axivo.com/${CENTOSSIXAXIVOFILE}"
 CENTOSSIXAXIVOLOCAL="${LOCALCENTMINMOD_MIRROR}/centminmodparts/repos/${CENTOSSIXAXIVOFILE}"
 
-CENTOSSIXREMIFILE="remi-release-6.rpm"
-CENTOSSIXREMI="https://rpms.remirepo.net/enterprise/${CENTOSSIXREMIFILE}"
-CENTOSSIXREMILOCAL="${LOCALCENTMINMOD_MIRROR}/centminmodparts/repos/${CENTOSSIXREMIFILE}"
+# Centmin Mod mirror of the EL6 Remi packages it installs (ImageMagick6, libmemcached-last,
+# oniguruma5php): Remi moved EL6 to its archive and no longer serves remi-release-6.rpm
+CENTOSSIXREMIBASEURL="${LOCALCENTMINMOD_MIRROR:-https://parts.centminmod.com}/centminmodparts/rpms/remi/el6/x86_64/"
 
 CENTOSSIXATRPMSFILE="atrpms-repo-6-7.el6.x86_64.rpm"
 CENTOSSIXATRPMS="http://dl.atrpms.net/all/${CENTOSSIXATRPMSFILE}"
@@ -510,6 +510,8 @@ fi
 LIBEVENTLINKFILE="release-${LIBEVENT_VERSION}-stable.tar.gz"
 LIBEVENTLINKOLD="https://github.com/downloads/libevent/libevent/${LIBEVENTLINKFILE}"
 LIBEVENTLINK="https://github.com/libevent/libevent/archive/${LIBEVENTLINKFILE}"
+# release tarball with a generated configure, for CentOS 6 (autoconf 2.63, libtool 2.2.6)
+LIBEVENTRELEASELINK="https://github.com/libevent/libevent/releases/download/release-${LIBEVENT_VERSION}-stable/libevent-${LIBEVENT_VERSION}-stable.tar.gz"
 LIBEVENTLINKGITLAB="https://gitlab.com/centminmod-github-mirror/libevent/repository/archive.tar.gz?ref=release-${LIBEVENT_VERSION}-stable"
 
 PHPEXT_MAILPARSELINKFILE="mailparse-${MAILPARSEPHP_VER}.tgz"

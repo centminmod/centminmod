@@ -102,60 +102,20 @@ fi # AXIVOREPO_DISABLE
 remisixyum() {
 
 if [[ "$REMIREPO_DISABLE" = [nN] ]]; then
-
-# if [ ${MACHINE_TYPE} == 'x86_64' ]; then
-    cd $DIR_TMP
-
-  if [ -s "${CENTOSSIXREMIFILE}" ]; then
-    echo "${CENTOSSIXREMIFILE} [found]"
-    rpm --import https://rpms.remirepo.net/RPM-GPG-KEY-remi
-    rpm --import https://rpms.remirepo.net/RPM-GPG-KEY-remi2017
-    rpm --import https://rpms.remirepo.net/RPM-GPG-KEY-remi2018
-    rpm --import https://rpms.remirepo.net/RPM-GPG-KEY-remi2019
-    rpm -q gpg-pubkey --qf "%{summary} ->%{version}-%{release}\n"
-    rpm -Uvh --nosignature ${CENTOSSIXREMIFILE}
-    ERR=$?
-    CCREMICHECK="$ERR"
-      if [ "$CCREMICHECK" == '0' ]; then
-        yumpriorremi
-        echo ""
-      else
-        cecho "Error: problem with ${CENTOSSIXREMIFILE} install." $boldgreen
-        # exit $ERR
-      fi    
-    else
-    echo "Error: ${CENTOSSIXREMIFILE} not found !!! Downloading now......"
-    wget ${WGETOPT} ${CENTOSSIXREMI} --tries=3
-    # wget ${WGETOPT} ${CENTOSSIXREMILOCAL} --tries=3
-  ERROR=$?
-    if [[ "$ERROR" != '0' ]]; then
-    cecho "Error: ${CENTOSSIXREMIFILE} download failed." $boldgreen
-  FAILREMI='y'
-  checklogdetails 'Continuing script...'
-    # exit #$ERROR
-  else 
-    cecho "Download done." $boldyellow
-    rpm --import https://rpms.remirepo.net/RPM-GPG-KEY-remi
-    rpm --import https://rpms.remirepo.net/RPM-GPG-KEY-remi2017
-    rpm --import https://rpms.remirepo.net/RPM-GPG-KEY-remi2018
-    rpm --import https://rpms.remirepo.net/RPM-GPG-KEY-remi2019
-    rpm -q gpg-pubkey --qf "%{summary} ->%{version}-%{release}\n"
-    rpm -Uvh --nosignature ${CENTOSSIXREMIFILE}
-    ERR=$?
-    CCREMICHECK="$ERR"
-      if [ "$CCREMICHECK" == '0' ]; then
-        yumpriorremi
-        echo ""
-      else
-        cecho "Error: problem with ${CENTOSSIXREMIFILE} install." $boldgreen
-        # exit $ERR
-      fi
-    fi
-  
-  fi
-
-# fi # MACHINE_TYPE
-
+  # Remi moved EL6 to its archive and no longer serves remi-release-6.rpm, so write
+  # remi.repo for the Centmin Mod mirror of the EL6 Remi packages Centmin Mod installs
+  # (ImageMagick6, libmemcached-last, oniguruma5php), still checked with Remi's key
+  rpm --import https://rpms.remirepo.net/RPM-GPG-KEY-remi
+  cat > /etc/yum.repos.d/remi.repo <<EOF
+[remi]
+name=Remi's RPM repository for Enterprise Linux 6 - \$basearch (Centmin Mod mirror)
+baseurl=${CENTOSSIXREMIBASEURL}
+enabled=0
+gpgcheck=1
+gpgkey=https://rpms.remirepo.net/RPM-GPG-KEY-remi
+EOF
+  yumpriorremi
+  echo ""
 fi # REMIREPO_DISABLE
 
 }
