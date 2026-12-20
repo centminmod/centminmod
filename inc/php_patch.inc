@@ -858,8 +858,15 @@ php_patches() {
             cp -a $CUR_DIR/patches/php/php7033-${bugid}.patch php7033-${bugid}.patch || { patch_status=$?; rm -f php7033-${bugid}.patch; exit "$patch_status"; }
             dos2unix php7033-${bugid}.patch || { patch_status=$?; rm -f php7033-${bugid}.patch; exit "$patch_status"; }
             # Attempt to apply the patch
-            if patch -p1 < php7033-${bugid}.patch; then
+            patch_out=$(patch -p1 < php7033-${bugid}.patch 2>&1)
+            patch_rc=$?
+            printf '%s\n' "$patch_out"
+            if [[ "$patch_rc" -eq 0 ]]; then
               echo "Patch applied successfully for bug #${bugid}"
+            elif php_patch_news_only_reject "php7033-${bugid}.patch" "$patch_rc" "$patch_out"; then
+              echo "NEWS-only reject for bug #${bugid}: code hunks applied, keeping original NEWS"
+              [[ -f NEWS.orig ]] && mv -f NEWS.orig NEWS
+              rm -f NEWS.rej
             else
               echo "Patching failed for bug #${bugid}"
               # Check each target file for .orig and .rej files
@@ -927,8 +934,15 @@ php_patches() {
             cp -a $CUR_DIR/patches/php/php7133-${bugid}.patch php7133-${bugid}.patch || { patch_status=$?; rm -f php7133-${bugid}.patch; exit "$patch_status"; }
             dos2unix php7133-${bugid}.patch || { patch_status=$?; rm -f php7133-${bugid}.patch; exit "$patch_status"; }
             # Attempt to apply the patch
-            if patch -p1 < php7133-${bugid}.patch; then
+            patch_out=$(patch -p1 < php7133-${bugid}.patch 2>&1)
+            patch_rc=$?
+            printf '%s\n' "$patch_out"
+            if [[ "$patch_rc" -eq 0 ]]; then
               echo "Patch applied successfully for bug #${bugid}"
+            elif php_patch_news_only_reject "php7133-${bugid}.patch" "$patch_rc" "$patch_out"; then
+              echo "NEWS-only reject for bug #${bugid}: code hunks applied, keeping original NEWS"
+              [[ -f NEWS.orig ]] && mv -f NEWS.orig NEWS
+              rm -f NEWS.rej
             else
               echo "Patching failed for bug #${bugid}"
               # Check each target file for .orig and .rej files

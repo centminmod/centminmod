@@ -314,6 +314,34 @@ cd "$DIR_TMP"; patch() {{ event patch-apply; command cat >/dev/null; }}; dos2uni
         assert ('skipping PHP' in result.stdout) == (toggle == 'n'), (branch, toggle)
 print('PASS: PHP 7.0/7.1 EOL lists apply mysqlnd-fix only when PHP_MYSQLND_PATCH_FIX is enabled')
 
+# NEWS-only rejects keep the code hunks and the original NEWS; any code reject still stops the build.
+for branch, version_id, prefix in (('7.0', 70033, 'php7033'), ('7.1', 70133, 'php7133')):
+    block = PATCHES.split(f'if [[ "$PHPMUVER" = \'{branch}\'', 1)[1]
+    bugids = block.split("phpseven_bugids='", 1)[1].split("'", 1)[0].split()
+    for reject in ('news', 'code'):
+        setup = rf'''
+CUR_DIR="$DIR_TMP/patchrepo"; PHP_PATCH=y; PHPMUVER={branch}; PHPVER_ID={version_id}; PHP_MYSQLND_PATCH_FIX=y
+mkdir -p "$CUR_DIR/patches/php"; command cp "{REPO / 'patches/php'}"/{prefix}-*.patch "$CUR_DIR/patches/php/"
+cd "$DIR_TMP"; dos2unix() {{ :; }}; rm() {{ command rm "$@"; }}
+patch() {{
+  local body target; body=$(command cat); event patch-apply
+  [[ "$body" == *'+++ b/NEWS'* ]] || return 0
+  echo news > NEWS.orig; echo hunk > NEWS.rej; echo '1 out of 1 hunk FAILED -- saving rejects to file NEWS.rej'
+  if [[ "{reject}" = code ]]; then
+    target=$(command grep -oP '(?<=\+\+\+ b/)\S+' <<< "$body" | command grep -vx NEWS | head -n 1)
+    mkdir -p "$(dirname "$target")"; echo hunk > "$target.rej"
+  fi
+  return 1
+}}
+'''
+        result, events, _ = run(body=PATCHES + '\nphp_patches; status=$?; [[ ! -e NEWS.rej && ! -e NEWS.orig ]] || exit 9; exit "$status"\n', setup=setup)
+        if reject == 'news':
+            assert result.returncode == 0 and events.count('patch-apply') == len(bugids), (branch, reject, result.returncode, events.count('patch-apply'), len(bugids), result.stdout[-1500:])
+            assert 'NEWS-only reject for bug' in result.stdout, (branch, result.stdout[-1500:])
+        else:
+            assert result.returncode == 1 and events.count('patch-apply') < len(bugids), (branch, reject, result.returncode, events.count('patch-apply'), result.stdout[-1500:])
+print('PASS: PHP 7.0/7.1 EOL NEWS-only rejects continue and restore NEWS; code rejects stop the build')
+
 IGBINARY = (REPO / 'inc/igbinary.inc').read_text()
 ig_setup = r'''
 PHP_INSTALL=y; IGBINARY_INSTALL=y; IGBINARYGIT=n; IGBINARY_VERSION=3.2.16; INITIALINSTALL=y
