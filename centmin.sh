@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='638'
+SCRIPT_INCREMENTVER='639'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -2044,6 +2044,11 @@ elif [[ "$MARIADB_INSTALLTENELEVEN" = [yY] ]]; then
   MARIADB_INSTALLTENFOUR='n'
   MARIADB_INSTALLTENTHREE='n'
   MARIADB_INSTALLTENTWO='n'
+fi
+
+if [[ "$CENTOS_SIX" -eq '6' ]]; then
+  # CentOS 6 has no systemd: always install and use the nginx init script
+  SWITCH_NGINX_SYSTEMD='n'
 fi
 
 #########################################################
