@@ -4447,7 +4447,10 @@ fi
     fi
   else
     NGINX_NJSOPT=""
-    if [[ "$CENTOS_SEVEN" -eq '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]]; then
+    # CentOS 6 takes the CentOS 7 rules too: no LTO on initial installs, under 8 CPUs or
+    # with 3650MB RAM or less. The else branch's unconditional -flto LTO-linked each of
+    # the static OpenSSL's test programs and took about 48 minutes on a 2 CPU install.
+    if [[ "$CENTOS_SIX" -eq '6' || "$CENTOS_SEVEN" -eq '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]]; then
       FLTO_TOTALMEM=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
       FLTO_TOTALMEMMB=`echo "scale=0;$FLTO_TOTALMEM/1024" | bc`
       if [ -z "$FLTO_COMP_LEVEL" ]; then
