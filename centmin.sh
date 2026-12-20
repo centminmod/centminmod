@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='636'
+SCRIPT_INCREMENTVER='637'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -1898,6 +1898,18 @@ ASKCMD="read $KEYPRESS_PARAM "
 
 CUR_DIR=$SCRIPT_DIR # Get current directory.
 CM_INSTALLDIR=$CUR_DIR
+
+if [[ "$CENTOS_SIX" -eq '6' ]]; then
+  # CentOS 6 defaults to EOL MariaDB 10.4, the newest MariaDB release with CentOS 6
+  # packages (archive.mariadb.org); 10.5+ has no centos6 repo and its 404 breaks yum
+  MARIADB_INSTALLTENTWO='n'
+  MARIADB_INSTALLTENTHREE='n'
+  MARIADB_INSTALLTENFOUR='y'
+  MARIADB_INSTALLTENFIVE='n'
+  MARIADB_INSTALLTENSIX='n'
+  MARIADB_INSTALLTENELEVEN='n'
+  MARIADB_INSTALLELEVENFOUR='n'
+fi
 
 if [[ "$CENTOS_EIGHT" -eq '8' ]]; then
   # el8 OSes will default to MariaDB 10.11 LTS releases
