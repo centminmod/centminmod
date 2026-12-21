@@ -403,7 +403,7 @@ PHPGEOIP_MAXVERNUM='80200'   # Related: PHPGEOIP_ALWAYS, NGINX_GEOIPTWOLITE
 
 # PHP swoole Extension Maximum PHP Version
 # Skip the swoole PHP extension at/above this php-config --vernum
-# swoole 6.2.x and 6.3.x (through 6.3.1) stop the build with #error on PHP 8.6
+# swoole 6.2.x and 6.3.x (through 6.3.2) stop the build with #error on PHP 8.6
 # Raise it (e.g. '90000') once upstream supports PHP 8.6
 #PHPSWOOLE_MAXVERNUM='80600'
 
@@ -439,8 +439,8 @@ SHORTCUTS='y'                # shortcuts
 PHPSWOOLE='n'                # https://pecl.php.net/package/swoole
 PHPSWOOLE_VER='5.1.0'
 PHPSWOOLE_EIGHT_ONE_VER='6.1.14'
-PHPSWOOLE_EIGHT_TWO_VER='6.3.1'
-PHPSWOOLE_EIGHT_THREE_VER='6.3.1'
+PHPSWOOLE_EIGHT_TWO_VER='6.3.2'
+PHPSWOOLE_EIGHT_THREE_VER='6.3.2'
 PHPSWOOLE_FIVE_VER='2.0.5' # max PHP 5.0 supported version
 PHPSWOOLE_SEVEN_ZERO_VER='4.3.5' # max PHP 7.0 supported version
 PHPSWOOLE_SEVEN_ONE_VER='4.5.11' # max PHP 7.1 supported version
