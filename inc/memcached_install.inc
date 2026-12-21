@@ -811,7 +811,8 @@ TDG
         systemctl daemon-reload
         systemctl start memcached
         systemctl enable memcached
-    elif [[ "$CENTOS_SEVEN" -eq '7' ]]; then
+    elif [[ "$CENTOS_SEVEN" -eq '7' || "$CENTOS_SIX" -eq '6' ]]; then
+        # CentOS 6 and 7: SysV init script started at boot by chkconfig
         #######################################################
         # check /etc/init.d/memcached
         if [[ ! -f /etc/init.d/memcached ]]; then
