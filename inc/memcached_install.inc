@@ -102,7 +102,8 @@ memcached_service_restart() {
       systemctl enable memcached
     fi
     systemctl restart memcached
-  else
+  elif [ -x /etc/init.d/memcached ]; then
+    # CentOS 6/7: the init script exists only once incmemcachedinstall has run
     service memcached stop
     service memcached start
   fi
@@ -331,7 +332,7 @@ fi # FPMRPM_MEMCACHED
     cecho "Compiled memcached server..." $boldgreen
 
 if [[ "$CENTOS_SIX" = '6' ]]; then
-    kill -9 $(pidof memcached)
+    pidof memcached >/dev/null && kill -9 $(pidof memcached)
 elif [[ "$CENTOS_SEVEN" -eq '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]]; then
     kill -9 $(pidof memcached)
 fi
@@ -735,7 +736,7 @@ fi # PHP_MEMCACHED = y
 
 if [[ -z "${CMM_PHP_SLOT:-}" ]]; then
 if [[ "$CENTOS_SIX" = '6' ]]; then
-    kill -9 "$(pidof memcached)"
+    pidof memcached >/dev/null && kill -9 $(pidof memcached)
 elif [[ "$CENTOS_SEVEN" -eq '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]]; then
     kill -9 $(pidof memcached)
 fi
