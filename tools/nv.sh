@@ -1826,6 +1826,14 @@ echo ""
       fi
     fi
   fi
+  # nginx was restarted before the include changes above: reload so they apply now
+  if [[ "$VHOSTCTRL_CLOUDFLAREINC" = [yY] || "$VHOSTCTRL_AUTOPROTECTINC" = [nN] ]]; then
+    if nginx -t >/dev/null 2>&1; then
+      cmservice nginx reload >/dev/null 2>&1
+    else
+      cecho "nginx -t failed after the VHOSTCTRL include changes, nginx not reloaded" $boldyellow
+    fi
+  fi
 
 else
 
