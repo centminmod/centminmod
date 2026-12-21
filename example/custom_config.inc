@@ -5521,7 +5521,7 @@
 
 # PHP swoole Extension Maximum PHP Version
 # Skip the swoole PHP extension at/above this php-config --vernum
-# swoole 6.2.x and 6.3.x (through 6.3.1) stop the build with #error on PHP 8.6
+# swoole 6.2.x and 6.3.x (through 6.3.2) stop the build with #error on PHP 8.6
 # Raise it (e.g. '90000') once upstream supports PHP 8.6
 #PHPSWOOLE_MAXVERNUM='80600'
 
@@ -5617,19 +5617,19 @@
 
 # PHP Swoole 8.2 Version
 # Git History: Added 2025-01-12 (f79acd1e)
-#PHPSWOOLE_EIGHT_TWO_VER='6.3.1'
+#PHPSWOOLE_EIGHT_TWO_VER='6.3.2'
 
 # PHP Swoole 8.3 Version
 # Git History: Added 2025-01-12 (f79acd1e)
-#PHPSWOOLE_EIGHT_THREE_VER='6.3.1'
+#PHPSWOOLE_EIGHT_THREE_VER='6.3.2'
 
 # PHP Swoole 8.4 Version
 # Git History: Added 2025-01-12 (f79acd1e)
-#PHPSWOOLE_EIGHT_FOUR_VER='6.3.1'
+#PHPSWOOLE_EIGHT_FOUR_VER='6.3.2'
 
 # PHP Swoole 8.5 Version
 # Git History: Added 2025-11-23 (6344948c)
-#PHPSWOOLE_EIGHT_FIVE_VER='6.3.1'
+#PHPSWOOLE_EIGHT_FIVE_VER='6.3.2'
 
 # PHP Swoole PHP 5 Max Version
 # Git History: Added 2021-12-27 (51649e9d)
