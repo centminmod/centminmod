@@ -16,6 +16,19 @@ pcredir_check() {
   fi
 }
 
+# Will funct_nginxconfigure build this nginx with PCRE2? It turns PCRE2 off for
+# ModSecurity and Lua (LibreSSL turns Lua off first) and for nginx before 1.21.5.
+pcre_two_needed() {
+  local ver="${ngver:-$NGINX_VERSION}"
+  [[ "$NGINX_PCRE_TWO" = [yY] && "$NGINX_MODSECURITY" != [yY] ]] || return 1
+  [[ "$ORESTY_LUANGINX" != [yY] || "$LIBRESSL_SWITCH" = [yY] ]] || return 1
+  # neither the shared library nor the static JIT build
+  [[ "$NGINX_PCRE_DYNAMIC" = [yY] || "$NGINX_PCREJIT" = [yY] ]] || return 1
+  # names such as quic or angie are current source trees
+  [[ "$ver" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 0
+  (( 10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]} * 1000 + 10#${BASH_REMATCH[3]} >= 1021005 ))
+}
+
 pcre_two_dir_check() {
   is_upgrade=$1
   PCRETWOLINKDIR=$(tar -tzf "$DIR_TMP/${PCRETWOLINKFILE}" | head -1 | cut -f1 -d"/")
@@ -84,9 +97,10 @@ source_pcre_two_install() {
       fi
       exit 1
     fi
-    # remove nginx pcre v8.45 files
+    # remove nginx pcre v8.45 files, but keep the libpcre.so.1 runtime library: if this
+    # upgrade fails, the restored nginx may still load it
     # find /usr/local/nginx-dep/{lib,include} -name "*pcre*" | grep -v pcre2
-    find /usr/local/nginx-dep/{lib,include} \( -name "*pcre*" ! -name "*pcre2*" \) -delete
+    find /usr/local/nginx-dep/{lib,include} \( -name "*pcre*" ! -name "*pcre2*" ! -name "libpcre.so.1*" \) -delete
     popd
   } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_pcre2_install.log"
     [[ "${PIPESTATUS[*]}" = "0 0" ]] || return 1

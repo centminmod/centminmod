@@ -2075,7 +2075,7 @@
 # PCRE2 Library Support for Nginx Regex Operations
 # Controls whether nginx uses PCRE2 (modern) or PCRE1 (legacy) library for regex pattern matching.
 # AUTOMATIC BEHAVIOR:
-#   - When NGINX_PCRE_TWO='y' and nginx >= 1.21.5: Downloads and compiles PCRE2 10.x+ (nginx_upgrade.inc:28-30,76,772)
+#   - When NGINX_PCRE_TWO='y' and nginx >= 1.21.5: Downloads and compiles PCRE2 10.x+ (pcre.inc pcre_two_needed)
 #   - Automatically installs pcre2-devel package and compiles from source (nginx_install.inc:180, nginx_configure.inc:506)
 #   - Creates /usr/local/nginx-dep/ directory for PCRE2 installation
 #   - Forces PCRE2 usage via --with-pcre= configure flag
@@ -2084,21 +2084,21 @@
 #   - Minimum: Nginx 1.21.5+ (PCRE2 support introduced)
 #   - Nginx < 1.21.5: Automatically uses PCRE1 regardless of this setting
 #   - Recommended: Nginx 1.25.x+ for mature PCRE2 integration
-#   - Version detection: if DETECT_NGXVER >= 1021005 enables PCRE2 (nginx_upgrade.inc:76,772)
+#   - Version detection: if DETECT_NGXVER >= 1021005 enables PCRE2 (pcre.inc pcre_two_needed)
 # UPGRADE BEHAVIORS: (from nginx_upgrade.inc)
 #   - Line 28-30: checks for NGINX_PCRE_TWO='y' during upgrade preparation
 #   - Line 76,153: if nginx >= 1.21.5 and NGINX_PCRE_TWO='y' displays status and config
 #   - Line 83,160: Echoes NGINX_PCRE_TWO=$NGINX_PCRE_TWO in debug output
 #   - Line 112: elif NGINX_PCRE_TWO != 'y' uses PCRE1 during upgrade
-#   - Line 772: if DETECT_NGXVER >= 1021005 and NGINX_PCRE_TWO='y' uses PCRE2 source
+#   - The PCRE2 source is downloaded before OpenSSL or AWS-LC is rebuilt, only when this build will use it
 #   - Line 991,1120: Echoes NGINX_PCRE_TWO value during configure phase
-#   - Line 1013,1143: if PCRE2 install log exists, skips reinstallation during upgrade
+#   - PCRE2 is rebuilt on every nginx build; its install log path is printed if the build fails
 # PATCH BEHAVIORS:
 #   - No specific PCRE2 patches in nginx_patch.inc (PCRE2 library separate)
 #   - nginx_configure.inc handles PCRE1 vs PCRE2 selection based on version
 # CONFIGURE FLAGS:
 #   - NGINX_PCRE_TWO='y': --with-pcre=/usr/local/nginx-dep/pcre2-${PCRE2_VER} --with-pcre-jit
-#   - NGINX_PCRE_DYNAMIC='y': Uses system libpcre2-8.so instead of static compile
+#   - NGINX_PCRE_DYNAMIC='y': Uses the libpcre2-8.so built in /usr/local/nginx-dep/lib instead of static compile
 #   - PCRE1 fallback: --with-pcre=/usr/local/nginx-dep/pcre-${PCRE_VER}
 #   - PCRE_LDOPT and PCRE_CCOPT linker/compiler flags set based on choice
 # OS COMPATIBILITY:
@@ -2118,7 +2118,8 @@
 #   - Recommended: Enable PCRE2 for security-sensitive deployments
 # CONFLICTS:
 #   - Requires nginx >= 1.21.5 (automatically falls back to PCRE1 otherwise)
-#   - Compatible with NGINX_MODSECURITY, ORESTY_LUANGINX (all use PCRE regex)
+#   - Turned off automatically for NGINX_MODSECURITY='y' and ORESTY_LUANGINX='y' builds, which use PCRE1
+#     (LIBRESSL_SWITCH='y' turns Lua off, so PCRE2 stays on there)
 #   - Check nginx_configure.inc:761,766,772,792 for dynamic vs static PCRE2 selection
 #   - grep 'NGINX_PCRE|NGINX_MODSECURITY|ORESTY_LUANGINX' shows compatibility (nginx_upgrade.inc:87,164)
 # RECOMMENDATION:

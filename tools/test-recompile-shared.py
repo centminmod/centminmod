@@ -1116,7 +1116,8 @@ phptarball() {{ echo UNEXPECTED_CONTINUATION; }}
     fatal_helpers = ['ngxmoduletarball', 'openssldownload', 'libressldownload',
                      'openrestytarball', 'nginxpcretarball', 'nginxpcretwotarball',
                      'nginxwebdavtarball', 'nginxpgspeedtarball']
-    fatal_functions = '\n'.join(function(downloads, name) for name in ['checklogdetails'] + fatal_helpers)
+    fatal_functions = '\n'.join([function(downloads, name) for name in ['checklogdetails'] + fatal_helpers]
+                                + [function((REPO / 'inc/pcre.inc').read_text(), 'pcre_two_needed')])
     check_modules = function((REPO / 'inc/nginx_upgrade.inc').read_text(), 'checknginxmodules')
     fatal_setup = fatal_functions + '\n' + check_modules + f'''
 DIR_TMP={shlex.quote(str(src))}
@@ -1259,19 +1260,25 @@ CENTMINLOGDIR={shlex.quote(str(work))} DT=test
             for failure in ('download', 'extract'):
                 archive = src / 'failure.tar.gz'
                 archive.unlink(missing_ok=True)
-                if branch == 'cached-directory' or failure == 'extract':
+                archive_cached = branch == 'cached-directory' or failure == 'extract'
+                if archive_cached:
                     archive.write_text('cached archive')
                 result = run(wrapper_setup + f'''
 FAILURE={failure}
-wget() {{ printf archive > "$DIR_TMP/failure.tar.gz"; [[ "$FAILURE" = download ]] && {{ echo DOWNLOAD_FAILURE; return 73; }}; return 0; }}
-tar() {{ [[ "$1" = -tzf ]] && {{ echo pcre-fixture/; return {1 if branch == 'cached-directory' else 0}; }}; echo TAR_FAILURE; return 74; }}
+wget() {{ touch "$DIR_TMP/fetched"; printf archive > "$DIR_TMP/failure.tar.gz"; [[ "$FAILURE" = download ]] && {{ echo DOWNLOAD_FAILURE; return 73; }}; return 0; }}
+tar() {{ [[ "$1" = -tzf ]] && {{ echo pcre-fixture/; [[ -f "$DIR_TMP/fetched" ]] || return {1 if branch == 'cached-directory' else 0}; return 0; }}; echo TAR_FAILURE; return 74; }}
 {wrapper} || exit $?
 echo UNEXPECTED_CONTINUATION
 ''', src, 1)
+                (src / 'fetched').unlink(missing_ok=True)
                 assert 'Aborting script...' in result.stdout and 'UNEXPECTED_CONTINUATION' not in result.stdout
+                assert ('DOWNLOAD_FAILURE' if failure == 'download' and (branch == 'cached-directory' or not archive_cached)
+                        else 'TAR_FAILURE') in result.stdout, (wrapper, branch, failure, result.stdout)
             archive.write_text('cached archive')
-            run(wrapper_setup + '\ntar() { [[ "$1" = -tzf ]] && { echo pcre-fixture/; return 1; }; return 0; }; wget() { return 0; }; '
+            run(wrapper_setup + '\ntar() { [[ "$1" = -tzf ]] && { echo pcre-fixture/; [[ -f "$DIR_TMP/fetched" ]]; return; }; return 0; }; '
+                'wget() { touch "$DIR_TMP/fetched"; }; '
                 'tee() { cat >/dev/null; return 74; }; ' + wrapper, src, 1)
+            (src / 'fetched').unlink(missing_ok=True)
         with tarfile.open(archive, 'w:gz') as cached:
             entry = tarfile.TarInfo('pcre-fixture/')
             entry.type = tarfile.DIRTYPE
@@ -1281,6 +1288,79 @@ echo UNEXPECTED_CONTINUATION
         run(wrapper_setup + '\nnginxpcretarball() { return 99; }; nginxpcretwotarball() { return 99; }; ' + wrapper, src)
         assert archive.read_bytes() == before
     print('PASS: actual PCRE1/PCRE2 wrappers retain downloader and tee failure across all four branches')
+
+    # The PCRE2 master copy holds only valid archives and never replaces a valid
+    # working archive with a bad one.
+    good = archive.read_bytes()
+    (work / 'pcre-master').mkdir()
+    master = work / 'pcre-master' / 'pcre2.tar.gz'
+    master_setup = wrapper_setup + f'\nMASTER_PCRETWOLINKFILE={shlex.quote(str(master))}\n'
+    for bad_wget in ('return 8', 'printf "<html>" > "$PCRETWOLINKFILE"; return 0'):
+        archive.unlink(missing_ok=True)
+        result = run(master_setup + f'wget() {{ {bad_wget}; }}; nginxpcretwotarball', src, 1)
+        assert not master.exists() and 'failed or invalid archive' in result.stdout, result.stdout
+    archive.write_bytes(good)
+    master.write_text('<html>')
+    run(master_setup + 'wget() { return 99; }; nginxpcretwotarball', src)
+    assert archive.read_bytes() == good
+    archive.unlink()
+    (src / 'good.tar.gz').write_bytes(good)
+    run(master_setup + 'wget() { \\cp -f "$DIR_TMP/good.tar.gz" "$PCRETWOLINKFILE"; }; nginxpcretwotarball', src)
+    assert master.read_bytes() == good
+    archive.unlink()
+    run(master_setup + 'wget() { return 99; }; nginxpcretwotarball', src)
+    assert archive.read_bytes() == good
+
+    # PCRE2 is fetched exactly when funct_nginxconfigure will build with it.
+    for settings, needed in (
+            ('NGINX_PCRE_TWO=y', True), ('NGINX_PCRE_TWO=n', False), ('NGINX_PCRE_TWO=y NGINX_MODSECURITY=y', False),
+            ('NGINX_PCRE_TWO=y ORESTY_LUANGINX=y', False), ('NGINX_PCRE_TWO=y ORESTY_LUANGINX=y LIBRESSL_SWITCH=y', True),
+            ('NGINX_PCRE_TWO=y ngver=1.21.4', False), ('NGINX_PCRE_TWO=y ngver=1.21.5', True),
+            ('NGINX_PCRE_TWO=y ngver=1.30.4', True), ('NGINX_PCRE_TWO=y ngver=1.9.15', False),
+            ('NGINX_PCRE_TWO=y NGINX_PCREJIT=n', True), ('NGINX_PCRE_TWO=y NGINX_PCRE_DYNAMIC=n', True),
+            ('NGINX_PCRE_TWO=y NGINX_PCRE_DYNAMIC=n NGINX_PCREJIT=n', False),
+            ('NGINX_PCRE_TWO=y ngver=angie', True), ('NGINX_PCRE_TWO=y NGINX_VERSION=1.20.2', False)):
+        run('NGINX_VERSION=1.31.11 NGINX_PCRE_DYNAMIC=y NGINX_PCREJIT=y LIBRESSL_SWITCH=n ORESTY_LUANGINX=n NGINX_MODSECURITY=n\n'
+            + settings + '\n' + function(pcre, 'pcre_two_needed') + '\npcre_two_needed', work, 0 if needed else 1)
+
+    # Both places that fetch PCRE2 follow that answer, and menu 4 stops when the fetch fails.
+    module_names = re.findall(r'^\s*(\w+tarball)\b', function(downloads, 'ngxmoduletarball'), re.M)
+    gate_setup = (fatal_setup + '\nPARALLEL_MODE=n NGINX_OPENRESTY=n LIBRESSL_SWITCH=n\n'
+                  + '\n'.join(f'{name}() {{ :; }}' for name in dict.fromkeys(module_names) if name != 'ngxmoduletarball')
+                  + '\nnginxpcretwotarball() { echo BULK_FETCH; }; libressldownload() { :; }; nginxzlibtarball() { :; }\n'
+                  'openssldownload() { :; }; tar() { return 0; }; wget() { return 0; }\n')
+    for needed in (0, 1):
+        gate = gate_setup + f'pcre_two_needed() {{ return {needed}; }}\n'
+        result = run(gate + 'ngxmoduletarball', src)
+        assert ('BULK_FETCH' in result.stdout) == (needed == 0), result.stdout
+        result = run(gate + 'ngxmoduletarball() { :; }; pcre_two_dir_check() { echo EARLY_FETCH; return 1; }\nchecknginxmodules',
+                     src, 1 if needed == 0 else 0)
+        assert ('EARLY_FETCH' in result.stdout) == (needed == 0), result.stdout
+    print('PASS: PCRE2 master copy stays valid; PCRE2 is fetched only for builds that use it')
+
+    # The PCRE1 clean-up keeps the runtime library that a restored nginx may load.
+    dep = work / 'nginx-dep'
+    for name in ('lib/libpcre.so', 'lib/libpcre.so.1', 'lib/libpcre.so.1.2.13', 'lib/libpcre.a', 'lib/libpcre2-8.so.0',
+                 'include/pcre.h', 'include/pcre2.h'):
+        (dep / name).parent.mkdir(parents=True, exist_ok=True)
+        (dep / name).touch()
+    cleanup = re.search(r'^    find /usr/local/nginx-dep/.*-delete$', pcre, re.M).group()
+    run(cleanup.replace('/usr/local/nginx-dep', str(dep)), work)
+    assert sorted(p.name for p in dep.rglob('*') if p.is_file()) == [
+        'libpcre.so.1', 'libpcre.so.1.2.13', 'libpcre2-8.so.0', 'pcre2.h']
+
+    # A failed njs clone, tag fetch, checkout or edit stops configure in the original directory.
+    njs_blocks = re.findall(r'^      pushd "\$DIR_TMP" \|\| return 1\n      rm -rf njs\n.*?^      popd$',
+                            (REPO / 'inc/nginx_configure.inc').read_text(), re.M | re.S)
+    assert len(njs_blocks) == 2
+    for block in njs_blocks:
+        for failure in ('clone', 'fetch', 'checkout', 'sed', 'none'):
+            run(f'DIR_TMP={shlex.quote(str(src))} NGINX_NJS_VER=1.0.3\n'
+                f'git() {{ [[ "$1" = {failure} ]] && return 9; [[ "$1" = clone ]] && mkdir -p njs; return 0; }}\n'
+                f'sed() {{ [[ {failure} != sed ]]; }}\n'
+                'block() {\n' + block + '\n}\nbefore=$PWD; block; status=$?\n'
+                '[[ "$PWD" = "$before" && ${#DIRSTACK[@]} -eq 1 ]] || exit 99; exit $status', work, 0 if failure == 'none' else 1)
+    print('PASS: PCRE1 clean-up keeps the runtime library; njs source failures stop configure')
 
     compile_helpers = ('source_pcre_two_install', 'nginx_pcreinstall', 'source_pcreinstall')
     compile_setup = '\n'.join(function(pcre, name) for name in compile_helpers) + f'''

@@ -719,7 +719,7 @@ centminfinish
 DIR_TMP="$work/src" CONFIGSCANBASE="$work/absent" CM_INSTALLDIR="$work/absent"
 NGX_LUANGINXLINKFILE=lua.tar.gz LIBRESSL_LINKFILE=libressl.tar.gz NGX_ZLIBLINKFILE=zlib.tar.gz
 LIBRESSL_SWITCH=n NGINX_PAGESPEED=n NGINX_OPENRESTY=n
-axelsetup() { :; }; cecho() { :; }; tar() { :; }
+axelsetup() { :; }; cecho() { :; }; tar() { :; }; pcre_two_needed() { return 1; }
 libressldownload() { :; }; nginxzlibtarball() { :; }
 ngxmoduletarball() { return 23; }; openssldownload() { :; }
 grep() { if [[ "$*" = '-c processor /proc/cpuinfo' ]]; then echo 2; else command grep "$@"; fi; }
