@@ -328,6 +328,36 @@ php_ext_missing_so_ini_restore() {
 }
 
 ########################################################################
+# zopcacheupgrade removes these inis before the build when the PHP branch changes. Keep a
+# copy, so a build that fails before make install doesn't leave the PHP still installed
+# without the extensions
+php_branch_ini_save() {
+  local ext
+  PHP_BRANCH_INI_DIR=$(mktemp -d "${DIR_TMP}/php-branch-ini.XXXXXX") || return 0
+  for ext in igbinary memcache memcached imagick zendopcache apc xcache; do
+    [ ! -f "${CONFIGSCANDIR}/${ext}.ini" ] || command cp -p "${CONFIGSCANDIR}/${ext}.ini" "$PHP_BRANCH_INI_DIR/"
+  done
+}
+
+php_branch_ini_restore() {
+  local ini target
+  [ -d "$PHP_BRANCH_INI_DIR" ] || return 0
+  for ini in "$PHP_BRANCH_INI_DIR"/*.ini; do
+    [ -f "$ini" ] || continue
+    target="${CONFIGSCANDIR}/${ini##*/}"
+    cmp -s "$ini" "$target" && continue
+    echo "restoring ${target} for the installed PHP"
+    command cp -pf "$ini" "$target"
+  done
+  php_branch_ini_discard
+}
+
+php_branch_ini_discard() {
+  [ ! -d "$PHP_BRANCH_INI_DIR" ] || rm -rf "$PHP_BRANCH_INI_DIR"
+  PHP_BRANCH_INI_DIR=''
+}
+
+########################################################################
 # PHP 8.6 upgrade notes for menu 5, shown only when moving from PHP < 8.6 to
 # 8.6+. 'pre' runs before the build, while the old PHP still answers php -m,
 # and records what will be lost; 'post' repeats the notes at the end so they
@@ -569,8 +599,9 @@ php_mcrypt_libs() {
 }
 
 # Report what is live after a failed menu 5 run and leave maintenance mode
-# when PHP-FPM is still serving. Files are never restored: after the library
-# update, restarting the previous PHP binary could fail.
+# when PHP-FPM is still serving. PHP itself is never restored: after the library
+# update, restarting the previous PHP binary could fail. Only the inis removed before
+# the build are put back when it stops before make install.
 php_upgrade_failed() {
   local status=$1 versionlock="${SCRIPT_DIR}/tools/php-libs-versionlock.sh"
   [[ "$php_upgrade_reported" = y ]] && return 0
@@ -580,6 +611,7 @@ php_upgrade_failed() {
   trap '' PIPE
   # an OpenSSL rebuild for PHP 7.4/8.0 that exited part way leaves its snapshot behind
   ! declare -F php_customssl_openssl_recover >/dev/null || php_customssl_openssl_recover
+  [[ "$php_upgrade_stage" != prepare ]] || php_branch_ini_restore
   [[ "$status" -eq 0 && "$php_maintenance_active" != y ]] && return 0
   echo
   cecho "PHP upgrade failed (status $status) at stage: $php_upgrade_stage" $boldyellow
@@ -618,6 +650,7 @@ funct_phpupgrade() {
   [[ -z "${CMM_PHP_SLOT:-}" ]] || php_slot_env_apply "$1" || return 1
   php_trainer_lock_build || return 1
   php_upgrade_stage=prepare php_upgrade_reported=n php_maintenance_active=n php_libs_updated=n
+  PHP_BRANCH_INI_DIR=''
   export CMM_PHPFPM_RESTART_DEFERRED=y
   # helpers that abort with exit still get the report
   previous_trap=$(trap -p EXIT)
@@ -977,6 +1010,7 @@ PHPMU_ALPHAVER=$(echo "$phpver")
     # it reads the primary's toggles and deletes inis they turn off: a PHP slot's extensions
     # come from php_slot_extensions instead
     [[ -n "${CMM_PHP_SLOT:-}" ]] || autodetectextensions
+    php_branch_ini_save
     zopcacheupgrade
     #addmysql_legacy
 
@@ -1382,6 +1416,7 @@ fi
 
     [[ -z "${CMM_PHP_SLOT:-}" ]] || php_slot_preinstall_check || return 1
     php_upgrade_stage=install
+    php_branch_ini_discard
     if [[ "${CMM_PHP_OPT_PAIR_READY:-n}" = y ]]; then
         time cmm_php_optimized_install
     else

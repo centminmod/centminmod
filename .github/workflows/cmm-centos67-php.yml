@@ -31,6 +31,7 @@ on:
       - 'inc/geoip.inc'
       - 'inc/zendopcache_55ini.inc'
       - 'inc/zendopcache_tweaks.inc'
+      - 'inc/zendopcache_upgrade.inc'
       - 'inc/downloads_centossix.inc'
       - 'inc/downloads_centosseven.inc'
       - 'addons/php72-mcrypt.sh'
