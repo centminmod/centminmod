@@ -1311,8 +1311,18 @@ install_libgd_external() {
     fi
 
     make clean
+    GD_AVIF_OPT=""
     if [[ "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9' || "$CENTOS_TEN" -eq '10' ]] && [[ "$PHP_GD_AVIF" = [yY] ]]; then
-      GD_AVIF_OPT=' --with-avif'
+      # every PHP version shares this libgd, so build it with AVIF for PHP 7.4/8.0 too;
+      # without libavif-devel, --with-avif would stop the libgd build
+      if [[ -z "$(rpm -qa libavif-devel)" ]]; then
+        $YUMDNFBIN -y install libavif-devel
+      fi
+      if [[ -n "$(rpm -qa libavif-devel)" ]]; then
+        GD_AVIF_OPT=' --with-avif'
+      else
+        cecho "libavif-devel install failed: building libgd without AVIF support" $boldyellow
+      fi
     fi
     ./configure --prefix="/usr/local/libgd/${LIBGD_EXTERNAL_VER}"${GD_AVIF_OPT}
     make -j$(nproc)
