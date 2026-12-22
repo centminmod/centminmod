@@ -140,3 +140,40 @@ libzip_install() {
     fi
   popd
 }
+
+# CentOS 6: PHP 7.4+ has no bundled libzip, and cmake3 3.6 is too old for LIBZIP_VER.
+# Build the last libzip release it can configure under /opt, not /usr/local, so the
+# argon2/sodium/libzip checks for PHP 7.2/7.3, which use the bundled libzip, don't change
+libzip_install_centossix() {
+  local ver='1.10.1' sha256='9669ae5dfe3ac5b3897536dc8466a874c8cf2c0e3b1fdd08d75b273884299363'
+  local prefix="/opt/libzip-${ver}" tarball="libzip-${ver}.tar.gz" libdir='lib'
+  [[ "$(uname -m)" != 'x86_64' ]] || libdir='lib64'
+  if [[ ! -f "${prefix}/include/zip.h" || ! -f "${prefix}/${libdir}/libzip.so" ]]; then
+    [ -f /usr/bin/cmake3 ] || yum -y install cmake3
+    (
+      cd "$DIR_TMP" || exit 1
+      if ! echo "${sha256}  ${tarball}" | sha256sum -c --status - 2>/dev/null; then
+        cecho "Download ${tarball} ..." $boldyellow
+        rm -f "$tarball"
+        wget --progress=bar "https://github.com/nih-at/libzip/releases/download/v${ver}/${tarball}" --tries=3 || exit 1
+        echo "${sha256}  ${tarball}" | sha256sum -c - || exit 1
+      fi
+      rm -rf "libzip-${ver}"
+      tar xzf "$tarball" && mkdir "libzip-${ver}/build" && cd "libzip-${ver}/build" || exit 1
+      cmake3 .. \
+      -DCMAKE_INSTALL_PREFIX="$prefix" \
+      -DCMAKE_INSTALL_LIBDIR="$libdir" \
+      -DCMAKE_C_FLAGS="-fPIC -O2 -fstack-protector -D_FORTIFY_SOURCE=2" \
+      -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,relro,-z,now" \
+      -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF \
+      -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF || exit 1
+      make${MAKETHREADS} && make install
+    ) || return 1
+    [[ -f "${prefix}/include/zip.h" && -f "${prefix}/${libdir}/libzip.so" ]] || return 1
+  fi
+  export LIBZIP_CFLAGS="-I${prefix}/include"
+  export LIBZIP_LIBS="-L${prefix}/${libdir} -lzip"
+  LIBZIP_LD_PATH="${prefix}/${libdir}:"
+  LIBZIP_RPATH=" -Wl,-rpath,${prefix}/${libdir}"
+  LIBZIP_PKG_CONFIG_PATH="${prefix}/${libdir}/pkgconfig:"
+}

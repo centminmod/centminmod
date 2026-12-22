@@ -4927,6 +4927,15 @@ elif [[ "$INITIALINSTALL" != [yY] ]]; then
   PHPXPMOPT="--with-xpm-dir=${PLIBDIR}"
 fi
 
+# without this a missing zip.h only shows up at make: the preset LIBZIP_CFLAGS skips
+# PHP configure's pkg-config check
+if [[ "$CENTOS_SIX" -eq '6' && "$ZIPOPT" = '--with-zip' ]]; then
+  if ! libzip_install_centossix; then
+    echo "ERROR: libzip build for the PHP zip extension failed on CentOS 6; installation stopped." >&2
+    { PHPCONFIGURE_ERR=1; return 1; }
+  fi
+fi
+
 if [[ "$PHPMVER" = '7.4' || "$PHPMUVER" = '7.4' || "$PHPMVER" = '8.0' || "$PHPMUVER" = '8.0' || "$PHPMVER" = '8.1' || "$PHPMUVER" = '8.1' || "$PHPMVER" = '8.2' || "$PHPMUVER" = '8.2' || "$PHPMVER" = '8.3' || "$PHPMUVER" = '8.3' || "$PHPMVER" = '8.4' || "$PHPMUVER" = '8.4' || "$PHPMVER" = '8.5' || "$PHPMUVER" = '8.5' || "$PHPVER_ID" -ge '80000' ]]; then
   # ensure libpng-devel paths are found by PHP 7.4+
   if [ -f /usr/bin/libpng-config ]; then
