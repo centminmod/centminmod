@@ -817,7 +817,7 @@ nginxpcretwotarball() {
 
     cecho "Download ${PCRETWOLINKFILE} ..." $boldyellow
     # consult master file if it exists copy it over rather than re-downloading
-    if [ -f "${MASTER_PCRETWOLINKFILE}" ]; then
+    if [ -s "${MASTER_PCRETWOLINKFILE}" ] && tar -tzf "${MASTER_PCRETWOLINKFILE}" >/dev/null 2>&1; then
       \cp -f "${MASTER_PCRETWOLINKFILE}" "${PCRETWOLINKFILE}"
     fi
     if [[ -s "${PCRETWOLINKFILE}" && "$(tar -tzf ${PCRETWOLINKFILE} >/dev/null 2>&1; echo $?)" -eq '0' ]]; then
@@ -826,13 +826,13 @@ nginxpcretwotarball() {
         echo "wget --progress=bar ${PCRETWOLINK} -O ${PCRETWOLINKFILE} --tries=3"
         wget --progress=bar "${PCRETWOLINK}" -O "${PCRETWOLINKFILE}" --tries=3
 ERROR=$?
-        # copy download to master copy for reuse without needing to re-download
-        \cp -f "${PCRETWOLINKFILE}" "${MASTER_PCRETWOLINKFILE}"
-  if [[ "$ERROR" != '0' ]]; then
-  cecho "Error: ${PCRETWOLINKFILE} download failed." $boldgreen
+  if [[ "$ERROR" != '0' || ! -s "${PCRETWOLINKFILE}" ]] || ! tar -tzf "${PCRETWOLINKFILE}" >/dev/null 2>&1; then
+  cecho "Error: ${PCRETWOLINKFILE} download failed or invalid archive." $boldgreen
 checklogdetails
   exit 1
 else 
+        # copy a valid download to master copy for reuse without needing to re-download
+        \cp -f "${PCRETWOLINKFILE}" "${MASTER_PCRETWOLINKFILE}"
          cecho "Download done." $boldyellow
 #echo ""
   fi
@@ -1333,9 +1333,8 @@ echo ""
     fi    
 
 nginxpcretarball
-# PCRE2 is only built when NGINX_PCRE_TWO='y' (pcre_two_dir_check fetches it again then),
-# so a failed PCRE2 download must not stop installs and menu 4 runs that do not use it
-if [[ "$NGINX_PCRE_TWO" = [yY] ]]; then
+# a failed PCRE2 download must not stop installs and menu 4 runs that do not use it
+if pcre_two_needed; then
   nginxpcretwotarball
 fi
 nginxwebdavtarball
