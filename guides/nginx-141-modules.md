@@ -67,11 +67,11 @@ These apply on your next nginx rebuild, with no settings to change:
 
 | Module | Version | Notes |
 |--------|---------|-------|
-| njs | 1.0.1 → 1.0.2 | CVE-2026-101025 (memory exhaustion on malformed XML), CVE-2026-101019 (signed XML validation) |
+| njs | 1.0.1 → 1.0.3 | CVE-2026-101025 (memory exhaustion on malformed XML), CVE-2026-101019 (signed XML validation) |
 | ngx_cache_purge | 3.0.3 → 3.0.4 | CVE-2026-108981: a purge could follow symlinks and delete files the worker can access |
-| Angie | 1.11.4 → 1.12.4 | 17 CVE fixes. Angie 1.12 reads `/etc/resolv.conf` by default; Centmin Mod's nginx.conf already sets `resolver 127.0.0.1`, so stock configs are unaffected |
-| freenginx | 1.30.1 → 1.30.2 | CVE-2026-97629 (TLS session ticket key) |
-| headers-more | 0.40 → 0.41 | Content type matches ignore case and parameters |
+| Angie | 1.11.4 → 1.12.5 | 17 CVE fixes. Angie 1.12 reads `/etc/resolv.conf` by default; Centmin Mod's nginx.conf already sets `resolver 127.0.0.1`, so stock configs are unaffected |
+| freenginx | 1.30.1 → 1.30.4 | CVE-2026-97629 (TLS session ticket key); CVE-2026-123007 and CVE-2026-123633 (HTTP/2), CVE-2026-121810 (HTTP/3) and CVE-2026-113425 (mail proxy), all memory safety; a TLSv1.3 worker crash |
+| headers-more | 0.40 → 0.42 | Content type matches ignore case and parameters |
 | echo | 0.65 → 0.66 | |
 | ngx_http_redis | 0.4.0-cmm → 0.4.1-cmm | |
 | ModSecurity | libmodsecurity 3.0.17 → 3.0.18, connector 1.0.4 → 1.0.5 | 3.0.18 fixes 18 security advisories and 1.0.5 fixes 12, including worker crashes and CPU exhaustion. Both are pinned releases from github.com/owasp-modsecurity. Builds before 141.00beta01 used git master |

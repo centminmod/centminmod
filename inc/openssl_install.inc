@@ -1489,6 +1489,9 @@ AWS_LC_RPMS='
 5.18.0-1 el8 b2198be5dc457891c533fe3c3c62bee79fabd5fa6f32704208c02533ae32ce90
 5.18.0-1 el9 1ebe1d80cf85926bdcd3f97a77b827f884e3bcdf75352a98f0bf98445a35b0c1
 5.18.0-1 el10 f95ea5920d40ec5f909f12d2750da3f44eda6fae06cb7b6808b22b0eec3661bb
+5.19.0-1 el8 a687779124bdf1f2e13ef93b308bc99e750cc882605e84567882ac183675a35b
+5.19.0-1 el9 ec1ec0304b24de9a7ee4b5b3889567b0b322becd2960672e908778b483362a1b
+5.19.0-1 el10 d64ad94cd73456bde0854d153921f8862eabf918a80bd9c2324928b5ac2cf0b8
 '
 # Withdrawn RPMs as <version>-<release>.el<N> (5.16.0-1.el10): never installed,
 # and replaced when found installed. Only ever add lines.

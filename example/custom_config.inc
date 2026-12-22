@@ -845,7 +845,7 @@
 # Freenginx Version
 # Freenginx version if FREENGINX_INSTALL='y'
 # Git History: Added 2024-02-17 (5d801902)
-#FREENGINX_VERSION='1.30.3'
+#FREENGINX_VERSION='1.30.4'
 
 # Freenginx Backport Patches
 # FreeNginx Security Patches Backported to Standard Nginx
@@ -898,7 +898,7 @@
 # Angie is another Nginx fork (not currently used)
 # Angie 1.12.0+ turns on 'resolver conf' (/etc/resolv.conf) by default, 'resolver off;' restores the old behaviour
 # Git History: Added 2024-03-27 (95eba223)
-#NGINX_ANGIE_VERSION='Angie-1.12.4'
+#NGINX_ANGIE_VERSION='Angie-1.12.5'
 
 # Angie ACME Module
 # Angie builds only (centmin.sh menu 4 with nginx version 'angie'): compiles Angie's
@@ -1343,7 +1343,7 @@
 # nginScript version tag
 # Reference: https://github.com/nginx/njs
 # Git History: Added 2023-05-31 (769907e5)
-#NGINX_NJS_VER='1.0.2'  
+#NGINX_NJS_VER='1.0.3'  
 
 # Nginx NJS QuickJS Engine
 # Builds njs with the QuickJS engine as well, so 'js_engine qjs;' works in
@@ -1355,7 +1355,7 @@
 #   - Passes -I/-L for it so njs nginx/config detects QuickJS
 #   - Stops the nginx build after ./configure if njs did not detect QuickJS, so
 #     the running nginx is not replaced by one without 'js_engine qjs;'
-# Reference: https://github.com/nginx/njs/blob/1.0.2/README.md, https://bellard.org/quickjs/
+# Reference: https://github.com/nginx/njs/blob/1.0.3/README.md, https://bellard.org/quickjs/
 #NGINX_NJS_QUICKJS='n'
 #NGINX_NJS_QUICKJS_VER='2026-06-04'
 
@@ -2134,7 +2134,7 @@
 # Nginx PCRE2 Version
 # PCRE2 10.x version
 # Git History: Added 2021-12-29 (dbf5bac3)
-#NGINX_PCRETWOVER='10.49'  
+#NGINX_PCRETWOVER='10.50'  
 
 # Nginx Custom zlib
 # Use custom zlib instead of system version
@@ -3936,7 +3936,7 @@
 # AWS-LC version tag
 # Reference: https://github.com/aws/aws-lc/tags
 # Git History: Added 2024-06-21 (13e367fa)
-#AWS_LC_VERSION='v5.18.0'
+#AWS_LC_VERSION='v5.19.0'
 
 # AWS-LC Directory
 # Git History: Added 2024-06-10 (304dd425)
@@ -5398,7 +5398,7 @@
 # 2.x line: mongodb 1.21.x and 2.1.x do not build on PHP 8.6. mongodb 2.x
 # removes deprecated 1.x APIs; applications using the mongodb/mongodb
 # library need its 2.x release
-#MONGODBPHP_EIGHTSIX_VER='2.5.10'
+#MONGODBPHP_EIGHTSIX_VER='2.6.0'
 
 # MongoDB SASL Support
 # SASL authentication (not working yet, keep = n)
@@ -5479,7 +5479,7 @@
 
 # Mailparse PHP 7.4+ Compatible Version
 # Git History: Added 2023-10-11 (38262abf)
-#MAILPARSEPHPSEVENFOUR_COMPATVER='3.2.2'
+#MAILPARSEPHPSEVENFOUR_COMPATVER='3.2.3'
 
 # PHP GeoIP Extension Always Reinstall
 # GeoIP extension always reinstalled on PHP recompiles
@@ -5868,7 +5868,7 @@
 
 # Memcached Server Version
 # Git History: First added 2014-04-24 (c4b6d98a), Last modified 2016-02-15 (7240145c)
-#MEMCACHED_VERSION='1.6.46'  
+#MEMCACHED_VERSION='1.6.47'  
 
 # Memcached TLS Support
 # Enable TLS encryption for Memcached connections
