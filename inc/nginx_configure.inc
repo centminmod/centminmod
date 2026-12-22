@@ -3479,11 +3479,11 @@ fi
     FLTO_OPT=""
     if [[ "$DYNAMIC_SUPPORT" = [yY] && "$NGXDYNAMIC_NJS" = [yY] ]]; then
       NGINX_NJSOPT=' --add-dynamic-module=../njs/nginx'
-      pushd "$DIR_TMP"
+      pushd "$DIR_TMP" || return 1
       rm -rf njs
       # njs 0.9.6+ auto/cc checks the whole quoted $CC with command -v, which rejects a
       # CC with a ccache prefix or compiler flags, so check only its first word
-      git clone https://github.com/nginx/njs && (cd njs && git fetch --tags && git checkout tags/$NGINX_NJS_VER && sed -i 's|command -v "${CC}"|command -v "${CC%% *}"|' auto/cc)
+      git clone https://github.com/nginx/njs && (cd njs && git fetch --tags && git checkout "tags/$NGINX_NJS_VER" && sed -i 's|command -v "${CC}"|command -v "${CC%% *}"|' auto/cc) || { echo "error: could not get njs $NGINX_NJS_VER source"; popd; return 1; }
       popd
       # if [ ! -f /usr/bin/hg ]; then
       #   time $YUMDNFBIN -y install mercurial${DISABLEREPO_DNF}
@@ -3512,11 +3512,11 @@ fi
       fi
     else
       NGINX_NJSOPT=' --add-module=../njs/nginx'
-      pushd "$DIR_TMP"
+      pushd "$DIR_TMP" || return 1
       rm -rf njs
       # njs 0.9.6+ auto/cc checks the whole quoted $CC with command -v, which rejects a
       # CC with a ccache prefix or compiler flags, so check only its first word
-      git clone https://github.com/nginx/njs && (cd njs && git fetch --tags && git checkout tags/$NGINX_NJS_VER && sed -i 's|command -v "${CC}"|command -v "${CC%% *}"|' auto/cc)
+      git clone https://github.com/nginx/njs && (cd njs && git fetch --tags && git checkout "tags/$NGINX_NJS_VER" && sed -i 's|command -v "${CC}"|command -v "${CC%% *}"|' auto/cc) || { echo "error: could not get njs $NGINX_NJS_VER source"; popd; return 1; }
       popd
       # if [ ! -f /usr/bin/hg ]; then
       #   time $YUMDNFBIN -y install mercurial${DISABLEREPO_DNF}
