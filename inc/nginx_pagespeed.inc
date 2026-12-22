@@ -483,6 +483,10 @@ if [[ "$NGINX_PAGESPEED" = [nN] ]]; then
   if [[ ! -z "$CHECKVHOSTFORPS" ]]; then
     for v in $CHECKVHOSTFORPS
     do
+      if [[ -L "$v" ]]; then
+        echo "symlinked vhost left unchanged, comment out its pagespeed includes by hand: $v"
+        continue
+      fi
       echo
       echo "commenting out pagespeed includes in $v"
       sed -i 's/include \/usr\/local\/nginx\/conf\/pagespeed.conf;/#include \/usr\/local\/nginx\/conf\/pagespeed.conf;/g' "$v"

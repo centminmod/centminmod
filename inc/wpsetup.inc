@@ -1057,9 +1057,9 @@ fi
 # setup https://community.centminmod.com/threads/13847/
 if [ ! -d /usr/local/nginx/conf/ssl/cloudflare/${vhostname} ]; then
   mkdir -p /usr/local/nginx/conf/ssl/cloudflare/${vhostname}
-  wget -4 $CLOUDFLARE_AUTHORIGINPULLCERT -O /usr/local/nginx/conf/ssl/cloudflare/${vhostname}/origin.crt
+  /usr/local/src/centminmod/tools/cf-authenticated-origin-cert-update.sh fetch "$CLOUDFLARE_AUTHORIGINPULLCERT" /usr/local/nginx/conf/ssl/cloudflare/${vhostname}/origin.crt -4
 elif [ -d /usr/local/nginx/conf/ssl/cloudflare/${vhostname} ]; then
-  wget -4 $CLOUDFLARE_AUTHORIGINPULLCERT -O /usr/local/nginx/conf/ssl/cloudflare/${vhostname}/origin.crt
+  /usr/local/src/centminmod/tools/cf-authenticated-origin-cert-update.sh fetch "$CLOUDFLARE_AUTHORIGINPULLCERT" /usr/local/nginx/conf/ssl/cloudflare/${vhostname}/origin.crt -4
 fi
 
 if [ ! -f /usr/local/nginx/conf/ssl_include.conf ]; then
@@ -4454,6 +4454,7 @@ fi
 END
 
 chmod 0700 /root/tools/wp_uninstall_${vhostname}.sh
+wp_uninstall_vhostcheck /root/tools/wp_uninstall_${vhostname}.sh
 
   cecho "------------------------------------------------------------" $boldgreen
   cecho "Created wp_updater_${vhostname}.sh script" $boldyellow

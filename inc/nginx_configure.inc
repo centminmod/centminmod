@@ -114,10 +114,20 @@ checksec_nginx() {
   fi
 }
 
+nginx_vhost_files() {
+  # conf.d vhosts an nginx upgrade may edit: regular files only. sed -i would
+  # replace a symlink with a regular file, and the rollback snapshot does not
+  # hold the file a symlink points to
+  find /usr/local/nginx/conf/conf.d -maxdepth 1 -type f -name '*.conf' | sort
+}
+
 nginx_deprecate_httptwo_param() {
+  find /usr/local/nginx/conf/conf.d -maxdepth 1 -type l -name '*.conf' | while read -r v; do
+      echo "symlinked vhost left unchanged, update it by hand if nginx -t reports it: $v"
+  done
   if [[ "$DETECT_NGXVER" -ge '1025001' ]]; then
       echo "Update deprecated listen directive's http2 option in Nginx 1.25.1+"
-      for v in "$(ls /usr/local/nginx/conf/conf.d/*.conf)"; do
+      for v in $(nginx_vhost_files); do
           echo "$v";
           grep -E -n 'listen .*http2' $v;
           echo "---";
@@ -129,7 +139,7 @@ nginx_deprecate_httptwo_param() {
       echo
   elif [[ "$DETECT_NGXVER" -le '1025000' ]]; then
       echo "Revert listen directive's http2 option for Nginx 1.25.0 and below"
-      for v in "$(ls /usr/local/nginx/conf/conf.d/*.conf)"; do
+      for v in $(nginx_vhost_files); do
           echo "$v";
           grep -E -n 'listen 443 ssl|http2 on' $v;
           echo "---";
@@ -190,8 +200,7 @@ nginx_httptwo_directive() {
 # from 060bdd8b) to 16k. 16k doubled HTTPS throughput for a 139 KB cached
 # page vs 4k, and a TTFB lab found no first-byte cost.
 # Custom values and commented lines are left alone. Symlinks are skipped
-# here, but menu 4's earlier vhost loops (sed -i) already replace conf.d
-# symlinks with regular files, so in a menu 4 run they migrate like the rest.
+# here and in menu 4's other vhost loops (nginx_vhost_files).
 # Runs before menu 4's nginx -t, so a failed check restores the conf
 # snapshot. NGINX_ALLOWOVERRIDE='n' skips it.
 nginx_sslbuffer_default_update() {

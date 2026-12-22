@@ -1705,36 +1705,40 @@ echo "sed -i \"s|#x#   root /home/nginx/domains/${vhostname}/public;|   root /ho
 echo "sed -i \"s|#x#   include \/usr\/local\/nginx\/conf\/staticfiles.conf;|   include \/usr\/local\/nginx\/conf\/staticfiles.conf;|\" \"/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf\""
 echo "sed -i \"s|#x# }| }|\" \"/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf\""
 
-sed -i 's|^##x# HTTPS-DEFAULT|#x# HTTPS-DEFAULT|g' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i "s|#x# server {| server {|" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i "s|#x#   $DEDI_LISTEN|   $DEDI_LISTEN|" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
+# all edits in one sed run, so the vhost is switched in one step or not at all
+switchdefault_v6=()
 if [[ "$VPS_IPSIX_CHECK_DISABLE" != [yY] && "$IP_SYSTEM_VALIDATE_V6" -eq '0' ]]; then
-  sed -i "s|#x#   $DEDI_LISTEN_V6_ESCAPED|   $DEDI_LISTEN_V6|" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
+  switchdefault_v6=(-e "s|#x#   $DEDI_LISTEN_V6_ESCAPED|   $DEDI_LISTEN_V6|")
 fi
-sed -i "s|#x#   server_name ${vhostname} www.${vhostname};|   server_name ${vhostname} www.${vhostname};|" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i "s|#x#   return 302 https:\/\/${vhostname}\$request_uri;|   return 302 https:\/\/${vhostname}\$request_uri;|" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i "s|#x#   root /home/nginx/domains/${vhostname}/public;|   root /home/nginx/domains/${vhostname}/public;|" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i "s|#x#   include \/usr\/local\/nginx\/conf\/staticfiles.conf;|   include \/usr\/local\/nginx\/conf\/staticfiles.conf;|" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i "s|#x# }| }|" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-
-# remove duplicates
-sed -i '/^# Centmin Mod Getting Started Guide/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^# must read https:\/\/centminmod.com\/getstarted.html/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^# For HTTP\/2 SSL Setup/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^# read https:\/\/centminmod.com\/nginx_configure_https_ssl_spdy.html/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^# read https:\/\/centminmod.com\/letsencrypt-freessl.html/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^# redirect from www to non-www  forced SSL/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^# uncomment, save file and restart Nginx to enable/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^# if unsure use return 302 before using return 301/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^# server {/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i "/^#   server_name ${vhostname} www.${vhostname};/d" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^#    return 302 https:\/\/$server_name$request_uri;/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^# }/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^#       listen   80;/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/#       listen   \[::\]:80;/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i "/^#       server_name ${vhostname} www.${vhostname};/d" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-sed -i '/^#       return 302 https:\/\/$server_name$request_uri;/d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-
+if ! sed -i -e 's|^##x# HTTPS-DEFAULT|#x# HTTPS-DEFAULT|g' \
+  -e "s|#x# server {| server {|" \
+  -e "s|#x#   $DEDI_LISTEN|   $DEDI_LISTEN|" \
+  "${switchdefault_v6[@]}" \
+  -e "s|#x#   server_name ${vhostname} www.${vhostname};|   server_name ${vhostname} www.${vhostname};|" \
+  -e "s|#x#   return 302 https:\/\/${vhostname}\$request_uri;|   return 302 https:\/\/${vhostname}\$request_uri;|" \
+  -e "s|#x#   root /home/nginx/domains/${vhostname}/public;|   root /home/nginx/domains/${vhostname}/public;|" \
+  -e "s|#x#   include \/usr\/local\/nginx\/conf\/staticfiles.conf;|   include \/usr\/local\/nginx\/conf\/staticfiles.conf;|" \
+  -e "s|#x# }| }|" \
+  -e '/^# Centmin Mod Getting Started Guide/d' \
+  -e '/^# must read https:\/\/centminmod.com\/getstarted.html/d' \
+  -e '/^# For HTTP\/2 SSL Setup/d' \
+  -e '/^# read https:\/\/centminmod.com\/nginx_configure_https_ssl_spdy.html/d' \
+  -e '/^# read https:\/\/centminmod.com\/letsencrypt-freessl.html/d' \
+  -e '/^# redirect from www to non-www  forced SSL/d' \
+  -e '/^# uncomment, save file and restart Nginx to enable/d' \
+  -e '/^# if unsure use return 302 before using return 301/d' \
+  -e '/^# server {/d' \
+  -e "/^#   server_name ${vhostname} www.${vhostname};/d" \
+  -e '/^#    return 302 https:\/\/$server_name$request_uri;/d' \
+  -e '/^# }/d' \
+  -e '/^#       listen   80;/d' \
+  -e '/#       listen   \[::\]:80;/d' \
+  -e "/^#       server_name ${vhostname} www.${vhostname};/d" \
+  -e '/^#       return 302 https:\/\/$server_name$request_uri;/d' \
+  "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"; then
+  echo "failed: could not update /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf, it is unchanged"
+  return 1
+fi
 
   echo
   echo "remove /usr/local/nginx/conf/conf.d/$vhostname.conf"
@@ -1758,7 +1762,7 @@ gen_selfsigned() {
   # setup https://community.centminmod.com/threads/13847/
   if [ ! -d /usr/local/nginx/conf/ssl/cloudflare/${vhostname} ]; then
     mkdir -p /usr/local/nginx/conf/ssl/cloudflare/${vhostname}
-    wget $CLOUDFLARE_AUTHORIGINPULLCERT -O origin.crt
+    /usr/local/src/centminmod/tools/cf-authenticated-origin-cert-update.sh fetch "$CLOUDFLARE_AUTHORIGINPULLCERT" /usr/local/nginx/conf/ssl/cloudflare/${vhostname}/origin.crt
   fi
 
   if [ ! -f /usr/local/nginx/conf/ssl_include.conf ]; then
@@ -1900,9 +1904,9 @@ fi
 # setup https://community.centminmod.com/threads/13847/
 if [ ! -d /usr/local/nginx/conf/ssl/cloudflare/${vhostname} ]; then
   mkdir -p /usr/local/nginx/conf/ssl/cloudflare/${vhostname}
-  wget $CLOUDFLARE_AUTHORIGINPULLCERT -O origin.crt
+  /usr/local/src/centminmod/tools/cf-authenticated-origin-cert-update.sh fetch "$CLOUDFLARE_AUTHORIGINPULLCERT" /usr/local/nginx/conf/ssl/cloudflare/${vhostname}/origin.crt
 elif [ -d /usr/local/nginx/conf/ssl/cloudflare/${vhostname} ]; then
-  wget $CLOUDFLARE_AUTHORIGINPULLCERT -O origin.crt
+  /usr/local/src/centminmod/tools/cf-authenticated-origin-cert-update.sh fetch "$CLOUDFLARE_AUTHORIGINPULLCERT" /usr/local/nginx/conf/ssl/cloudflare/${vhostname}/origin.crt
 fi
 
 if [ ! -f /usr/local/nginx/conf/ssl_include.conf ]; then
@@ -2165,19 +2169,190 @@ fi # "${MAIN_HOSTNAMEVHOSTSSLFILE}" doesn't exist
 }
 
 #####################
+acme_replace_file() {
+  # acme_replace_file FILE COMMAND [ARGS]: replace FILE with the output of COMMAND
+  # in one step. When COMMAND or a write fails, i.e. a full disk, FILE is unchanged
+  local target tmp
+  if ! target=$(readlink -f "$1") || ! tmp=$(mktemp "${target}.XXXXXX"); then
+    echo "failed: could not write $1, it is unchanged"
+    return 1
+  fi
+  shift
+  if "$@" > "$tmp" && [ -s "$tmp" ]; then
+    if [ -f "$target" ]; then
+      chmod --reference="$target" "$tmp" && chown --reference="$target" "$tmp"
+    else
+      chmod 0644 "$tmp"
+    fi && mv -f "$tmp" "$target" && return 0
+  fi
+  rm -f "$tmp"
+  echo "failed: could not write $target, it is unchanged"
+  return 1
+}
+
+#####################
+acme_vhost_backup() {
+  # back up the site's nginx vhosts and SSL include before an order edits them
+  local src dst
+  # set by this order for acme_crtkeyinc_switch, not left over from a previous one
+  CRTKEYINC_TRUSTED=''
+  for src in "$SSLVHOST_CONFIG" "/usr/local/nginx/conf/conf.d/${vhostname}.conf" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"; do
+    [ -f "$src" ] || continue
+    dst="${ACMEBACKUPDIR}/${src##*/}-acmebackup-${DT}"
+    if ! cp -aL "$src" "$dst" || ! cmp -s "$src" "$dst"; then
+      echo "failed: could not back up $src to $dst, nothing was changed"
+      return 1
+    fi
+  done
+}
+
+#####################
+acme_vhost_awk() {
+  # acme_vhost_awk include|vhost|names FILE: read an nginx vhost file by server block.
+  # include prints the site's inline ssl_certificate, ssl_certificate_key,
+  #   ssl_trusted_certificate and ssl_dhparam lines
+  # vhost prints FILE with those lines replaced by the ${vhostname}.crt.key.conf include
+  # names prints FILE with server_name set to $DOMAIN_LISTNGX, only in the site's own
+  #   server blocks when FILE has more than one TLS server block
+  # exits 3 when there are no inline lines to move and 4 when it can not tell which
+  # lines are the site's
+  LC_ALL=C awk -v mode="$1" -v site="$vhostname" -v newnames="$DOMAIN_LISTNGX" \
+    -v inc="/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" '
+  function has(list, name) { return index(" " tolower(list) " ", " " tolower(name) " ") }
+  function directive() {
+    if (b && depth == 1) {
+      if (cmd ~ /^ssl_(certificate|certificate_key|trusted_certificate|dhparam)$/) {
+        if (start != NR || midway) bad[b] = 1
+        active[NR] = b
+        lines[b] = lines[b] "\n" cmd args
+        if (cmd == "ssl_certificate") tls[b] = cert[b] = 1
+        if (!pos[b] || (cmd == "ssl_dhparam" && !dhparam[b])) pos[b] = NR
+        if (cmd == "ssl_dhparam") dhparam[b] = 1
+      } else {
+        other = 1
+        if (cmd == "server_name") names[b] = names[b] args
+        if (cmd == "listen" && args ~ / (ssl|quic)( |$)/) tls[b] = 1
+        if (cmd == "include" && args == " " inc) used = tls[b] = done[b] = 1
+      }
+    }
+    cmd = args = ""
+  }
+  {
+    line[NR] = s = $0
+    sub(/\r$/, "", s)
+    at[NR] = b
+    midway = (cmd != "")
+    other = brace = 0
+    if (b && depth == 1 && !midway && s ~ /^[ \t]*#+[ \t]*ssl_(certificate|certificate_key|trusted_certificate|dhparam)[ \t]+[^ \t;]+[ \t]*;/) note[NR] = b
+    # drop escapes, ${variables}, comments and what quotes hide from nginx
+    gsub(/\\./, "_", s)
+    gsub(/\$\{[^}]*\}/, "_", s)
+    while (match(s, /"[^"]*"|\047[^\047]*\047/)) {
+      q = substr(s, RSTART + 1, RLENGTH - 2)
+      if (lua) q = "_"
+      gsub(/[][{}()#;"\047 \t]/, "_", q)
+      s = substr(s, 1, RSTART - 1) q substr(s, RSTART + RLENGTH)
+    }
+    if (lua) sub(/--.*/, "", s)
+    else if (match(s, /(^|[ \t;{}])#/)) s = substr(s, 1, RSTART + RLENGTH - 2)
+    gsub(/[{};]/, " & ", s)
+    n = split(s, word, /[ \t]+/)
+    for (i = 1; i <= n; i++) {
+      w = word[i]
+      if (w == "") continue
+      if (lua) {
+        if (w == "{") lua++
+        if (w == "}" && !--lua) cmd = args = ""
+      } else if (w == "{") {
+        brace = 1
+        if (cmd ~ /_by_lua_block$/) { lua = 1; continue }
+        if (!depth++ && cmd == "server") at[NR] = b = ++blocks
+        cmd = args = ""
+      } else if (w == "}") {
+        brace = 1
+        if (!--depth) b = 0
+        cmd = args = ""
+      } else if (w == ";") directive()
+      else if (cmd == "") { cmd = w; start = NR }
+      else args = args " " w
+    }
+    if (NR in active) {
+      if (cmd != "" || brace) bad[active[NR]] = 1
+      if (other) shared[active[NR]] = 1
+    }
+  }
+  END {
+    for (i = 1; i <= blocks; i++) {
+      count += tls[i]
+      if (tls[i] && !has(names[i], site)) othernames = othernames names[i]
+    }
+    if (mode == "names") {
+      many = (count > 1 && !depth && !lua)
+      if (many) {
+        n = split(newnames, word, " ")
+        newnames = ""
+        for (i = 1; i <= n; i++) if (!has(othernames, word[i])) newnames = newnames (newnames == "" ? "" : " ") word[i]
+      }
+      for (i = 1; i <= NR; i++) {
+        if ((!many || !at[i] || has(names[at[i]], site)) && match(line[i], /server_name .*/)) line[i] = substr(line[i], 1, RSTART - 1) "server_name " newnames ";"
+        print line[i]
+      }
+      exit 0
+    }
+    count = 0
+    for (i = 1; i <= blocks; i++) if (cert[i]) {
+      count++
+      last = i
+      if (!own && has(names[i], site)) own = i
+    }
+    if (!count || (!own && used)) exit 3
+    if (!own && count == 1) own = last
+    if (!own) exit 4
+    if (done[own]) exit 3
+    if (bad[own] || depth || lua) exit 4
+    # another TLS block with the same certificate lines uses the same include
+    for (i = 1; i <= blocks; i++) move[i] = (i == own || (cert[i] && lines[i] == lines[own] && !bad[i] && !done[i] && !shared[i] && !shared[own]))
+    for (i = 1; i <= NR; i++) {
+      if (mode == "include") {
+        if (active[i] == own || note[i] == own) print line[i]
+      } else if (move[active[i]]) {
+        if (pos[active[i]] == i) print "  include " inc ";"
+      } else if (note[i] != own) print line[i]
+    }
+  }' "$2"
+}
+
+#####################
+acme_vhost_names() {
+  acme_replace_file "$SSLVHOST_CONFIG" acme_vhost_awk names "$SSLVHOST_CONFIG"
+}
+
+#####################
 convert_crtkeyinc() {
   # if existing or previous /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf has the ssl cert key and trust files
   # inline in vhost, need to move them to their own include file for acmetool.sh at
   # /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-if [[ ! -z "$(grep -E 'ssl_dhparam|ssl_certificate|ssl_trusted_certificate' /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf)" ]]; then
-  grep -E 'ssl_dhparam|ssl_certificate|ssl_trusted_certificate' /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf > /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-fi
-echo "cat /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
-cat /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-
-sed -i "s|^[ \t]* ssl_dhparam .*|  include \/usr\/local\/nginx\/conf\/ssl\/${vhostname}\/${vhostname}.crt.key.conf;|g" /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
-sed -i '/ssl_certificate/d' /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
-sed -i '/ssl_trusted_certificate/d' /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf
+  local cc_vhost="/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" cc_inc="/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"
+  acme_vhost_awk include "$cc_vhost" > /dev/null
+  case $? in
+    0)
+      # the include first: until the vhost is replaced it keeps its inline lines
+      mkdir -p "${cc_inc%/*}"
+      acme_replace_file "$cc_inc" acme_vhost_awk include "$cc_vhost" && acme_replace_file "$cc_vhost" acme_vhost_awk vhost "$cc_vhost" || return 1
+      ;;
+    3) ;;
+    *)
+      echo "failed: can not tell which SSL certificate lines in $cc_vhost are for $vhostname"
+      echo "move that server block's ssl_certificate lines to $cc_inc by hand,"
+      echo "put include $cc_inc; in their place, then run this command again"
+      return 1
+      ;;
+  esac
+  if [ -f "$cc_inc" ]; then
+    echo "cat $cc_inc"
+    cat "$cc_inc"
+  fi
+  return 0
 }
 
 #####################
@@ -2191,7 +2366,7 @@ acme_crtkeyinc_paths() {
   fi
   sed -i -e "s|${crtkeyinc_path}.crt|${crtkeyinc_path}-acme${ECC_SUFFIX}.cer|" \
     -e "s|${crtkeyinc_path}.key|${crtkeyinc_path}-acme${ECC_SUFFIX}.key|" \
-    -e "s|${crtkeyinc_path}-trusted.crt|${crtkeyinc_path}-acme${ECC_SUFFIX}.cer|" "$crtkeyinc_file"
+    -e "s|${crtkeyinc_path}-trusted.crt|${crtkeyinc_path}-acme${ECC_SUFFIX}.cer|" "$crtkeyinc_file" || return
   # a single cert include still serving the other key type's acme cert after
   # KEYLENGTH changed between RSA and ECDSA: serve the new cert. Dual cert
   # includes are rewritten by convert_dualcrtkeyinclive/convert_dualcrtkeyinctest.
@@ -2208,7 +2383,7 @@ acme_crtkeyinc_paths() {
       echo "$KEYLENGTH cert not switched into $crtkeyinc_file: no live acme.sh cert in $crtkeyinc_acmedir"
     else
       sed -i -e "s|${crtkeyinc_path}-acme${crtkeyinc_oldsuffix}.cer|${crtkeyinc_path}-acme${ECC_SUFFIX}.cer|" \
-        -e "s|${crtkeyinc_path}-acme${crtkeyinc_oldsuffix}.key|${crtkeyinc_path}-acme${ECC_SUFFIX}.key|" "$crtkeyinc_file"
+        -e "s|${crtkeyinc_path}-acme${crtkeyinc_oldsuffix}.key|${crtkeyinc_path}-acme${ECC_SUFFIX}.key|" "$crtkeyinc_file" || return
       echo "switched $crtkeyinc_file to the $KEYLENGTH acme.sh cert"
       # keymigrate removes the previous cert itself
       if [[ -z "$km_d" ]]; then
@@ -2235,9 +2410,41 @@ crtkeyinc_trusted_on() {
 }
 
 #####################
+acme_crtkeyinc_switch() {
+  # point the vhost's crt.key.conf include at the acme.sh cert after --installcert
+  # wrote its files, so the include never names files that do not exist yet
+  local acs_file="/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" acs_before
+  if [[ "$INSTALL_RC" != '0' ]]; then
+    echo "failed: acme.sh --installcert exited $INSTALL_RC, the SSL include was not switched"
+    return 0
+  fi
+  if [ ! -f "$acs_file" ]; then
+    echo "no $acs_file: check that the vhost uses the installed SSL certificate files"
+    return 0
+  fi
+  acs_before=$(cat "$acs_file")
+  acme_crtkeyinc_paths || return
+  if [[ "$CRTKEYINC_TRUSTED" = [yY] ]]; then
+    crtkeyinc_trusted_on || return
+  fi
+  grep -E 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "$acs_file" | tee "/usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt"
+  # --installcert already reloaded nginx when the include was switched before
+  if [[ "$(cat "$acs_file")" = "$acs_before" || ! -f /usr/bin/ngxreload ]]; then
+    return 0
+  fi
+  if ! /usr/local/sbin/nginx -t >/dev/null 2>&1; then
+    echo "failed: nginx -t failed with the switched SSL include, nginx was not reloaded"
+    return 1
+  fi
+  /usr/bin/ngxreload
+}
+
+#####################
 convert_dualcrtkeyinclive() {
 # a failed step returns its exit code, which the order function reports (DUALINC_RC)
-cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" <<EOF || return
+# the combined cert file first: the include names it
+acme_replace_file "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer" cat "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer" || return
+acme_replace_file "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" cat <<EOF || return
   ssl_dhparam /usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem;
   ssl_certificate      /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer;
   ssl_certificate_key  /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.key;
@@ -2249,7 +2456,6 @@ cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" <<EOF |
   #ssl_trusted_certificate /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer;
   ssl_trusted_certificate /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer;
 EOF
-cat "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer" > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer" || return
 echo
 echo "setup ssl_trusted_certificate dual cert version:"
 echo "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer"
@@ -2269,7 +2475,9 @@ fi
 #####################
 convert_dualcrtkeyinctest() {
 # a failed step returns its exit code, which the order function reports (DUALINC_RC)
-cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" <<EOF || return
+# the combined cert file first: the include names it
+acme_replace_file "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer" cat "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer" || return
+acme_replace_file "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" cat <<EOF || return
   ssl_dhparam /usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem;
   ssl_certificate      /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer;
   ssl_certificate_key  /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.key;
@@ -2281,7 +2489,6 @@ cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" <<EOF |
   #ssl_trusted_certificate /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer;
   #ssl_trusted_certificate /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer;
 EOF
-cat "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer" > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer" || return
 echo
 echo "setup ssl_trusted_certificate dual cert version:"
 echo "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer"
@@ -2410,8 +2617,8 @@ ssl_protocols  TLSv1 TLSv1.1 TLSv1.2;
 EVS
 fi
 
-if [ ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-cat > "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf"<<EVT
+if [ ! -s "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
+acme_replace_file "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" cat <<EVT || return 1
   ssl_dhparam /usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem;
   ssl_certificate      /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt;
   ssl_certificate_key  /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.key;
@@ -2431,7 +2638,13 @@ if [[ "$HTTPSONLY" = 'https' && "$CHECKFORWP" = 'wp' ]]; then
 # and insert http to https redirect
 # single ssl vhost at yourdomain.com.ssl.conf
 echo "[wp] create /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-cat > "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp1"<<ESU
+# a vhost that already has the redirect, i.e. a 2nd wplived run, is not cut again
+if ! grep -qE '^##?x# HTTPS-DEFAULT' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"; then
+if ! sed '1,12d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" > "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp2"; then
+  echo "failed: could not write /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp2, the vhost is unchanged"
+  return 1
+fi
+acme_replace_file "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" cat - "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp2" <<ESU || return 1
 # Centmin Mod Getting Started Guide
 # must read https://centminmod.com/getstarted.html
 # For HTTP/2 SSL Setup
@@ -2450,22 +2663,16 @@ cat > "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp1"<<ESU
 #x#   include /usr/local/nginx/conf/staticfiles.conf;
 #x# }
 ESU
-echo "cp -a "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp2""
-cp -a "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp2"
-echo "sed -i '1,12d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp2""
-sed -i '1,12d' "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp2"
-echo "cat "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp1" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp2" > "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf""
-cat "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp1" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp2" > "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-rm -rf "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp1"
-rm -rf "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp2"
+rm -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-wp2"
+fi
 
 if [[ ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" && -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
   # if existing or previous /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf has the ssl cert key and trust files
   # inline in vhost, need to move them to their own include file for acmetool.sh at
   # /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-  convert_crtkeyinc
+  convert_crtkeyinc || return 1
 elif [[ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" && -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
-  convert_crtkeyinc
+  convert_crtkeyinc || return 1
 fi
 
 ###  ##############################################################
@@ -2478,9 +2685,9 @@ if [[ ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" &&
   # if existing or previous /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf has the ssl cert key and trust files
   # inline in vhost, need to move them to their own include file for acmetool.sh at
   # /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-  convert_crtkeyinc
+  convert_crtkeyinc || return 1
 elif [[ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" && -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
-  convert_crtkeyinc
+  convert_crtkeyinc || return 1
 fi
 
 if [[ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" && ! "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
@@ -2488,7 +2695,7 @@ if [[ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" && ! "$(grep '^#x#
 # single ssl vhost at yourdomain.com.ssl.conf
 if [ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]; then
   if [[ ! "$(grep '^#x# HTTPS-DEFAULT' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-cat > "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-nonwp1"<<ESV
+acme_replace_file "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" cat - "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" <<ESV || return 1
 # Centmin Mod Getting Started Guide
 # must read https://centminmod.com/getstarted.html
 # For HTTP/2 SSL Setup
@@ -2507,12 +2714,6 @@ cat > "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-nonwp1"<<ESV
 #x#   include /usr/local/nginx/conf/staticfiles.conf;
 #x# }
 ESV
-echo "cp -a "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-nonwp2""
-cp -a "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-nonwp2"
-echo "cat "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-nonwp1" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-nonwp2" > "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf""
-cat "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-nonwp1" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-nonwp2" > "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
-rm -rf "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-nonwp1"
-rm -rf "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf-nonwp2"
   fi # check for ^#x# HTTPS-DEFAULT to indicate an exisiting HTTPS default ssl vhost
 fi
 
@@ -2521,7 +2722,7 @@ elif [ ! -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]; then
 # single ssl vhost at yourdomain.com.ssl.conf
 echo "create /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"
 nginx_httptwo_directive
-cat > "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"<<ESS
+acme_replace_file "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" cat <<ESS || return 1
 # Centmin Mod Getting Started Guide
 # must read https://centminmod.com/getstarted.html
 # For HTTP/2 SSL Setup
@@ -2627,9 +2828,9 @@ if [[ ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" &&
   # if existing or previous /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf has the ssl cert key and trust files
   # inline in vhost, need to move them to their own include file for acmetool.sh at
   # /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-  convert_crtkeyinc
+  convert_crtkeyinc || return 1
 elif [[ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" && -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
-  convert_crtkeyinc
+  convert_crtkeyinc || return 1
 fi
 
 if [ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]; then
@@ -2639,7 +2840,7 @@ if [ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]; then
   echo
 elif [ ! -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]; then
 nginx_httptwo_directive
-cat > "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf"<<ESS
+acme_replace_file "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" cat <<ESS || return 1
 # Centmin Mod Getting Started Guide
 # must read https://centminmod.com/getstarted.html
 # For HTTP/2 SSL Setup
@@ -2739,6 +2940,7 @@ fi
   if [ -f /usr/bin/ngxreload ]; then
     /usr/bin/ngxreload
   fi
+  return 0
 }
 
 #####################
@@ -2757,7 +2959,7 @@ acme_order_report() {
     aor_ok='n'
   fi
   if [[ "$DUALINC_RC" != '0' ]]; then
-    echo "failed: switching to the dual SSL include exited $DUALINC_RC, check nginx -t"
+    echo "failed: switching the SSL include exited $DUALINC_RC, check nginx -t"
     aor_ok='n'
   fi
   # acme.sh exits 2 for a 2nd cert it skipped as still valid, and the ECDSA 256 hand-off
@@ -2799,6 +3001,9 @@ issue_acme() {
     fi
   fi
 
+  # before anything edits the vhosts
+  acme_vhost_backup || return 1
+
   if [[ "$CF_DNSAPI_GLOBAL" = [yY] ]]; then
     WEBROOTPATH_VAR=""
   else
@@ -2821,18 +3026,18 @@ issue_acme() {
   elif [[ -d "$WEBROOTPATH_OPT" && ! -f "$SSLVHOST_CONFIG" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" != '0' ]]; then
     sslopts_check
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
   # if webroot path directory exists
   # + ssl vhost file does not exist
   # + ssl_certificates line exists in non-https vhost file
   elif [[ -d "$WEBROOTPATH_OPT" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" = '0' ]] && [[ ! -f "$SSLVHOST_CONFIG" ]]; then
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
     mv "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
     SSLVHOST_CONFIG="${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
@@ -2870,9 +3075,9 @@ issue_acme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https 
+        sslvhostsetup https || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     elif [[ "$testcert" = 'wplived' || "$testcert" = 'wptestd' ]]; then
@@ -2885,29 +3090,26 @@ issue_acme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https wp
+        sslvhostsetup https wp || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi        
       fi
-    else
-      cp -a "/usr/local/nginx/conf/conf.d/$vhostname.conf" "${ACMEBACKUPDIR}/$vhostname.conf-acmebackup-$DT" >/dev/null 2>&1
     fi
-    cp -a "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/$SSLVHOST_CONFIGFILENAME-acmebackup-$DT"
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
         sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
-      if [[ ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" && -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
+      if [[ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
         # if existing or previous /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf has the ssl cert key and trust files
         # inline in vhost, need to move them to their own include file for acmetool.sh at
         # /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-        convert_crtkeyinc
+        convert_crtkeyinc || return 1
       fi
     fi
-    sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "$SSLVHOST_CONFIG"
+    acme_vhost_names || return 1
     echo "grep 'root' $SSLVHOST_CONFIG"
     grep 'root' "$SSLVHOST_CONFIG"
     /usr/bin/ngxreload >/dev/null 2>&1
@@ -2928,9 +3130,8 @@ issue_acme() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # dual cert routine start
         if [[ "$DUALCERTS" = [yY] ]]; then
@@ -2959,7 +3160,7 @@ issue_acme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     elif [[ "$testcert" = 'wplive' || "$testcert" = 'wplived' || "$testcert" != 'wptestd' ]] && [[ "$testcert" != 'wptest' ]] && [[ "$testcert" != 'd' ]] && [[ ! -z "$testcert" ]]; then
@@ -2973,9 +3174,8 @@ issue_acme() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # dual cert routine start
         if [[ "$DUALCERTS" = [yY] ]]; then
@@ -3004,7 +3204,7 @@ issue_acme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     else
@@ -3040,16 +3240,13 @@ issue_acme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     fi
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      acme_crtkeyinc_paths
-      grep -E 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
-
     echo
     echo "-----------------------------------------------------------"
     echo "install cert"
@@ -3064,6 +3261,7 @@ issue_acme() {
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
+    acme_crtkeyinc_switch || DUALINC_RC=$?
     if [ -f "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log" ]; then
       echo "rm -rf ${ACMECERTHOME}/${vhostname}" >> "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log"
       echo "rm -rf ${ACMECERTHOME}/${vhostname}_ecc" >> "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log"
@@ -3113,6 +3311,7 @@ issue_acme() {
   fi
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
   [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
+  [[ "${LECHECK:-0}" = [02] && "${DUAL_LECHECK:-0}" = [02] ]] || return 1
 }
 
 #####################
@@ -3138,6 +3337,9 @@ reissue_acme() {
     fi
   fi
 
+  # before anything edits the vhosts
+  acme_vhost_backup || return 1
+
   if [[ "$CF_DNSAPI_GLOBAL" = [yY] ]]; then
     WEBROOTPATH_VAR=""
   else
@@ -3160,18 +3362,18 @@ reissue_acme() {
   elif [[ -d "$WEBROOTPATH_OPT" && ! -f "$SSLVHOST_CONFIG" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" != '0' ]]; then
     sslopts_check
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
   # if webroot path directory exists
   # + ssl vhost file does not exist
   # + ssl_certificates line exists in non-https vhost file
   elif [[ -d "$WEBROOTPATH_OPT" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" = '0' ]] && [[ ! -f "$SSLVHOST_CONFIG" ]]; then
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
     mv "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
     SSLVHOST_CONFIG="${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
@@ -3209,9 +3411,9 @@ reissue_acme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https 
+        sslvhostsetup https || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     elif [[ "$testcert" = 'wplived' || "$testcert" = 'wptestd' ]]; then
@@ -3224,29 +3426,26 @@ reissue_acme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https wp
+        sslvhostsetup https wp || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi        
       fi
-    else
-      cp -a "/usr/local/nginx/conf/conf.d/$vhostname.conf" "${ACMEBACKUPDIR}/$vhostname.conf-acmebackup-$DT" >/dev/null 2>&1
     fi
-    cp -a "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/$SSLVHOST_CONFIGFILENAME-acmebackup-$DT"
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
         sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
-      if [[ ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" && -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
+      if [[ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
         # if existing or previous /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf has the ssl cert key and trust files
         # inline in vhost, need to move them to their own include file for acmetool.sh at
         # /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-        convert_crtkeyinc
+        convert_crtkeyinc || return 1
       fi
     fi
-    sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "$SSLVHOST_CONFIG"
+    acme_vhost_names || return 1
     echo "grep 'root' $SSLVHOST_CONFIG"
     grep 'root' "$SSLVHOST_CONFIG"
     /usr/bin/ngxreload >/dev/null 2>&1
@@ -3269,9 +3468,8 @@ reissue_acme() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # dual cert routine start
         if [[ "$DUALCERTS" = [yY] ]]; then
@@ -3300,7 +3498,7 @@ reissue_acme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     elif [[ "$testcert" = 'wplive' || "$testcert" = 'wplived' || "$testcert" != 'wptestd' ]] && [[ "$testcert" != 'wptest' ]] && [[ "$testcert" != 'd' ]] && [[ ! -z "$testcert" ]]; then
@@ -3314,9 +3512,8 @@ reissue_acme() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # dual cert routine start
         if [[ "$DUALCERTS" = [yY] ]]; then
@@ -3345,7 +3542,7 @@ reissue_acme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     else
@@ -3381,16 +3578,13 @@ reissue_acme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     fi
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      acme_crtkeyinc_paths
-      grep -E 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
-
     echo
     echo "-----------------------------------------------------------"
     echo "install cert"
@@ -3405,6 +3599,7 @@ reissue_acme() {
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
+    acme_crtkeyinc_switch || DUALINC_RC=$?
     # dual cert routine start
     if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
@@ -3450,6 +3645,7 @@ reissue_acme() {
   fi
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
   [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
+  [[ "${LECHECK:-0}" = [02] && "${DUAL_LECHECK:-0}" = [02] ]] || return 1
 }
 
 #####################
@@ -3474,6 +3670,9 @@ reissue_acme_only() {
       VHOST_ALREADYSET='y'
     fi
   fi
+
+  # before anything edits the vhosts
+  acme_vhost_backup || return 1
 
   if [[ "$CF_DNSAPI_GLOBAL" = [yY] ]]; then
     WEBROOTPATH_VAR=""
@@ -3536,11 +3735,11 @@ reissue_acme_only() {
         DOMAINOPT="-d ${vhostname}"
       fi
     fi
-    if [[ ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" && -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
+    if [[ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
       # if existing or previous /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf has the ssl cert key and trust files
       # inline in vhost, need to move them to their own include file for acmetool.sh at
       # /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-      convert_crtkeyinc
+      convert_crtkeyinc || return 1
     fi
     # do not modify existing nginx vhosts for reissue-only options
     # sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "$SSLVHOST_CONFIG"
@@ -3566,9 +3765,8 @@ reissue_acme_only() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [[ "$DUALCERTS" != [yY] && -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # if [[ "$DUALCERTS" != [yY] && -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]]; then
         #     if [[ "$KEYLENGTH" = '2048' ]]; then
@@ -3636,9 +3834,6 @@ reissue_acme_only() {
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      acme_crtkeyinc_paths
-      grep -E 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
-
     echo
     echo "-----------------------------------------------------------"
     echo "install cert"
@@ -3653,6 +3848,7 @@ reissue_acme_only() {
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
+    acme_crtkeyinc_switch || DUALINC_RC=$?
     # dual cert routine start
     if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
@@ -3698,6 +3894,7 @@ reissue_acme_only() {
   fi
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
   [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
+  [[ "${LECHECK:-0}" = [02] && "${DUAL_LECHECK:-0}" = [02] ]] || return 1
 }
 
 renew_acme() {
@@ -3727,6 +3924,9 @@ renew_acme() {
     fi
   fi
 
+  # before anything edits the vhosts
+  acme_vhost_backup || return 1
+
   if [[ "$CF_DNSAPI_GLOBAL" = [yY] ]]; then
     WEBROOTPATH_VAR=""
   else
@@ -3749,18 +3949,18 @@ renew_acme() {
   elif [[ -d "$WEBROOTPATH_OPT" && ! -f "$SSLVHOST_CONFIG" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" != '0' ]]; then
     sslopts_check
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
   # if webroot path directory exists
   # + ssl vhost file does not exist
   # + ssl_certificates line exists in non-https vhost file
   elif [[ -d "$WEBROOTPATH_OPT" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" = '0' ]] && [[ ! -f "$SSLVHOST_CONFIG" ]]; then
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
     mv "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
     SSLVHOST_CONFIG="${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
@@ -3798,9 +3998,9 @@ renew_acme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https 
+        sslvhostsetup https || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     elif [[ "$testcert" = 'wplived' || "$testcert" = 'wptestd' ]]; then
@@ -3813,29 +4013,26 @@ renew_acme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https wp
+        sslvhostsetup https wp || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi        
       fi
-    else
-      cp -a "/usr/local/nginx/conf/conf.d/$vhostname.conf" "${ACMEBACKUPDIR}/$vhostname.conf-acmebackup-$DT" >/dev/null 2>&1
     fi
-    cp -a "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/$SSLVHOST_CONFIGFILENAME-acmebackup-$DT"
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
         sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
-      if [[ ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" && -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
+      if [[ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
         # if existing or previous /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf has the ssl cert key and trust files
         # inline in vhost, need to move them to their own include file for acmetool.sh at
         # /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-        convert_crtkeyinc
+        convert_crtkeyinc || return 1
       fi
     fi
-    sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "$SSLVHOST_CONFIG"
+    acme_vhost_names || return 1
     echo "grep 'root' $SSLVHOST_CONFIG"
     grep 'root' "$SSLVHOST_CONFIG"
     /usr/bin/ngxreload >/dev/null 2>&1
@@ -3860,9 +4057,8 @@ renew_acme() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # dual cert routine start
         if [[ "$DUALCERTS" = [yY] && "$ake_ec256_skip" = 'y' ]]; then
@@ -3894,7 +4090,7 @@ renew_acme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     elif [[ "$testcert" = 'wplive' || "$testcert" = 'wplived' || "$testcert" != 'wptestd' ]] && [[ "$testcert" != 'wptest' ]] && [[ "$testcert" != 'd' ]] && [[ ! -z "$testcert" ]]; then
@@ -3908,9 +4104,8 @@ renew_acme() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # dual cert routine start
         if [[ "$DUALCERTS" = [yY] && "$ake_ec256_skip" = 'y' ]]; then
@@ -3942,7 +4137,7 @@ renew_acme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     else
@@ -3981,16 +4176,13 @@ renew_acme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     fi
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      acme_crtkeyinc_paths
-      grep -E 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
-
     echo
     echo "-----------------------------------------------------------"
     echo "install cert"
@@ -4005,6 +4197,7 @@ renew_acme() {
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
+    acme_crtkeyinc_switch || DUALINC_RC=$?
     # dual cert routine start
     if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
@@ -4051,6 +4244,7 @@ renew_acme() {
   [[ "$ake_ec256_rc" = '0' ]] || return "$ake_ec256_rc"
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
   [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
+  [[ "${LECHECK:-0}" = [02] && "${DUAL_LECHECK:-0}" = [02] ]] || return 1
 }
 
 #####################
@@ -4080,6 +4274,9 @@ webroot_issueacme() {
       VHOST_ALREADYSET='y'
     fi
   fi
+
+  # before anything edits the vhosts
+  acme_vhost_backup || return 1
 
   if [[ "$CF_DNSAPI_GLOBAL" = [yY] ]]; then
     WEBROOTPATH_VAR=""
@@ -4113,18 +4310,18 @@ webroot_issueacme() {
   elif [[ -d "$CUSTOM_WEBROOT" && ! -f "$SSLVHOST_CONFIG" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" != '0' ]]; then
     sslopts_check
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
   # if webroot path directory exists
   # + ssl vhost file does not exist
   # + ssl_certificate line exists in non-https vhost
   elif [[ -d "$CUSTOM_WEBROOT" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" = '0' ]] && [[ ! -f "$SSLVHOST_CONFIG" ]]; then
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
     mv "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
     SSLVHOST_CONFIG="${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
@@ -4197,9 +4394,9 @@ webroot_issueacme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https 
+        sslvhostsetup https || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     elif [[ "$testcert" = 'wplived' || "$testcert" = 'wptestd' ]]; then
@@ -4212,29 +4409,26 @@ webroot_issueacme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https wp
+        sslvhostsetup https wp || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi        
       fi
-    else
-      cp -a "/usr/local/nginx/conf/conf.d/$vhostname.conf" "${ACMEBACKUPDIR}/$vhostname.conf-acmebackup-$DT" >/dev/null 2>&1
     fi
-    cp -a "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/$SSLVHOST_CONFIGFILENAME-acmebackup-$DT"
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
         sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
-      if [[ ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" && -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
+      if [[ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
         # if existing or previous /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf has the ssl cert key and trust files
         # inline in vhost, need to move them to their own include file for acmetool.sh at
         # /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-        convert_crtkeyinc
+        convert_crtkeyinc || return 1
       fi
     fi
-    sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "$SSLVHOST_CONFIG"
+    acme_vhost_names || return 1
     echo "grep 'root' $SSLVHOST_CONFIG"
     grep 'root' "$SSLVHOST_CONFIG"
     /usr/bin/ngxreload >/dev/null 2>&1
@@ -4255,9 +4449,8 @@ webroot_issueacme() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # dual cert routine start
         if [[ "$DUALCERTS" = [yY] ]]; then
@@ -4286,7 +4479,7 @@ webroot_issueacme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     elif [[ "$testcert" = 'wplive' || "$testcert" = 'wplived' || "$testcert" != 'wptestd' ]] && [[ "$testcert" != 'wptest' ]] && [[ "$testcert" != 'd' ]] && [[ ! -z "$testcert" ]]; then
@@ -4300,9 +4493,8 @@ webroot_issueacme() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # dual cert routine start
         if [[ "$DUALCERTS" = [yY] ]]; then
@@ -4331,7 +4523,7 @@ webroot_issueacme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     else
@@ -4367,16 +4559,13 @@ webroot_issueacme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     fi
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      acme_crtkeyinc_paths
-      grep -E 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
-
     echo
     echo "-----------------------------------------------------------"
     echo "install cert"
@@ -4391,6 +4580,7 @@ webroot_issueacme() {
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
+    acme_crtkeyinc_switch || DUALINC_RC=$?
     if [ -f "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log" ]; then
       echo "rm -rf ${ACMECERTHOME}/${vhostname}" >> "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log"
       echo "rm -rf ${ACMECERTHOME}/${vhostname}_ecc" >> "${CENTMINLOGDIR}/centminmod_${DT}_nginx_addvhost_nv-remove-cmds-${vhostname}.log"
@@ -4440,6 +4630,7 @@ webroot_issueacme() {
   fi
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
   [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
+  [[ "${LECHECK:-0}" = [02] && "${DUAL_LECHECK:-0}" = [02] ]] || return 1
 }
 
 #####################
@@ -4466,6 +4657,9 @@ webroot_reissueacme() {
       VHOST_ALREADYSET='y'
     fi
   fi
+
+  # before anything edits the vhosts
+  acme_vhost_backup || return 1
 
   if [[ "$CF_DNSAPI_GLOBAL" = [yY] ]]; then
     WEBROOTPATH_VAR=""
@@ -4499,18 +4693,18 @@ webroot_reissueacme() {
   elif [[ -d "$CUSTOM_WEBROOT" && ! -f "$SSLVHOST_CONFIG" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" != '0' ]]; then
     sslopts_check
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
   # if webroot path directory exists
   # + ssl vhost file does not exist
   # + ssl_certificate line exists in non-https vhost
   elif [[ -d "$CUSTOM_WEBROOT" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" = '0' ]] && [[ ! -f "$SSLVHOST_CONFIG" ]]; then
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
     mv "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
     SSLVHOST_CONFIG="${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
@@ -4583,9 +4777,9 @@ webroot_reissueacme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https 
+        sslvhostsetup https || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     elif [[ "$testcert" = 'wplived' || "$testcert" = 'wptestd' ]]; then
@@ -4598,29 +4792,26 @@ webroot_reissueacme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https wp
+        sslvhostsetup https wp || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi        
       fi
-    else
-      cp -a "/usr/local/nginx/conf/conf.d/$vhostname.conf" "${ACMEBACKUPDIR}/$vhostname.conf-acmebackup-$DT" >/dev/null 2>&1
     fi
-    cp -a "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/$SSLVHOST_CONFIGFILENAME-acmebackup-$DT"
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
         sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
-      if [[ ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" && -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
+      if [[ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
         # if existing or previous /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf has the ssl cert key and trust files
         # inline in vhost, need to move them to their own include file for acmetool.sh at
         # /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-        convert_crtkeyinc
+        convert_crtkeyinc || return 1
       fi
     fi
-    sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "$SSLVHOST_CONFIG" >/dev/null 2>&1
+    acme_vhost_names || return 1
     echo "grep 'root' $SSLVHOST_CONFIG"
     grep 'root' "$SSLVHOST_CONFIG"
     /usr/bin/ngxreload >/dev/null 2>&1
@@ -4643,9 +4834,8 @@ webroot_reissueacme() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # dual cert routine start
         if [[ "$DUALCERTS" = [yY] ]]; then
@@ -4674,7 +4864,7 @@ webroot_reissueacme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     else
@@ -4710,16 +4900,13 @@ webroot_reissueacme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     fi
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      acme_crtkeyinc_paths
-      grep -E 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
-
     echo
     echo "-----------------------------------------------------------"
     echo "install cert"
@@ -4734,6 +4921,7 @@ webroot_reissueacme() {
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
+    acme_crtkeyinc_switch || DUALINC_RC=$?
     # dual cert routine start
     if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
@@ -4779,6 +4967,7 @@ webroot_reissueacme() {
   fi
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
   [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
+  [[ "${LECHECK:-0}" = [02] && "${DUAL_LECHECK:-0}" = [02] ]] || return 1
 }
 
 webroot_renewacme() {
@@ -4809,6 +4998,9 @@ webroot_renewacme() {
       VHOST_ALREADYSET='y'
     fi
   fi
+
+  # before anything edits the vhosts
+  acme_vhost_backup || return 1
 
   if [[ "$CF_DNSAPI_GLOBAL" = [yY] ]]; then
     WEBROOTPATH_VAR=""
@@ -4842,18 +5034,18 @@ webroot_renewacme() {
   elif [[ -d "$CUSTOM_WEBROOT" && ! -f "$SSLVHOST_CONFIG" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" != '0' ]]; then
     sslopts_check
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
   # if webroot path directory exists
   # + ssl vhost file does not exist
   # + ssl_certificate line exists in non-https vhost
   elif [[ -d "$CUSTOM_WEBROOT" ]] && [[ "$(grep -sq ssl_certificate /usr/local/nginx/conf/conf.d/${vhostname}.conf; echo $?)" = '0' ]] && [[ ! -f "$SSLVHOST_CONFIG" ]]; then
     if [[ "$testcert" = 'lived' || "$testcert" = 'd' ]]; then
-      sslvhostsetup https
+      sslvhostsetup https || return 1
     else
-      sslvhostsetup
+      sslvhostsetup || return 1
     fi
     mv "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
     SSLVHOST_CONFIG="${ACMEBACKUPDIR}/${SSLVHOST_CONFIGFILENAME}-acmebackup-${DT}-disabled"
@@ -4926,9 +5118,9 @@ webroot_renewacme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https 
+        sslvhostsetup https || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     elif [[ "$testcert" = 'wplived' || "$testcert" = 'wptestd' ]]; then
@@ -4941,29 +5133,26 @@ webroot_renewacme() {
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf" ]; then
         # sslvhostsetup https $vhostname
         sslopts_check
-        sslvhostsetup https wp
+        sslvhostsetup https wp || return 1
         if [[ "$(grep '^#x#   return 302' "/usr/local/nginx/conf/conf.d/$vhostname.ssl.conf")" ]]; then
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi        
       fi
-    else
-      cp -a "/usr/local/nginx/conf/conf.d/$vhostname.conf" "${ACMEBACKUPDIR}/$vhostname.conf-acmebackup-$DT" >/dev/null 2>&1
     fi
-    cp -a "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/$SSLVHOST_CONFIGFILENAME-acmebackup-$DT"
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
         sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
-      if [[ ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" && -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
+      if [[ -f "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" ]]; then
         # if existing or previous /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf has the ssl cert key and trust files
         # inline in vhost, need to move them to their own include file for acmetool.sh at
         # /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf
-        convert_crtkeyinc
+        convert_crtkeyinc || return 1
       fi
     fi
-    sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "$SSLVHOST_CONFIG"
+    acme_vhost_names || return 1
     echo "grep 'root' $SSLVHOST_CONFIG"
     grep 'root' "$SSLVHOST_CONFIG"
     /usr/bin/ngxreload >/dev/null 2>&1
@@ -4988,9 +5177,8 @@ webroot_renewacme() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # dual cert routine start
         if [[ "$DUALCERTS" = [yY] && "$ake_ec256_skip" = 'y' ]]; then
@@ -5022,7 +5210,7 @@ webroot_renewacme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     elif [[ "$testcert" = 'wplive' || "$testcert" = 'wplived' || "$testcert" != 'wptestd' ]] && [[ "$testcert" != 'wptest' ]] && [[ "$testcert" != 'd' ]] && [[ ! -z "$testcert" ]]; then
@@ -5036,9 +5224,8 @@ webroot_renewacme() {
         sed -i "s|#resolver_timeout|resolver_timeout|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling on|ssl_stapling on|" "$SSLVHOST_CONFIG"
         sed -i "s|#ssl_stapling_verify|ssl_stapling_verify|" "$SSLVHOST_CONFIG"
-        sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$SSLVHOST_CONFIG"
         if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" ]; then
-          crtkeyinc_trusted_on
+          CRTKEYINC_TRUSTED='y'
         fi
         # dual cert routine start
         if [[ "$DUALCERTS" = [yY] && "$ake_ec256_skip" = 'y' ]]; then
@@ -5070,7 +5257,7 @@ webroot_renewacme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     else
@@ -5109,16 +5296,13 @@ webroot_renewacme() {
           echo
           echo "switch to HTTPS default after verification"
           echo
-          switch_httpsdefault
+          switch_httpsdefault || return 1
         fi
       fi
     fi
     # LECHECK=$?
     echo "LECHECK = $LECHECK"
     if [[ "$LECHECK" = '0' ]]; then
-      acme_crtkeyinc_paths
-      grep -E 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" | tee /usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt
-
     echo
     echo "-----------------------------------------------------------"
     echo "install cert"
@@ -5133,6 +5317,7 @@ webroot_renewacme() {
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key" ]; then
       chmod 0600 "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme${ECC_SUFFIX}.key"
     fi
+    acme_crtkeyinc_switch || DUALINC_RC=$?
     # dual cert routine start
     if [[ "$DUALCERTS" = [yY] && "$DUAL_LECHECK" -eq '0' ]]; then
             echo
@@ -5179,6 +5364,7 @@ webroot_renewacme() {
   [[ "$ake_ec256_rc" = '0' ]] || return "$ake_ec256_rc"
   [[ "$INSTALL_RC" = '0' ]] || return "$INSTALL_RC"
   [[ "$DUALINC_RC" = '0' ]] || return "$DUALINC_RC"
+  [[ "${LECHECK:-0}" = [02] && "${DUAL_LECHECK:-0}" = [02] ]] || return 1
 }
 
 #####################
@@ -6358,6 +6544,7 @@ getuseragent
 update_acme quite
 issue_acme
 } 2>&1 | tee "${CENTMINLOGDIR}/acmesh-issue_${DT}.log"
+exit "${PIPESTATUS[0]}"
     ;;
   reissue )
 { 
@@ -6368,6 +6555,7 @@ getuseragent
 update_acme quite
 reissue_acme
 } 2>&1 | tee "${CENTMINLOGDIR}/acmesh-reissue_${DT}.log"
+exit "${PIPESTATUS[0]}"
     ;;
   reissue-only )
 { 
@@ -6378,6 +6566,7 @@ getuseragent
 update_acme quite
 reissue_acme_only
 } 2>&1 | tee "${CENTMINLOGDIR}/acmesh-reissue-only_${DT}.log"
+exit "${PIPESTATUS[0]}"
     ;;
   renew )
 { 
@@ -6388,6 +6577,7 @@ getuseragent
 update_acme quite
 renew_acme
 } 2>&1 | tee "${CENTMINLOGDIR}/acmesh-renew_${DT}.log"
+exit "${PIPESTATUS[0]}"
     ;;
   webroot-issue )
 { 
@@ -6399,6 +6589,7 @@ getuseragent
 update_acme quite
 webroot_issueacme
 } 2>&1 | tee "${CENTMINLOGDIR}/acmesh-webroot-issue_${DT}.log"
+exit "${PIPESTATUS[0]}"
     ;;
   webroot-reissue )
 { 
@@ -6410,6 +6601,7 @@ getuseragent
 update_acme quite
 webroot_reissueacme
 } 2>&1 | tee "${CENTMINLOGDIR}/acmesh-webroot-reissue_${DT}.log"
+exit "${PIPESTATUS[0]}"
     ;;
   webroot-renew )
 { 
@@ -6421,6 +6613,7 @@ getuseragent
 update_acme quite
 webroot_renewacme
 } 2>&1 | tee "${CENTMINLOGDIR}/acmesh-webroot-renew_${DT}.log"
+exit "${PIPESTATUS[0]}"
     ;;
   s3issue )
   # aws s3 bucket'd
@@ -6432,6 +6625,7 @@ getuseragent
 update_acme quite
 awsissue_acme
 } 2>&1 | tee "${CENTMINLOGDIR}/acmesh-awsissue_${DT}.log"
+exit "${PIPESTATUS[0]}"
     ;;
   s3reissue )
   # aws s3 bucket'd
@@ -6443,6 +6637,7 @@ getuseragent
 update_acme quite
 awsreissue_acme
 } 2>&1 | tee "${CENTMINLOGDIR}/acmesh-awsreissue_${DT}.log"
+exit "${PIPESTATUS[0]}"
     ;;
   s3renew )
   # aws s3 bucket'd
@@ -6454,6 +6649,7 @@ getuseragent
 update_acme quite
 awsrenew_acme
 } 2>&1 | tee "${CENTMINLOGDIR}/acmesh-awsrenew_${DT}.log"
+exit "${PIPESTATUS[0]}"
     ;;
   renewall )
   # aws s3 bucket'd

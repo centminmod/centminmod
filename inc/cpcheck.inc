@@ -2459,7 +2459,38 @@ fixwp_updater() {
         echo "updating nginx restart for EL9+ in $u"
         sed -i 's|^service nginx restart$|if [ -x /etc/init.d/nginx ]; then\n  /etc/init.d/nginx restart\nelse\n  systemctl restart nginx\nfi|' "$u"
       fi
+      wp_uninstall_vhostcheck "$u"
     done
+  fi
+}
+
+wp_uninstall_vhostcheck() {
+  # make a /root/tools/wp_uninstall_${vhostname}.sh script stop before its first
+  # rm when another vhost still uses the site's files, i.e. a renamed site, and
+  # test the nginx config before the restart. Also called for new scripts
+  local u=$1 site tmp
+  site=${u##*/wp_uninstall_}
+  site=${site%.sh}
+  if grep -q 'still use files of' "$u" || ! grep -qxF "rm -rf /home/nginx/domains/${site}" "$u"; then
+    return
+  fi
+  tmp=$(mktemp "${u%/*}/.wp_uninstall.XXXXXX") || return
+  if vhostcheck="others=\$(grep -lE '^[^#]*(/home/nginx/domains/|/usr/local/nginx/conf/(ssl|wpincludes)/)${site//./[.]}([^A-Za-z0-9._-]|\$)' /usr/local/nginx/conf/conf.d/*.conf /usr/local/nginx/conf/ssl/*/*.crt.key.conf 2>/dev/null | grep -vE '/${site//./[.]}(/[^/]*|([.]ssl)?[.]conf)\$')
+if [[ \"\$others\" ]]; then
+  echo \"Nothing was removed. These nginx config files still use files of ${site}:\"
+  echo \"\$others\"
+  exit 1
+fi" nginxtest='if ! /usr/local/sbin/nginx -t; then
+  echo "nginx config test failed, nginx was not restarted. Fix the error above, then restart nginx"
+  exit 1
+fi' awk '
+    !a && /^rm -rf / {print ENVIRON["vhostcheck"]; a=1}
+    !b && $0 == "if [ -x /etc/init.d/nginx ]; then" {print ENVIRON["nginxtest"]; b=1}
+    {print}
+    END {exit !(a && b)}' "$u" > "$tmp" && bash -n "$tmp" && chmod --reference="$u" "$tmp" && mv -f "$tmp" "$u"; then
+    echo "added vhost and nginx config checks to $u"
+  else
+    rm -f "$tmp"
   fi
 }
 

@@ -407,9 +407,9 @@ fi
 # setup https://community.centminmod.com/threads/13847/
 if [ ! -d /usr/local/nginx/conf/ssl/cloudflare/${vhostname} ]; then
   mkdir -p /usr/local/nginx/conf/ssl/cloudflare/${vhostname}
-  wget -4 $CLOUDFLARE_AUTHORIGINPULLCERT -O /usr/local/nginx/conf/ssl/cloudflare/${vhostname}/origin.crt
+  /usr/local/src/centminmod/tools/cf-authenticated-origin-cert-update.sh fetch "$CLOUDFLARE_AUTHORIGINPULLCERT" /usr/local/nginx/conf/ssl/cloudflare/${vhostname}/origin.crt -4
 elif [ -d /usr/local/nginx/conf/ssl/cloudflare/${vhostname} ]; then
-  wget -4 $CLOUDFLARE_AUTHORIGINPULLCERT -O /usr/local/nginx/conf/ssl/cloudflare/${vhostname}/origin.crt
+  /usr/local/src/centminmod/tools/cf-authenticated-origin-cert-update.sh fetch "$CLOUDFLARE_AUTHORIGINPULLCERT" /usr/local/nginx/conf/ssl/cloudflare/${vhostname}/origin.crt -4
 fi
 
 if [ ! -f /usr/local/nginx/conf/ssl_include.conf ]; then
@@ -1599,6 +1599,9 @@ echo
 cecho "-------------------------------------------------------------" $boldyellow
 cecho "Commands to remove ${vhostname}" $boldwhite
 echo
+cecho " if grep -lE '^[^#]*(/home/nginx/domains/|/usr/local/nginx/conf/(ssl|wpincludes)/)${vhostname//./[.]}([^A-Za-z0-9._-]|\$)' /usr/local/nginx/conf/conf.d/*.conf /usr/local/nginx/conf/ssl/*/*.crt.key.conf 2>/dev/null | grep -vE '/${vhostname//./[.]}(/[^/]*|([.]ssl)?[.]conf)\$'; then" $boldwhite
+cecho " echo 'Nothing was removed. The nginx config files above still use files of ${vhostname}'" $boldwhite
+cecho " else" $boldwhite
 if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
 cecho "pure-pw userdel $ftpuser" $boldwhite
 fi
@@ -1614,7 +1617,8 @@ cecho " rm -rf /home/nginx/domains/$vhostname" $boldwhite
 cecho " rm -rf /root/.acme.sh/$vhostname" $boldwhite
 cecho " rm -rf /root/.acme.sh/${vhostname}_ecc" $boldwhite
 cecho " rm -rf /usr/local/nginx/conf/pre-staticfiles-local-${vhostname}.conf" $boldwhite
-cecho " service nginx restart" $boldwhite
+cecho " nginx -t && service nginx restart" $boldwhite
+cecho " fi" $boldwhite
 cecho "-------------------------------------------------------------" $boldyellow
 cecho "vhost for $vhostname setup successfully" $boldwhite
 cecho "$vhostname setup info log saved at: " $boldwhite

@@ -19,6 +19,37 @@ cfauthorigin_cronsetup() {
   fi
 }
 
+cforigin_valid() {
+  # true for a complete PEM file whose first certificate is an unexpired CA
+  local certs
+  certs=$(grep -c -- '-----BEGIN CERTIFICATE-----' "$1")
+  [[ "$certs" -gt '0' && "$certs" -eq "$(grep -c -- '-----END CERTIFICATE-----' "$1")" ]] &&
+  openssl crl2pkcs7 -nocrl -certfile "$1" -out /dev/null 2>/dev/null &&
+  openssl x509 -in "$1" -noout -checkend 0 >/dev/null 2>&1 &&
+  openssl x509 -in "$1" -noout -text 2>/dev/null | grep -q 'CA:TRUE'
+}
+
+cforigin_fetch() {
+  # cforigin_fetch URL TARGET [wget options]
+  # download next to the target and only then replace it, so a failed or
+  # wrong download never touches a working origin.crt
+  local url=$1 target=$2 newcrt
+  shift 2
+  newcrt=$(mktemp "${target%/*}/.origin.crt.XXXXXX") || return 1
+  if wget "$@" -T 30 -t 3 -O "$newcrt" "$url" && cforigin_valid "$newcrt" && chmod 0644 "$newcrt" && mv -f "$newcrt" "$target"; then
+    return 0
+  fi
+  rm -f "$newcrt"
+  if [[ -e "$target" ]]; then
+    echo "download failed or is not a valid CA certificate, $target is unchanged"
+  else
+    # an empty origin.crt is retried by the weekly update run
+    : > "$target"
+    echo "download failed or is not a valid CA certificate, $target is empty until the next update"
+  fi
+  return 1
+}
+
 cforigin() {
   mode=$1
   list_origincrt_domains=$(find ${cf_auth_origin_cert_dir} -type f -name 'origin.crt' -exec dirname {} \; 2>&1 | sed -e "s|${cf_auth_origin_cert_dir}/||g")
@@ -36,12 +67,10 @@ cforigin() {
         elif [[ "$mode" = 'update' ]]; then
           echo "updating $d cloudflare authenticated origin cert"
           echo "at ${cf_auth_origin_cert_dir}/${d}/origin.crt"
-          cp -a "${cf_auth_origin_cert_dir}/${d}/origin.crt" "${cf_auth_origin_cert_dir}/${d}/origin.crt-backup"
-          wget -4 -q -O "${cf_auth_origin_cert_dir}/${d}/origin.crt" "$cf_auth_origin_cert"
+          cforigin_fetch "$cf_auth_origin_cert" "${cf_auth_origin_cert_dir}/${d}/origin.crt" -4 -q
           err=$?
           if [[ "$err" -eq '0' ]]; then
             echo "succesfully updated ${cf_auth_origin_cert_dir}/${d}/origin.crt"
-            rm -f "${cf_auth_origin_cert_dir}/${d}/origin.crt-backup"
             service nginx reload >/dev/null 2>&1
             expiry=$(openssl x509 -enddate -noout -in "${cf_auth_origin_cert_dir}/${d}/origin.crt" | cut -d'=' -f2 | awk '{print $2 " " $1 " " $4}')
             epochExpirydate=$(date -d"${expiry}" +%s)
@@ -51,9 +80,7 @@ cforigin() {
             echo -e "$d cloudflare authenticated origin cert now expires in $daysToExpire days on $expiry"
           else
             echo "failed to update ${cf_auth_origin_cert_dir}/${d}/origin.crt"
-            echo "restoring previous backup"
-            \cp -af "${cf_auth_origin_cert_dir}/${d}/origin.crt-backup" "${cf_auth_origin_cert_dir}/${d}/origin.crt"
-            service nginx reload >/dev/null 2>&1
+            cforigin_rc=1
           fi
         fi
       fi
@@ -73,8 +100,18 @@ case "$1" in
     cforigin check
     cfauthorigin_cronsetup
     ;;
+  fetch )
+    # fetch URL TARGET [wget options], used by nv, centmin.sh and acmetool.sh
+    if [[ -z "$2" || "$3" != /* ]]; then
+      echo "$0 fetch url /full/path/to/origin.crt"
+      exit 1
+    fi
+    cforigin_fetch "${@:2}"
+    exit
+    ;;
   * )
     echo "$0 update"
     echo "$0 check"
     ;;
 esac
+exit "${cforigin_rc:-0}"

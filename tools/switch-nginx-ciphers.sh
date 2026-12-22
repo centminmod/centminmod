@@ -24,6 +24,8 @@ CENTMINLOGDIR='/root/centminlogs'
 ################################################################
 # 2048 or 3072bit FFDHE param file
 dhparam='3072'
+# originals of the changed vhosts and dhparam files
+ciphers_backupdir="${CENTMINLOGDIR}/switch-nginx-ciphers-${DT}"
 ################################################################
 
 if [ ! -d "$CENTMINLOGDIR" ]; then
@@ -43,6 +45,40 @@ testssl_run() {
   /opt/testssl/testssl.sh --nodns=min --wide -p -c -f -E -S -P --quiet "https://${vhostname}" | tee "${CENTMINLOGDIR}/testssl-${vhostname}-${DT}.log"
 }
 
+ciphers_precheck() {
+  if ! nginx -t; then
+    echo "nginx -t fails before any change, nothing was changed. Fix the error above first"
+    exit 1
+  fi
+}
+
+ciphers_backup() {
+  # copy a file to $ciphers_backupdir before its first change
+  [[ -f "$1" && ! -f "${ciphers_backupdir}$1" ]] || return 0
+  if ! mkdir -p "$ciphers_backupdir" || ! cp -aL --parents "$1" "$ciphers_backupdir"; then
+    echo "failed: could not back up $1"
+    ciphers_error=1
+    return 1
+  fi
+}
+
+ciphers_finish() {
+  # reload when every change was written and nginx -t passes, else restore the originals
+  if [[ -z "$ciphers_error" ]] && nginx -t; then
+    if [ -d "$ciphers_backupdir" ]; then
+      echo "previous files are in $ciphers_backupdir"
+    fi
+    service nginx reload
+    return
+  fi
+  echo "failed: restoring the previous files from $ciphers_backupdir, nginx was not reloaded"
+  while read -r f; do
+    \cp -af "${ciphers_backupdir}$f" "$f" || echo "failed: restore $f by hand"
+  done < <(find "$ciphers_backupdir" -type f 2>/dev/null | sed "s|^${ciphers_backupdir}||")
+  nginx -t
+  exit 1
+}
+
 dhparam_setup() {
   vhostconfig_dhparam="$1"
   vhost_name=$(cat "$vhostconfig_dhparam" | grep '^\([^#]*\)server_name' | awk '{print $2}' | head -n1)
@@ -53,7 +89,9 @@ dhparam_setup() {
     letsencrypt_dhparam_file=
     dhparam_dir=
   fi
-  if [ -f /usr/local/nginx/conf/ssl/dhparam.pem ]; then
+  ciphers_backup /usr/local/nginx/conf/ssl/dhparam.pem || return
+  # a bulk run gets here once per vhost: keep the 1st copy
+  if [[ -f /usr/local/nginx/conf/ssl/dhparam.pem && ! -f "/usr/local/nginx/conf/ssl/dhparam.pem-backup-${DT}" ]]; then
     \cp -af /usr/local/nginx/conf/ssl/dhparam.pem /usr/local/nginx/conf/ssl/dhparam.pem-backup-${DT}
   fi
   echo "setup ffdhe${dhparam} dhparam file: /usr/local/nginx/conf/ssl/dhparam.pem"
@@ -89,7 +127,7 @@ fi
   fi
   if [[ -f /usr/local/nginx/conf/ssl/dhparam.pem && -f "$param_file" ]]; then 
     echo "replace: $param_file $param_msg"
-    \cp -af /usr/local/nginx/conf/ssl/dhparam.pem "$param_file"
+    ciphers_backup "$param_file" && { \cp -af /usr/local/nginx/conf/ssl/dhparam.pem "$param_file" || ciphers_error=1; }
   else
     echo "skip replacement for: ssl_dhparam file"
   fi
@@ -98,12 +136,13 @@ fi
 switch_ciphers_bulk() {
   choice="$1"
   reload="$2"
-  find /usr/local/nginx/conf/conf.d/ -type f -name "*.ssl.conf" | while read f; do
+  ciphers_precheck
+  while read -r f; do
     echo -e "\n------------------------------------------\nswitch $f\n------------------------------------------";
     switch_ciphers "$f" "$choice" "$reload";
-  done
+  done < <(find /usr/local/nginx/conf/conf.d/ -type f -name "*.ssl.conf")
   echo
-  service nginx reload
+  ciphers_finish
 }
 
 switch_ciphers() {
@@ -111,12 +150,18 @@ switch_ciphers() {
   choice="$2"
   reload="$3"
   if [ -f "$vhostconfig" ]; then
+    # edit a symlinked vhost's file, sed -i would replace the symlink
+    vhostconfig=$(readlink -f "$vhostconfig")
+    if [[ "$reload" != 'quiet' ]]; then
+      ciphers_precheck
+    fi
+    ciphers_backup "$vhostconfig" || return
     if [[ "$choice" = 'int' ]]; then
       source_ciphers=$(grep 'ssl_ciphers ' $vhostconfig | grep -v '#')
       ciphers='  ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384;'
       echo
       echo "switched on: ssl_prefer_server_ciphers"
-      sed -i "s|^\([^#]*\)ssl_prefer_server_ciphers .*|  ssl_prefer_server_ciphers   on;|g" "$vhostconfig"
+      sed -i "s|^\([^#]*\)ssl_prefer_server_ciphers .*|  ssl_prefer_server_ciphers   on;|g" "$vhostconfig" || ciphers_error=1
       echo -n "set: "
       grep 'ssl_prefer_server_ciphers' "$vhostconfig" | grep -v '#'
     elif [[ "$choice" = 'def' ]]; then
@@ -124,15 +169,15 @@ switch_ciphers() {
       ciphers='  ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-SHA256:ECDHE-RSA-AES128-SHA256:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES256-SHA384:ECDHE-RSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA384:ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA:DHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA:DHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA:ECDHE-ECDSA-DES-CBC3-SHA:ECDHE-RSA-DES-CBC3-SHA:EDH-RSA-DES-CBC3-SHA:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA256:AES256-SHA256:AES128-SHA:AES256-SHA:DES-CBC3-SHA:!DSS;'
       echo
       echo "switched on: ssl_prefer_server_ciphers"
-      sed -i "s|^\([^#]*\)ssl_prefer_server_ciphers .*|  ssl_prefer_server_ciphers   on;|g" "$vhostconfig"
+      sed -i "s|^\([^#]*\)ssl_prefer_server_ciphers .*|  ssl_prefer_server_ciphers   on;|g" "$vhostconfig" || ciphers_error=1
       echo -n "set: "
       grep 'ssl_prefer_server_ciphers' "$vhostconfig" | grep -v '#'
     fi
-    sed -i "s|^\([^#]*\)ssl_ciphers .*|${ciphers}|g" "$vhostconfig"
+    sed -i "s|^\([^#]*\)ssl_ciphers .*|${ciphers}|g" "$vhostconfig" || ciphers_error=1
     dhparam_setup "$vhostconfig"
     echo
     echo "switched off ssl_session_tickets"
-    sed -i "s|^\([^#]*\)ssl_session_tickets .*|  ssl_session_tickets off;|g" "$vhostconfig"
+    sed -i "s|^\([^#]*\)ssl_session_tickets .*|  ssl_session_tickets off;|g" "$vhostconfig" || ciphers_error=1
     echo -n "set: "
     grep 'ssl_session_tickets' "$vhostconfig" | grep -v '#'
     echo
@@ -141,7 +186,7 @@ switch_ciphers() {
     grep 'ssl_ciphers' "$vhostconfig" | grep -v '#'
     if [[ "$reload" != 'quiet' ]]; then
       echo
-      service nginx reload
+      ciphers_finish
     fi
   else
     echo "nginx vhost file not found: $vhostconfig"
