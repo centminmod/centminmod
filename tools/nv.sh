@@ -212,6 +212,8 @@ nginx_httptwo_directive() {
       HTTPTWO_ON='http2 on;'
     fi
     DEDI_LISTEN_HTTPS_V6="${DEDI_LISTEN_HTTPS_V6/ http2/}"
+  else
+    HTTPTWO_ON=''
   fi
 }
 

@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='656'
+SCRIPT_INCREMENTVER='657'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -3975,7 +3975,7 @@ php_ext_optional_report
 sync 
 
 if [[ ! -f /.dockerenv && ! -f /proc/user_beancounters && "$(virt-what | grep -o lxc)" != 'lxc' ]]; then
-  echo 3 > /proc/sys/vm/drop_caches
+  echo 3 > /proc/sys/vm/drop_caches || true
 fi
 
 }
@@ -4541,15 +4541,15 @@ fi
         funct_phpupgrade || exit $?
         } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_php_upgrade.log"
         PHP_UPGRADE_STATUS=$(( PIPESTATUS[0] != 0 ? PIPESTATUS[0] : PIPESTATUS[1] ))
-        if [[ "$PHP_UPGRADE_STATUS" -ne 0 ]]; then
-            exit "$PHP_UPGRADE_STATUS"
-        fi
         if cmm_php_fatal_pending; then
             cmm_php_fatal_clear
             echo
             cecho "PHP upgrade aborted - source download/validation failed. Existing PHP was NOT modified." $boldyellow
-            cecho "See ${CENTMINLOGDIR}/ for the failure summary." $boldyellow
+            cecho "See ${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_php_upgrade.log for the error." $boldyellow
             exit 1
+        fi
+        if [[ "$PHP_UPGRADE_STATUS" -ne 0 ]]; then
+            exit "$PHP_UPGRADE_STATUS"
         fi
         
         if [ "$CCACHEINSTALL" == 'y' ]; then

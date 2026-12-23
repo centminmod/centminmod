@@ -3001,7 +3001,7 @@ if [[ "$DEF" = 'novalue' ]]; then
   if [ "${CMM_INSTALL_RC:-1}" -ne 0 ]; then
     echo
     echo "ERROR: centmin.sh install aborted (exit ${CMM_INSTALL_RC:-unknown})."
-    echo "See /root/centminlogs/ for the failure summary. Fix the cause and re-run this installer."
+    echo "See the end of the newest log in /root/centminlogs/ (ls -lt /root/centminlogs/) for the error. Fix the cause and re-run this installer."
     rm -f /etc/cron.d/cmsar
     exit "${CMM_INSTALL_RC:-1}"
   fi
@@ -3096,7 +3096,7 @@ case "$1" in
     if [ "${CMM_INSTALL_RC:-1}" -ne 0 ]; then
       echo
       echo "ERROR: centmin.sh install aborted (exit ${CMM_INSTALL_RC:-unknown})."
-      echo "See /root/centminlogs/ for the failure summary. Fix the cause and re-run this installer."
+      echo "See the end of the newest log in /root/centminlogs/ (ls -lt /root/centminlogs/) for the error. Fix the cause and re-run this installer."
       exit "${CMM_INSTALL_RC:-1}"
     fi
     ;;
@@ -3111,7 +3111,7 @@ case "$1" in
     if [ "${CMM_INSTALL_RC:-1}" -ne 0 ]; then
       echo
       echo "ERROR: centmin.sh install aborted (exit ${CMM_INSTALL_RC:-unknown})."
-      echo "See /root/centminlogs/ for the failure summary. Fix the cause and re-run this installer."
+      echo "See the end of the newest log in /root/centminlogs/ (ls -lt /root/centminlogs/) for the error. Fix the cause and re-run this installer."
       exit "${CMM_INSTALL_RC:-1}"
     fi
     ;;
