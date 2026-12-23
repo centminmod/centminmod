@@ -683,6 +683,8 @@ fi
         ERROR=$?
         if [[ "$ERROR" != '0' ]]; then
             cecho "Error: php-${phpver}.tar.${PHPEXTSION} extraction failed." $boldgreen
+            # remove the bad archive, otherwise every later run reuses it
+            rm -f "${DIR_TMP:?}/php-${phpver}.tar.${PHPEXTSION}"
             checklogdetails
             exit 1
         else 
