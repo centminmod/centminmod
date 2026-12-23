@@ -108,7 +108,7 @@ echo | openssl s_client -connect ${DOMAIN}:443 -servername ${DOMAIN} 2>/dev/null
 | Command | Nginx Vhost Exists? | Creates/Modifies Vhost? | Use Case |
 |---------|--------------------|-----------------------|----------|
 | `issue` | NO | Creates new vhost | First-time SSL setup |
-| `reissue-only` | YES | No (cert only) | Renew/issue cert, keep existing vhost |
+| `reissue-only` | YES | Certificate lines only | Renew/issue cert, keep existing vhost |
 
 ### Three Methods Summary
 
@@ -116,7 +116,7 @@ echo | openssl s_client -connect ${DOMAIN}:443 -servername ${DOMAIN} 2>/dev/null
 |--------|--------------|---------------|--------------|----------------|
 | **Method 1** | Copy existing certs from another server | Either | No | No |
 | **Method 2** | `issue` - Create new vhost + cert | No | Yes | Creates |
-| **Method 3** | `reissue-only` - Cert only, keep vhost | Yes | Yes | No |
+| **Method 3** | `reissue-only` - Cert only, keep vhost | Yes | Yes | Certificate lines only |
 
 *\*DNS requirement bypassed with Cloudflare DNS API validation (see below)*
 
@@ -245,8 +245,8 @@ When prompted for SSL, select staging certificate initially for testing.
 ### acme.sh Data Directories
 ```
 /root/.acme.sh/acme.sh                  # acme.sh binary
-/root/.acme.sh/domain.com/              # RSA certificate data
-/root/.acme.sh/domain.com_ecc/          # ECC certificate data (if dual certs)
+/root/.acme.sh/domain.com_ecc/          # ECDSA certificate data (default key type)
+/root/.acme.sh/domain.com/              # RSA certificate data (only with an RSA KEYLENGTH or DUALCERTS='y')
 ```
 
 ## Cloudflare DNS API Validation Setup
@@ -407,9 +407,16 @@ cp -a /usr/local/nginx/conf/ssl/${DOMAIN}/ /root/ssl-migration-backup/ssl/
 cp /usr/local/nginx/conf/conf.d/${DOMAIN}.conf /root/ssl-migration-backup/
 cp /usr/local/nginx/conf/conf.d/${DOMAIN}.ssl.conf /root/ssl-migration-backup/
 
-# Backup acme.sh renewal data
-cp -a /root/.acme.sh/${DOMAIN}/ /root/ssl-migration-backup/acme-rsa/
-cp -a /root/.acme.sh/${DOMAIN}_ecc/ /root/ssl-migration-backup/acme-ecc/ 2>/dev/null || true
+# Backup acme.sh renewal data. Most sites have only one of these two folders
+if [[ -d /root/.acme.sh/${DOMAIN}_ecc ]]; then
+    cp -a /root/.acme.sh/${DOMAIN}_ecc/ /root/ssl-migration-backup/acme-ecc/
+fi
+if [[ -d /root/.acme.sh/${DOMAIN} ]]; then
+    cp -a /root/.acme.sh/${DOMAIN}/ /root/ssl-migration-backup/acme-rsa/
+fi
+
+# Stop here if neither acme-ecc nor acme-rsa is listed
+ls /root/ssl-migration-backup/
 
 # Create archive
 cd /root
@@ -429,6 +436,8 @@ rsync -avzP root@OLD_SERVER_IP:/root/ssl-migration-${DOMAIN}.tar.gz ./
 rsync -avzP ssl-migration-${DOMAIN}.tar.gz root@NEW_SERVER_IP:/root/
 
 # Option C: Direct transfer without archive (individual directories)
+# Skip the acme-rsa or acme-ecc line if that folder does not exist on the old server
+ssh root@NEW_SERVER_IP mkdir -p /root/ssl-migration-backup
 rsync -avzP /usr/local/nginx/conf/ssl/${DOMAIN}/ root@NEW_SERVER_IP:/root/ssl-migration-backup/ssl/
 rsync -avzP /root/.acme.sh/${DOMAIN}/ root@NEW_SERVER_IP:/root/ssl-migration-backup/acme-rsa/
 rsync -avzP /root/.acme.sh/${DOMAIN}_ecc/ root@NEW_SERVER_IP:/root/ssl-migration-backup/acme-ecc/
@@ -447,43 +456,55 @@ SSH to the new server and restore:
 ```bash
 DOMAIN="domain.com"
 
-# Extract backup
+# Extract backup (skip this after option C)
 cd /root
 tar -xzvf ssl-migration-${DOMAIN}.tar.gz
+
+# Stop here if ssl is missing, or if both acme-ecc and acme-rsa are missing
+ls /root/ssl-migration-backup/
+
+# Files this server already has for the site go here
+OLD_FILES="/root/ssl-migration-old-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$OLD_FILES"
 
 # Stop nginx during restoration
 systemctl stop nginx
 
-# Restore SSL certificates (backup existing first)
-if [[ -d /usr/local/nginx/conf/ssl/${DOMAIN} ]]; then
-    mv /usr/local/nginx/conf/ssl/${DOMAIN} /usr/local/nginx/conf/ssl/${DOMAIN}.bak
+# Restore SSL certificates
+if [[ -d /root/ssl-migration-backup/ssl ]]; then
+    if [[ -d /usr/local/nginx/conf/ssl/${DOMAIN} ]]; then
+        mv /usr/local/nginx/conf/ssl/${DOMAIN} "$OLD_FILES/ssl"
+    fi
+    cp -a /root/ssl-migration-backup/ssl/ /usr/local/nginx/conf/ssl/${DOMAIN}/
 fi
-cp -a /root/ssl-migration-backup/ssl/ /usr/local/nginx/conf/ssl/${DOMAIN}/
 
 # Set proper permissions
 chown -R nginx:nginx /usr/local/nginx/conf/ssl/${DOMAIN}/
 chmod 600 /usr/local/nginx/conf/ssl/${DOMAIN}/*.key
 
-# Restore acme.sh data (backup existing first)
-if [[ -d /root/.acme.sh/${DOMAIN} ]]; then
-    mv /root/.acme.sh/${DOMAIN} /root/.acme.sh/${DOMAIN}.bak
-fi
-cp -a /root/ssl-migration-backup/acme-rsa/ /root/.acme.sh/${DOMAIN}/
-
+# Restore acme.sh data. An order is replaced only if the backup has one of the same type
 if [[ -d /root/ssl-migration-backup/acme-ecc ]]; then
     if [[ -d /root/.acme.sh/${DOMAIN}_ecc ]]; then
-        mv /root/.acme.sh/${DOMAIN}_ecc /root/.acme.sh/${DOMAIN}_ecc.bak
+        mv /root/.acme.sh/${DOMAIN}_ecc "$OLD_FILES/acme-ecc"
     fi
     cp -a /root/ssl-migration-backup/acme-ecc/ /root/.acme.sh/${DOMAIN}_ecc/
 fi
+if [[ -d /root/ssl-migration-backup/acme-rsa ]]; then
+    if [[ -d /root/.acme.sh/${DOMAIN} ]]; then
+        mv /root/.acme.sh/${DOMAIN} "$OLD_FILES/acme-rsa"
+    fi
+    cp -a /root/ssl-migration-backup/acme-rsa/ /root/.acme.sh/${DOMAIN}/
+fi
 ```
+
+Keep the old files outside `/usr/local/nginx/conf/ssl` and `/root/.acme.sh`. A copy left there can make a later uninstall of the site stop.
 
 ### Step 4: Update Vhost Configuration (If Needed)
 
 If the nginx vhost configuration differs between servers, you may need to update paths:
 
 ```bash
-# Compare configurations
+# Compare configurations (option C does not copy the vhost files)
 diff /root/ssl-migration-backup/${DOMAIN}.ssl.conf /usr/local/nginx/conf/conf.d/${DOMAIN}.ssl.conf
 
 # If needed, copy the SSL configuration
@@ -653,7 +674,7 @@ ls -la /usr/local/nginx/conf/ssl/${DOMAIN}/*acme*
 | Command | Modifies Nginx Vhost | Use Case |
 |---------|---------------------|----------|
 | `./acmetool.sh issue domain.com live` | Yes | New vhost or full reconfiguration |
-| `./acmetool.sh reissue-only domain.com live` | No | Existing vhost, cert-only update |
+| `./acmetool.sh reissue-only domain.com live` | Certificate lines only | Existing vhost, cert-only update |
 
 ### Migration Use Case
 
@@ -670,7 +691,7 @@ cd /usr/local/src/centminmod/addons
 systemctl reload nginx
 ```
 
-This preserves all your nginx configuration customizations while only updating the SSL certificate.
+This keeps your nginx configuration. Only the lines listed at the start of Method 3 can change.
 
 ## Staging Server Testing Workflow
 
@@ -787,7 +808,7 @@ Menu option 22 uses special parameters when calling acmetool.sh:
 | `wplive` | WordPress live cert, HTTP + HTTPS | Let's Encrypt Production |
 | `wplived` | WordPress live cert, HTTPS default | Let's Encrypt Production |
 
-These parameters are used internally by wpsetup.inc (lines 3300-3342) and include WordPress-specific webroot paths.
+These parameters are used internally by wpsetup.inc and include WordPress-specific webroot paths.
 
 ## Troubleshooting
 

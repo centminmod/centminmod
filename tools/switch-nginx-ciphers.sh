@@ -52,10 +52,28 @@ ciphers_precheck() {
   fi
 }
 
+ciphers_put() {
+  # ciphers_put FILE SOURCE [COMMAND]: replace FILE in one step with a copy of SOURCE, or with the
+  # output of COMMAND and the owner and mode of SOURCE. After a failed write FILE is unchanged
+  local target new
+  target=$(readlink -f "$1") && new=$(mktemp "${target}.XXXXXX") || return 1
+  if \cp -afL "$2" "$new" && { [[ -z "$3" ]] || { "$3" > "$new" && [[ -s "$new" ]]; }; } &&
+    \mv -f "$new" "$target"; then
+    return 0
+  fi
+  \rm -f "$new"
+  return 1
+}
+
 ciphers_backup() {
-  # copy a file to $ciphers_backupdir before its first change
-  [[ -f "$1" && ! -f "${ciphers_backupdir}$1" ]] || return 0
-  if ! mkdir -p "$ciphers_backupdir" || ! cp -aL --parents "$1" "$ciphers_backupdir"; then
+  # copy a file to $ciphers_backupdir before its first change, under its real path. Only a
+  # complete copy may stay there
+  local file
+  file=$(readlink -f "$1")
+  [[ -f "$file" && "$file" != "$ciphers_newfile" && ! -f "${ciphers_backupdir}$file" ]] || return 0
+  if ! mkdir -p "$ciphers_backupdir" || ! cp -aL --parents "$file" "$ciphers_backupdir" ||
+    ! cmp -s "$file" "${ciphers_backupdir}$file"; then
+    \rm -f "${ciphers_backupdir}$file"
     echo "failed: could not back up $1"
     ciphers_error=1
     return 1
@@ -72,11 +90,40 @@ ciphers_finish() {
     return
   fi
   echo "failed: restoring the previous files from $ciphers_backupdir, nginx was not reloaded"
+  if [[ "$ciphers_newfile" ]]; then
+    \rm -f "$ciphers_newfile" || echo "failed: remove $ciphers_newfile by hand"
+  fi
   while read -r f; do
-    \cp -af "${ciphers_backupdir}$f" "$f" || echo "failed: restore $f by hand"
+    cmp -s "${ciphers_backupdir}$f" "$f" || ciphers_put "$f" "${ciphers_backupdir}$f" ||
+      echo "failed: $f keeps the new settings. Restore it by hand from ${ciphers_backupdir}$f"
   done < <(find "$ciphers_backupdir" -type f 2>/dev/null | sed "s|^${ciphers_backupdir}||")
   nginx -t
   exit 1
+}
+
+dhparam_text() {
+if [[ "$dhparam" = '3072' ]]; then
+  echo '-----BEGIN DH PARAMETERS-----
+MIIBiAKCAYEA//////////+t+FRYortKmq/cViAnPTzx2LnFg84tNpWp4TZBFGQz
++8yTnc4kmz75fS/jY2MMddj2gbICrsRhetPfHtXV/WVhJDP1H18GbtCFY2VVPe0a
+87VXE15/V8k1mE8McODmi3fipona8+/och3xWKE2rec1MKzKT0g6eXq8CrGCsyT7
+YdEIqUuyyOP7uWrat2DX9GgdT0Kj3jlN9K5W7edjcrsZCwenyO4KbXCeAvzhzffi
+7MA0BM0oNC9hkXL+nOmFg/+OTxIy7vKBg8P+OxtMb61zO7X8vC7CIAXFjvGDfRaD
+ssbzSibBsu/6iGtCOGEfz9zeNVs7ZRkDW7w09N75nAI4YbRvydbmyQd62R0mkff3
+7lmMsPrBhtkcrv4TCYUTknC0EwyTvEN5RPT9RFLi103TZPLiHnH1S/9croKrnJ32
+nuhtK8UiNjoNq8Uhl5sN6todv5pC1cRITgq80Gv6U93vPBsg7j/VnXwl5B0rZsYu
+N///////////AgEC
+-----END DH PARAMETERS-----'
+elif [[ "$dhparam" = '2048' ]]; then
+  echo '-----BEGIN DH PARAMETERS-----
+MIIBCAKCAQEA//////////+t+FRYortKmq/cViAnPTzx2LnFg84tNpWp4TZBFGQz
++8yTnc4kmz75fS/jY2MMddj2gbICrsRhetPfHtXV/WVhJDP1H18GbtCFY2VVPe0a
+87VXE15/V8k1mE8McODmi3fipona8+/och3xWKE2rec1MKzKT0g6eXq8CrGCsyT7
+YdEIqUuyyOP7uWrat2DX9GgdT0Kj3jlN9K5W7edjcrsZCwenyO4KbXCeAvzhzffi
+7MA0BM0oNC9hkXL+nOmFg/+OTxIy7vKBg8P+OxtMb61zO7X8vC7CIAXFjvGDfRaD
+ssbzSibBsu/6iGtCOGEoXJf//////////wIBAg==
+-----END DH PARAMETERS-----'
+fi
 }
 
 dhparam_setup() {
@@ -89,34 +136,24 @@ dhparam_setup() {
     letsencrypt_dhparam_file=
     dhparam_dir=
   fi
+  if [[ ! -e /usr/local/nginx/conf/ssl/dhparam.pem ]] && : > /usr/local/nginx/conf/ssl/dhparam.pem; then
+    # there is no original to restore: ciphers_finish removes this file instead
+    ciphers_newfile=$(readlink -f /usr/local/nginx/conf/ssl/dhparam.pem)
+  fi
   ciphers_backup /usr/local/nginx/conf/ssl/dhparam.pem || return
   # a bulk run gets here once per vhost: keep the 1st copy
-  if [[ -f /usr/local/nginx/conf/ssl/dhparam.pem && ! -f "/usr/local/nginx/conf/ssl/dhparam.pem-backup-${DT}" ]]; then
-    \cp -af /usr/local/nginx/conf/ssl/dhparam.pem /usr/local/nginx/conf/ssl/dhparam.pem-backup-${DT}
+  if [[ -f /usr/local/nginx/conf/ssl/dhparam.pem && -z "$ciphers_newfile" && ! -f "/usr/local/nginx/conf/ssl/dhparam.pem-backup-${DT}" ]] &&
+    ! ciphers_put "/usr/local/nginx/conf/ssl/dhparam.pem-backup-${DT}" /usr/local/nginx/conf/ssl/dhparam.pem; then
+    echo "failed: could not back up /usr/local/nginx/conf/ssl/dhparam.pem"
+    ciphers_error=1
+    return 1
   fi
   echo "setup ffdhe${dhparam} dhparam file: /usr/local/nginx/conf/ssl/dhparam.pem"
-if [[ "$dhparam" = '3072' ]]; then
-  echo '-----BEGIN DH PARAMETERS-----
-MIIBiAKCAYEA//////////+t+FRYortKmq/cViAnPTzx2LnFg84tNpWp4TZBFGQz
-+8yTnc4kmz75fS/jY2MMddj2gbICrsRhetPfHtXV/WVhJDP1H18GbtCFY2VVPe0a
-87VXE15/V8k1mE8McODmi3fipona8+/och3xWKE2rec1MKzKT0g6eXq8CrGCsyT7
-YdEIqUuyyOP7uWrat2DX9GgdT0Kj3jlN9K5W7edjcrsZCwenyO4KbXCeAvzhzffi
-7MA0BM0oNC9hkXL+nOmFg/+OTxIy7vKBg8P+OxtMb61zO7X8vC7CIAXFjvGDfRaD
-ssbzSibBsu/6iGtCOGEfz9zeNVs7ZRkDW7w09N75nAI4YbRvydbmyQd62R0mkff3
-7lmMsPrBhtkcrv4TCYUTknC0EwyTvEN5RPT9RFLi103TZPLiHnH1S/9croKrnJ32
-nuhtK8UiNjoNq8Uhl5sN6todv5pC1cRITgq80Gv6U93vPBsg7j/VnXwl5B0rZsYu
-N///////////AgEC
------END DH PARAMETERS-----' > /usr/local/nginx/conf/ssl/dhparam.pem
-elif [[ "$dhparam" = '2048' ]]; then
-  echo '-----BEGIN DH PARAMETERS-----
-MIIBCAKCAQEA//////////+t+FRYortKmq/cViAnPTzx2LnFg84tNpWp4TZBFGQz
-+8yTnc4kmz75fS/jY2MMddj2gbICrsRhetPfHtXV/WVhJDP1H18GbtCFY2VVPe0a
-87VXE15/V8k1mE8McODmi3fipona8+/och3xWKE2rec1MKzKT0g6eXq8CrGCsyT7
-YdEIqUuyyOP7uWrat2DX9GgdT0Kj3jlN9K5W7edjcrsZCwenyO4KbXCeAvzhzffi
-7MA0BM0oNC9hkXL+nOmFg/+OTxIy7vKBg8P+OxtMb61zO7X8vC7CIAXFjvGDfRaD
-ssbzSibBsu/6iGtCOGEoXJf//////////wIBAg==
------END DH PARAMETERS-----' > /usr/local/nginx/conf/ssl/dhparam.pem
-fi
+  if ! ciphers_put /usr/local/nginx/conf/ssl/dhparam.pem /usr/local/nginx/conf/ssl/dhparam.pem dhparam_text; then
+    echo "failed: could not write /usr/local/nginx/conf/ssl/dhparam.pem"
+    ciphers_error=1
+    return 1
+  fi
   if [ -f "$letsencrypt_dhparam_file" ]; then
     param_file=$(grep 'ssl_dhparam' "/usr/local/nginx/conf/ssl/${vhost_name}/${vhost_name}.crt.key.conf" | grep -v '#' | sed -e 's|;||g' | awk -F 'ssl_dhparam ' '{print $2}' | tr -d '[:space:]')
     param_msg="referenced in $letsencrypt_dhparam_file"
@@ -127,7 +164,10 @@ fi
   fi
   if [[ -f /usr/local/nginx/conf/ssl/dhparam.pem && -f "$param_file" ]]; then 
     echo "replace: $param_file $param_msg"
-    ciphers_backup "$param_file" && { \cp -af /usr/local/nginx/conf/ssl/dhparam.pem "$param_file" || ciphers_error=1; }
+    if ciphers_backup "$param_file" && ! ciphers_put "$param_file" /usr/local/nginx/conf/ssl/dhparam.pem; then
+      echo "failed: could not write $param_file"
+      ciphers_error=1
+    fi
   else
     echo "skip replacement for: ssl_dhparam file"
   fi
@@ -138,6 +178,8 @@ switch_ciphers_bulk() {
   reload="$2"
   ciphers_precheck
   while read -r f; do
+    # after a failed write everything is restored, so change nothing more
+    [[ -z "$ciphers_error" ]] || break
     echo -e "\n------------------------------------------\nswitch $f\n------------------------------------------";
     switch_ciphers "$f" "$choice" "$reload";
   done < <(find /usr/local/nginx/conf/conf.d/ -type f -name "*.ssl.conf")

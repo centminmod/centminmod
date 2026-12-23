@@ -83,8 +83,9 @@ nginx_server_root() {
 
 webroot_order_update() {
   # webroot_order_update FILE ROOT: set the web root in acme.sh order FILE to ROOT.
-  # An order in DNS mode or with more than one web root is left alone
-  local order_conf=$1 order_root=$2 order_webroot order_part order_old=''
+  # An order in DNS mode or with more than one web root is left alone. Returns 1 if the
+  # save fails
+  local order_conf=$1 order_root=$2 order_webroot order_part order_old='' order_backup order_new=''
   [[ -f "$order_conf" ]] || return 0
   order_webroot=$(grep '^Le_Webroot=' "$order_conf" | tail -n1 | cut -d'=' -f2- | tr -d "'")
   echo "Le_Webroot: $order_webroot in $order_conf"
@@ -103,8 +104,16 @@ webroot_order_update() {
   echo "Error: The root paths in the acme.sh and nginx configurations do not match. Updating the acme.sh configuration..."
   order_webroot=${order_webroot//"$order_old"/$order_root}
   if [[ "$CHECK_MODE" = 'liverun' ]]; then
-    # Make a backup of the original acme.sh configuration
-    cp "$order_conf" "${order_conf}-${DT}.bak" && sed -i "s|^Le_Webroot=.*|Le_Webroot='$order_webroot'|" "$order_conf"
+    # Make a backup of the original acme.sh configuration, then replace it in one step
+    order_backup="${order_conf}-${DT}.bak"
+    if ! cp "$order_conf" "$order_backup" || ! order_new=$(mktemp "${order_conf}.XXXXXX") ||
+      ! cp -p "$order_conf" "$order_new" ||
+      ! sed "s|^Le_Webroot=.*|Le_Webroot='$order_webroot'|" "$order_conf" > "$order_new" ||
+      ! mv -f "$order_new" "$order_conf"; then
+      rm -f "$order_backup" ${order_new:+"$order_new"}
+      echo "Cannot change $order_conf, so its saved web root is still $order_old. Check the disk space and permissions, then renew again." >&2
+      return 1
+    fi
   else
     echo "cp $order_conf ${order_conf}-${DT}.bak"
     echo "sed -i \"s|^Le_Webroot=.*|Le_Webroot='$order_webroot'|\" \"$order_conf\""
@@ -138,8 +147,8 @@ webroot_checks() {
       echo "No existing absolute root directory for $WEBROOT_DOMAIN in $NGINX_CONF_FILE. The acme.sh configuration is unchanged."
       return 0
     fi
-    webroot_order_update "$ACME_CONF_FILE" "$NGINX_ROOT_PATH"
-    webroot_order_update "$ACME_CONF_FILE_ECC" "$NGINX_ROOT_PATH"
+    webroot_order_update "$ACME_CONF_FILE" "$NGINX_ROOT_PATH" || return 1
+    webroot_order_update "$ACME_CONF_FILE_ECC" "$NGINX_ROOT_PATH" || return 1
     return 0
   else
     echo "The acme.sh configuration file ${ACME_CONF_FILE} does not exist or"

@@ -762,6 +762,22 @@ acme_confval() {
 }
 
 #####################
+acme_saved_method() {
+  # acme_saved_method <acme.sh domain conf> sets asm_opt to the acme.sh options for the
+  # order's saved validation method when it is one DNS API or one web root, else empties it.
+  # Returns 1 when more than one is saved
+  local asm_saved
+  asm_opt=()
+  asm_saved=$(acme_confval "$1" Le_Webroot | tr ',' '\n' | sort -u)
+  case "$asm_saved" in
+    *$'\n'*) return 1 ;;
+    /*) asm_opt=(-w "$asm_saved") ;;
+    dns_*) asm_opt=(--dns "$asm_saved") ;;
+  esac
+  return 0
+}
+
+#####################
 acme_confset() {
   # acme_confset <acme.sh domain conf> <key> <value> saves a value the way
   # acme.sh does: key='value'
@@ -868,6 +884,18 @@ acme_keylength_existing() {
       KEYLENGTH="$ake_rsalen"
     fi
   fi
+  # the validation method of each order, before the hand-off below changes anything.
+  # webroot-renew takes its web root from the command line
+  ake_method=""
+  ake_methoddual=""
+  if [[ -z "$customwebroot" && "$CF_DNSAPI_GLOBAL" != [yY] ]]; then
+    acme_renew_method "$KEYLENGTH" || exit 1
+    ake_method="$arm_opt"
+    if [[ "$DUALCERTS" = [yY] ]]; then
+      acme_renew_method "$KEYLENGTH_DUAL" || exit 1
+      ake_methoddual="$arm_opt"
+    fi
+  fi
   # an ec-256 cert this renew would order is left to acme.sh
   ake_ec256_skip=""
   ake_ec256_rc=0
@@ -877,6 +905,60 @@ acme_keylength_existing() {
   fi
   set_ecc_vars
   echo "renew with existing key type: KEYLENGTH=$KEYLENGTH"
+}
+
+#####################
+acme_renew_method() {
+  # acme_renew_method <key length> sets arm_opt to the acme.sh options for the validation
+  # method saved in the order renew replaces: acme.sh saves the one it is given over it,
+  # and its cron job then uses that. Empty for the default web root, when there is no
+  # order yet or its web root is gone. Returns 1 for an order renew can not repeat
+  local arm_conf="$ake_rsa" arm_flag='' arm_alias=''
+  arm_opt=""
+  if [[ "$1" = ec-* ]]; then
+    arm_conf="$ake_ecc"
+    arm_flag=' --ecc'
+  fi
+  # renew orders no ec-256 cert with acme.sh 3.1.8+ (acme_ec256_handoff)
+  if [[ "$arm_flag" && "$ake_ecclen" = 'ec-256' ]] && grep -qs '^_check_keylength()' "$ACMEBINARY"; then
+    return 0
+  fi
+  if acme_saved_method "$arm_conf" && [[ "${asm_opt[0]}" = '-w' ]]; then
+    # the pre-hook first corrects an order whose web root nginx no longer serves
+    "$SCRIPT_DIR/../tools/pre-acme-hooks.sh" webroot-check "$vhostname" >/dev/null 2>&1
+  fi
+  if acme_saved_method "$arm_conf"; then
+    if [[ "${asm_opt[0]}" = '--dns' ]]; then
+      arm_alias=$(acme_confval "$arm_conf" Le_ChallengeAlias)
+    elif [[ ! -d "${asm_opt[1]}" ]]; then
+      return 0
+    fi
+    # an --issue without the saved challenge alias would clear it, and a path with a space
+    # or another special character would not reach acme.sh as one word
+    if [[ -z "$arm_alias" && "${asm_opt[1]}" != *[![:alnum:]._/-]* ]]; then
+      arm_opt=" ${asm_opt[*]}"
+      return 0
+    fi
+  fi
+  echo "failed: renew can not repeat the validation of ${arm_conf%/*} (Le_Webroot='$(acme_confval "$arm_conf" Le_Webroot)'${arm_alias:+ with Le_ChallengeAlias $arm_alias}), nothing was changed"
+  echo "renew it with: $ACMEBINARY --renew -d ${vhostname}${arm_flag}"
+  return 1
+}
+
+#####################
+acme_renew_vhost_check() {
+  # acme_renew_vhost_check <domain>: renew never creates a site or an HTTPS vhost. It needs
+  # <domain>.ssl.conf, or certificate lines in the <domain>.conf of an existing site
+  local arv_conf="/usr/local/nginx/conf/conf.d/$1"
+  if [[ "$1" = "$MAIN_HOSTNAME" || -f "${arv_conf}.ssl.conf" ]]; then
+    return 0
+  fi
+  if [[ -d "/home/nginx/domains/$1/public" ]] && grep -qs ssl_certificate "${arv_conf}.conf"; then
+    return 0
+  fi
+  echo "$1 has no HTTPS vhost ${arv_conf}.ssl.conf and renew does not create one: nothing was changed"
+  echo "acme.sh's own cron job renews a certonly order. Remove a leftover one with: $ACMEBINARY --remove -d $1 (add --ecc for an ECDSA cert)"
+  return 1
 }
 
 #####################
@@ -1103,13 +1185,8 @@ keymigrate_switch() {
       return 0
     fi
   done
-  kms_webroot=$(acme_confval "$1" Le_Webroot | tr ',' '\n' | sort -u)
-  case "$kms_webroot" in
-    *$'\n'*) kms_validate=() ;;
-    /*) kms_validate=(-w "$kms_webroot") ;;
-    dns_*) kms_validate=(--dns "$kms_webroot") ;;
-    *) kms_validate=() ;;
-  esac
+  acme_saved_method "$1"
+  kms_validate=("${asm_opt[@]}")
   if [[ "${#kms_validate[@]}" -eq 0 ]]; then
     echo "  skip: validation method '$(acme_confval "$1" Le_Webroot)' is not automated, reissue with:"
     echo "  $SCRIPT_DIR/acmetool.sh reissue-only $km_d live"
@@ -1749,6 +1826,8 @@ fi
 
 #####################
 gen_selfsigned() {
+  # create what is missing of the site's self-signed key and certificate pair and dhparam.pem
+  local gs_dir="/usr/local/nginx/conf/ssl/$1" gs_left='' gs_gone='' gs_pair='n' gs_name
   vhostname="$1"
   if [ ! -f /usr/local/nginx/conf/ssl ]; then
     mkdir -p /usr/local/nginx/conf/ssl
@@ -1773,8 +1852,30 @@ ssl_protocols  TLSv1 TLSv1.1 TLSv1.2;
 EVS
   fi
 
+  if [[ ! -f "${gs_dir}/${vhostname}.key" ]]; then
+    gs_pair='y'; gs_gone='key'; gs_left='crt'
+  fi
+  if [[ ! -f "${gs_dir}/${vhostname}.crt" ]]; then
+    gs_pair='y'; gs_gone='crt'; gs_left='key'
+  fi
+  if [[ "$gs_pair" = 'y' && -f "${gs_dir}/${vhostname}.${gs_left}" ]]; then
+    gs_name="^[^#]*/${vhostname//./\\.}\\."
+    if grep -qs "${gs_name}${gs_left};" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" "${gs_dir}/${vhostname}.crt.key.conf" &&
+      ! grep -qs "${gs_name}${gs_gone};" "/usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" "${gs_dir}/${vhostname}.crt.key.conf"; then
+      # nginx uses it with a file from elsewhere, i.e. a paid certificate: leave it alone
+      gs_pair='n'
+    elif cp -a "${gs_dir}/${vhostname}.${gs_left}" "${gs_dir}/${vhostname}.${gs_left}-${DT}.bak"; then
+      echo "${vhostname}.${gs_gone} is missing, so a new self-signed pair replaces ${gs_dir}/${vhostname}.${gs_left}"
+      echo "the previous file is kept in ${gs_dir}/${vhostname}.${gs_left}-${DT}.bak"
+    else
+      echo "failed: could not copy ${gs_dir}/${vhostname}.${gs_left} aside, it is unchanged"
+      return 1
+    fi
+  fi
+
   pushd /usr/local/nginx/conf/ssl/${vhostname}
   
+  if [[ "$gs_pair" = 'y' ]]; then
   cecho "---------------------------------------------------------------" $boldyellow
   cecho "Generating self signed SSL certificate..." $boldgreen
   cecho "CSR file can also be used to be submitted for paid SSL certificates" $boldgreen
@@ -1800,7 +1901,9 @@ EVS
   openssl req -new -newkey rsa:2048 -sha256 -nodes -out ${vhostname}.csr -keyout ${vhostname}.key -subj "/C=${SELFSIGNEDSSL_C}/ST=${SELFSIGNEDSSL_ST}/L=${SELFSIGNEDSSL_L}/O=${SELFSIGNEDSSL_O}/OU=${SELFSIGNEDSSL_OU}/CN=${vhostname}"
   echo "openssl x509 -req -days 36500 -sha256 -in ${vhostname}.csr -signkey ${vhostname}.key -out ${vhostname}.crt"
   openssl x509 -req -days 36500 -sha256 -in ${vhostname}.csr -signkey ${vhostname}.key -out ${vhostname}.crt
+  fi
   
+  if [ ! -f dhparam.pem ]; then
   echo
   cecho "---------------------------------------------------------------" $boldyellow
   cecho "Generating dhparam.pem file - can take a few minutes..." $boldgreen
@@ -1812,7 +1915,9 @@ EVS
   dhparamendtime=$(TZ=UTC date +%s.%N)
   DHPARAMTIME=$(echo "$dhparamendtime-$dhparamstarttime"|bc)
   cecho "dhparam file generation time: $DHPARAMTIME" $boldyellow
+  fi
   popd
+  return 0
 }
 
 #####################
@@ -2208,17 +2313,45 @@ acme_vhost_backup() {
 
 #####################
 acme_vhost_awk() {
-  # acme_vhost_awk include|vhost|names FILE: read an nginx vhost file by server block.
+  # acme_vhost_awk include|vhost|names|root FILE: read an nginx vhost file by server block.
   # include prints the site's inline ssl_certificate, ssl_certificate_key,
   #   ssl_trusted_certificate and ssl_dhparam lines
   # vhost prints FILE with those lines replaced by the ${vhostname}.crt.key.conf include
-  # names prints FILE with server_name set to $DOMAIN_LISTNGX, only in the site's own
-  #   server blocks when FILE has more than one TLS server block
-  # exits 3 when there are no inline lines to move and 4 when it can not tell which
-  # lines are the site's
-  LC_ALL=C awk -v mode="$1" -v site="$vhostname" -v newnames="$DOMAIN_LISTNGX" \
+  # names prints FILE with server_name set to $DOMAIN_LISTNGX in the site's own server
+  #   blocks and in the commented server_name lines of the stock vhosts
+  # root prints FILE with the server level root of those blocks, every root in them with
+  #   the same value and the commented root lines set to $WEBROOTPATH. A block without a
+  #   server level root has the site's default folder as that value
+  # exits 3 when there are no inline lines to move, no server block for the site or no
+  # such root in one, and 4 when it can not tell which lines are the site's
+  LC_ALL=C NEWROOT="$WEBROOTPATH" awk -v mode="$1" -v site="$vhostname" -v newnames="$DOMAIN_LISTNGX" \
     -v inc="/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" '
-  function has(list, name) { return index(" " tolower(list) " ", " " tolower(name) " ") }
+  function serves(held, name,   part, n, i, w, r, most) {
+    # how well a server_name list serves name, as Nginx ranks it: 1000 for the name itself,
+    # then the longest *.name or .name, then the longest name.*, and 0 for none
+    n = split(tolower(held), part, " ")
+    name = tolower(name)
+    most = 0
+    for (i = 1; i <= n; i++) {
+      w = part[i]
+      r = 0
+      if (w == name || w == "." name) r = 1000
+      else if (w ~ /^[*]?[.]/) {
+        sub(/^[*]/, "", w)
+        if (length(name) > length(w) && substr(name, length(name) - length(w) + 1) == w) r = 300 + length(w)
+      } else if (w ~ /[.][*]$/ && index(name, substr(w, 1, length(w) - 1)) == 1) r = length(w)
+      if (r > most) most = r
+    }
+    return most
+  }
+  function hide(text) { gsub(/./, "_", text); return text }
+  # the folder of the site in block i
+  function home(i) { return sn_first[i] ? sn_value[sn_first[i]] : "/home/nginx/domains/" site "/public" }
+  function put(i, from, to, text) {
+    # replace columns from-to of line i, and drop the line when nothing is left on it
+    line[i] = substr(line[i], 1, from - 1) text substr(line[i], to + 1)
+    if (line[i] ~ /^[ \t\r]*$/) drop[i] = 1
+  }
   function directive() {
     if (b && depth == 1) {
       if (cmd ~ /^ssl_(certificate|certificate_key|trusted_certificate|dhparam)$/) {
@@ -2235,6 +2368,18 @@ acme_vhost_awk() {
         if (cmd == "include" && args == " " inc) used = tls[b] = done[b] = 1
       }
     }
+    if (b && (mode == "root" ? cmd == "root" : cmd == "server_name" && depth == 1)) {
+      # where the directive is, and the folder of a root as Nginx reads it
+      sn_block[++sn] = b
+      sn_line[sn] = start
+      sn_from[sn] = startcol
+      sn_end[sn] = NR
+      sn_to[sn] = col
+      if (first ~ /^["\047].*["\047]$/) first = substr(first, 2, length(first) - 2)
+      sub(/\/$/, "", first)
+      sn_value[sn] = first
+      if (depth == 1 && !sn_first[b]) sn_first[b] = sn
+    }
     cmd = args = ""
   }
   {
@@ -2244,21 +2389,27 @@ acme_vhost_awk() {
     midway = (cmd != "")
     other = brace = 0
     if (b && depth == 1 && !midway && s ~ /^[ \t]*#+[ \t]*ssl_(certificate|certificate_key|trusted_certificate|dhparam)[ \t]+[^ \t;]+[ \t]*;/) note[NR] = b
-    # drop escapes, ${variables}, comments and what quotes hide from nginx
-    gsub(/\\./, "_", s)
-    gsub(/\$\{[^}]*\}/, "_", s)
+    # hide escapes, ${variables} and what quotes hide from nginx, in place so that the
+    # columns stay right (\001 stands for a quote), and drop comments
+    gsub(/\\./, "__", s)
+    while (match(s, /\$\{[^}]*\}/)) s = substr(s, 1, RSTART - 1) hide(substr(s, RSTART, RLENGTH)) substr(s, RSTART + RLENGTH)
     while (match(s, /"[^"]*"|\047[^\047]*\047/)) {
       q = substr(s, RSTART + 1, RLENGTH - 2)
-      if (lua) q = "_"
+      if (lua) q = hide(q)
       gsub(/[][{}()#;"\047 \t]/, "_", q)
-      s = substr(s, 1, RSTART - 1) q substr(s, RSTART + RLENGTH)
+      s = substr(s, 1, RSTART - 1) "\001" q "\001" substr(s, RSTART + RLENGTH)
     }
     if (lua) sub(/--.*/, "", s)
     else if (match(s, /(^|[ \t;{}])#/)) s = substr(s, 1, RSTART + RLENGTH - 2)
-    gsub(/[{};]/, " & ", s)
-    n = split(s, word, /[ \t]+/)
-    for (i = 1; i <= n; i++) {
-      w = word[i]
+    sub(/[ \t]+$/, "", s)
+    code[NR] = length(s)
+    col = 0
+    while (match(s, /[{};]|[^ \t{};]+/)) {
+      w = substr(s, RSTART, RLENGTH)
+      s = substr(s, RSTART + RLENGTH)
+      wordcol = col + RSTART
+      col = wordcol + RLENGTH - 1
+      gsub(/\001/, "", w)
       if (w == "") continue
       if (lua) {
         if (w == "{") lua++
@@ -2273,8 +2424,11 @@ acme_vhost_awk() {
         if (!--depth) b = 0
         cmd = args = ""
       } else if (w == ";") directive()
-      else if (cmd == "") { cmd = w; start = NR }
-      else args = args " " w
+      else if (cmd == "") { cmd = w; start = NR; startcol = wordcol }
+      else {
+        if (args == "") first = substr(line[NR], wordcol, col - wordcol + 1)
+        args = args " " w
+      }
     }
     if (NR in active) {
       if (cmd != "" || brace) bad[active[NR]] = 1
@@ -2282,28 +2436,63 @@ acme_vhost_awk() {
     }
   }
   END {
-    for (i = 1; i <= blocks; i++) {
-      count += tls[i]
-      if (tls[i] && !has(names[i], site)) othernames = othernames names[i]
-    }
-    if (mode == "names") {
-      many = (count > 1 && !depth && !lua)
-      if (many) {
-        n = split(newnames, word, " ")
-        newnames = ""
-        for (i = 1; i <= n; i++) if (!has(othernames, word[i])) newnames = newnames (newnames == "" ? "" : " ") word[i]
+    if (mode == "names" || mode == "root") {
+      # own blocks: the ones Nginx gives the site to, among the TLS blocks and among the
+      # others, or the www.<site> ones when no block of that kind serves the site
+      for (i = 1; i <= blocks; i++) {
+        tls[i] += 0
+        rank[i] = serves(names[i], site)
+        rank[i] = rank[i] ? 1000 + rank[i] : serves(names[i], "www." site)
+        if (rank[i] > best[tls[i]]) best[tls[i]] = rank[i]
       }
-      for (i = 1; i <= NR; i++) {
-        if ((!many || !at[i] || has(names[at[i]], site)) && match(line[i], /server_name .*/)) line[i] = substr(line[i], 1, RSTART - 1) "server_name " newnames ";"
-        print line[i]
+      if (depth || lua || !(best[0] + best[1])) exit 3
+      wanted = split(newnames, want, " ")
+      text = mode == "root" ? "root " ENVIRON["NEWROOT"] ";" : "server_name " newnames ";"
+      note_re = "^[ \t]*#[#x \t]*" (mode == "root" ? "root[ \t]+[^ \t;]+[ \t]*;" : "server_name[ \t][^;]*;")
+      for (i = 1; i <= blocks; i++) {
+        if (!rank[i] || rank[i] != best[tls[i]]) continue
+        if (mode == "root") {
+          list[i] = text
+          for (k = 1; k <= sn; k++) if (sn_block[k] == i && sn_value[k] == home(i)) rooted = 1
+          continue
+        }
+        # a wildcard of the block that serves the site stays: other names depend on it
+        keep = list[i] = ""
+        n = split(names[i], word, " ")
+        for (j = 1; j <= n; j++) if (word[j] ~ /^[*.]|[*]$/ && (serves(word[j], site) || serves(word[j], "www." site))) keep = keep " " word[j]
+        for (j = 1; j <= wanted; j++) {
+          # leave out a name its wildcard covers, unless it is listed beside it, and one
+          # that another block of the same kind has
+          taken = serves(keep, want[j]) && !index(tolower(names[i]) " ", " " tolower(want[j]) " ")
+          for (k = 1; k <= blocks; k++) if (tls[k] == tls[i] && rank[k] != rank[i] && serves(names[k], want[j]) == 1000) taken = 1
+          if (!taken) list[i] = list[i] " " want[j]
+        }
+        # the first name is $server_name
+        list[i] = "server_name" (serves(list[i], site) ? list[i] keep : keep list[i]) ";"
       }
+      if (mode == "root" && !rooted) exit 3
+      for (i = 1; i <= NR; i++) if (!code[i] && (!at[i] || at[i] in list) && line[i] ~ note_re) {
+        put(i, index(line[i], mode == "root" ? "root" : "server_name"), index(line[i], ";"), at[i] ? list[at[i]] : text)
+      }
+      # from the last one, so that the columns of the others stay right
+      for (k = sn; k; k--) if (sn_block[k] in list) {
+        # a root inside the block follows the site only from the same folder
+        j = sn_first[sn_block[k]]
+        if (mode == "root" && sn_value[k] != home(sn_block[k])) continue
+        for (i = sn_line[k] + 1; i <= sn_end[k]; i++) if (code[i]) {
+          match(line[i], /^[ \t]*/)
+          put(i, RLENGTH + 1, i == sn_end[k] ? sn_to[k] : code[i], "")
+        }
+        put(sn_line[k], sn_from[k], sn_line[k] == sn_end[k] ? sn_to[k] : code[sn_line[k]], mode == "root" || k == j ? list[sn_block[k]] : "")
+      }
+      for (i = 1; i <= NR; i++) if (!drop[i]) print line[i]
       exit 0
     }
-    count = 0
     for (i = 1; i <= blocks; i++) if (cert[i]) {
       count++
       last = i
-      if (!own && has(names[i], site)) own = i
+      r = serves(names[i], site)
+      if (r > top) { top = r; own = i }
     }
     if (!count || (!own && used)) exit 3
     if (!own && count == 1) own = last
@@ -2324,7 +2513,33 @@ acme_vhost_awk() {
 
 #####################
 acme_vhost_names() {
-  acme_replace_file "$SSLVHOST_CONFIG" acme_vhost_awk names "$SSLVHOST_CONFIG"
+  # acme_vhost_names [FILE]: set server_name in FILE, by default the site's HTTPS vhost
+  local avn_file="${1:-$SSLVHOST_CONFIG}"
+  acme_vhost_awk names "$avn_file" > /dev/null
+  case $? in
+    0) acme_vhost_awk names "$avn_file" 2>/dev/null | cmp -s - "$avn_file" || acme_replace_file "$avn_file" acme_vhost_awk names "$avn_file" ;;
+    3) echo "no server_name in $avn_file is for $vhostname: its server_name lines are unchanged" ;;
+    *)
+      echo "failed: could not read $avn_file, it is unchanged"
+      return 1
+      ;;
+  esac
+}
+
+#####################
+acme_vhost_root() {
+  # acme_vhost_root FILE: point the site's web root in FILE at $WEBROOTPATH
+  acme_vhost_awk root "$1" > /dev/null
+  case $? in
+    0) acme_vhost_awk root "$1" 2>/dev/null | cmp -s - "$1" || acme_replace_file "$1" acme_vhost_awk root "$1" || return 1 ;;
+    3) echo "$1 has no web root of $vhostname to change: its root lines are unchanged" ;;
+    *)
+      echo "failed: could not read $1, it is unchanged"
+      return 1
+      ;;
+  esac
+  grep 'root ' "$1"
+  return 0
 }
 
 #####################
@@ -2405,8 +2620,37 @@ crtkeyinc_trusted_on() {
   if grep -qs '^[[:space:]]*ssl_trusted_certificate[[:space:]].*-dualcert-rsa-ecc\.cer;' "$ctt_file"; then
     sed -i 's|^\([[:space:]]*\)ssl_trusted_certificate\([[:space:]].*-acme\(-ecc\)\{0,1\}\.cer;\)|\1#ssl_trusted_certificate\2|' "$ctt_file"
   elif ! grep -qs -- '-dualcert-rsa-ecc.cer' "$ctt_file" && ! grep -qs '^[[:space:]]*ssl_trusted_certificate[[:space:]]' "$ctt_file"; then
-    sed -i "s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$ctt_file"
+    # only one line, the acme.sh cert's own when there is a choice
+    ctt_line=$(awk -v cert="/${vhostname}-acme${ECC_SUFFIX}.cer;" '/#ssl_trusted_certificate/ {
+      if (!first) first = NR
+      if (!own && index($0, cert)) own = NR
+    } END { if (first) print (own ? own : first) }' "$ctt_file")
+    if [[ "$ctt_line" ]]; then
+      sed -i "${ctt_line}s|#ssl_trusted_certificate|ssl_trusted_certificate|" "$ctt_file"
+    fi
   fi
+}
+
+#####################
+acme_crtkeyinc_reload() {
+  # acme_crtkeyinc_reload <previous include>: reload nginx with the new crt.key.conf include,
+  # or put the previous one back when nginx -t fails. The argument is the previous text with
+  # an x after it, which keeps its last newlines, or nothing when there was no include
+  local acr_file="/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" acr_test
+  if acr_test=$(/usr/local/sbin/nginx -t 2>&1); then
+    /usr/bin/ngxreload
+    return
+  fi
+  acr_test=$(printf '%s\n' "$acr_test" | grep -m1 'emerg')
+  echo "failed: nginx -t failed with the new $acr_file, nginx was not reloaded: $acr_test"
+  if [[ -z "$1" ]]; then
+    echo "there was no such file before, check it"
+  elif acme_replace_file "$acr_file" printf '%s' "${1%x}"; then
+    echo "the previous $acr_file is back: the new SSL certificate is not in use and this order counts as failed"
+  else
+    echo "ERROR: could not put the previous $acr_file back, check it before nginx restarts"
+  fi
+  return 1
 }
 
 #####################
@@ -2422,29 +2666,29 @@ acme_crtkeyinc_switch() {
     echo "no $acs_file: check that the vhost uses the installed SSL certificate files"
     return 0
   fi
-  acs_before=$(cat "$acs_file")
+  acs_before=$(cat "$acs_file"; echo x)
   acme_crtkeyinc_paths || return
   if [[ "$CRTKEYINC_TRUSTED" = [yY] ]]; then
     crtkeyinc_trusted_on || return
   fi
   grep -E 'ssl_dhparam|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate' "$acs_file" | tee "/usr/local/nginx/conf/ssl/${vhostname}/acme-vhost-config.txt"
   # --installcert already reloaded nginx when the include was switched before
-  if [[ "$(cat "$acs_file")" = "$acs_before" || ! -f /usr/bin/ngxreload ]]; then
+  if [[ "$(cat "$acs_file"; echo x)" = "$acs_before" || ! -f /usr/bin/ngxreload ]]; then
     return 0
   fi
-  if ! /usr/local/sbin/nginx -t >/dev/null 2>&1; then
-    echo "failed: nginx -t failed with the switched SSL include, nginx was not reloaded"
-    return 1
-  fi
-  /usr/bin/ngxreload
+  acme_crtkeyinc_reload "$acs_before"
 }
 
 #####################
 convert_dualcrtkeyinclive() {
+local cdi_file="/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" cdi_before=''
 # a failed step returns its exit code, which the order function reports (DUALINC_RC)
 # the combined cert file first: the include names it
 acme_replace_file "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer" cat "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer" || return
-acme_replace_file "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" cat <<EOF || return
+if [ -f "$cdi_file" ]; then
+  cdi_before=$(cat "$cdi_file"; echo x)
+fi
+acme_replace_file "$cdi_file" cat <<EOF || return
   ssl_dhparam /usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem;
   ssl_certificate      /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer;
   ssl_certificate_key  /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.key;
@@ -2464,20 +2708,20 @@ echo
 # acme.sh --installcert reloadCmd ran before this crt.key.conf was written.
 # ngxreload (systemd kill -s HUP) exits 0 on a bad config, so nginx -t is the check
 if [ -f /usr/bin/ngxreload ]; then
-  if ! /usr/local/sbin/nginx -t >/dev/null 2>&1; then
-    echo "failed: nginx -t failed with the dual SSL include, nginx was not reloaded"
-    return 1
-  fi
-  /usr/bin/ngxreload || return
+  acme_crtkeyinc_reload "$cdi_before" || return
 fi
 }
 
 #####################
 convert_dualcrtkeyinctest() {
+local cdi_file="/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" cdi_before=''
 # a failed step returns its exit code, which the order function reports (DUALINC_RC)
 # the combined cert file first: the include names it
 acme_replace_file "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-dualcert-rsa-ecc.cer" cat "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer" "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme-ecc.cer" || return
-acme_replace_file "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt.key.conf" cat <<EOF || return
+if [ -f "$cdi_file" ]; then
+  cdi_before=$(cat "$cdi_file"; echo x)
+fi
+acme_replace_file "$cdi_file" cat <<EOF || return
   ssl_dhparam /usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem;
   ssl_certificate      /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.cer;
   ssl_certificate_key  /usr/local/nginx/conf/ssl/${vhostname}/${vhostname}-acme.key;
@@ -2497,11 +2741,7 @@ echo
 # acme.sh --installcert reloadCmd ran before this crt.key.conf was written.
 # ngxreload (systemd kill -s HUP) exits 0 on a bad config, so nginx -t is the check
 if [ -f /usr/bin/ngxreload ]; then
-  if ! /usr/local/sbin/nginx -t >/dev/null 2>&1; then
-    echo "failed: nginx -t failed with the dual SSL include, nginx was not reloaded"
-    return 1
-  fi
-  /usr/bin/ngxreload || return
+  acme_crtkeyinc_reload "$cdi_before" || return
 fi
 }
 
@@ -2523,8 +2763,8 @@ sslvhostsetup() {
   # self-signed ssl cert prompt answered as no, these self-signed ssl certificates
   # that acmetool.sh relies on initially won't exist and result in file not found
   # errors https://community.centminmod.com/posts/36759/
-  if [[ ! -d "/usr/local/nginx/conf/ssl/${vhostname}" || ! -f "/usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem" || ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt" ]]; then
-    gen_selfsigned "$vhostname"
+  if [[ ! -d "/usr/local/nginx/conf/ssl/${vhostname}" || ! -f "/usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem" || ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.crt" || ! -f "/usr/local/nginx/conf/ssl/${vhostname}/${vhostname}.key" ]]; then
+    gen_selfsigned "$vhostname" || return 1
   else
     if [ -f "/usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem" ]; then
       echo "[self-signed ssl] /usr/local/nginx/conf/ssl/${vhostname}/dhparam.pem exists"
@@ -3098,7 +3338,7 @@ issue_acme() {
     fi
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
-        sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
+        acme_vhost_names "/usr/local/nginx/conf/conf.d/$vhostname.conf" || return 1
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
@@ -3434,7 +3674,7 @@ reissue_acme() {
     fi
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
-        sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
+        acme_vhost_names "/usr/local/nginx/conf/conf.d/$vhostname.conf" || return 1
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
@@ -3902,6 +4142,7 @@ renew_acme() {
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
+  acme_renew_vhost_check "$vhostname" || return 1
   acme_keylength_existing
   # a name an ECDSA 256 cert lacks needs a reissue (acme_ec256_handoff)
   if [[ "$ake_ec256_added" ]]; then
@@ -3929,8 +4170,11 @@ renew_acme() {
 
   if [[ "$CF_DNSAPI_GLOBAL" = [yY] ]]; then
     WEBROOTPATH_VAR=""
+    WEBROOTPATH_VARDUAL=""
   else
-    WEBROOTPATH_VAR=" -w ${LE_WEBROOTPATH_OPT}"
+    # the method saved in each order (acme_renew_method), else the default web root
+    WEBROOTPATH_VAR="${ake_method:- -w ${LE_WEBROOTPATH_OPT}}"
+    WEBROOTPATH_VARDUAL="${ake_methoddual:- -w ${LE_WEBROOTPATH_OPT}}"
   fi
 
   # if webroot path directory does not exists 
@@ -4021,7 +4265,7 @@ renew_acme() {
     fi
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
-        sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
+        acme_vhost_names "/usr/local/nginx/conf/conf.d/$vhostname.conf" || return 1
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
@@ -4068,8 +4312,8 @@ renew_acme() {
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
-          echo "${ACMEBINARY}${ACME_APIENDPOINT}${ACMEOCSP}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook \"/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname\"${WEBROOTPATH_VAR} -k \"$KEYLENGTH_DUAL\" --useragent \"$LE_USERAGENT\" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}"
-          "$ACMEBINARY"${ACME_APIENDPOINT}${ACMEOCSP}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook "/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname"${WEBROOTPATH_VAR} -k "$KEYLENGTH_DUAL" --useragent "$LE_USERAGENT" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}
+          echo "${ACMEBINARY}${ACME_APIENDPOINT}${ACMEOCSP}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook \"/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname\"${WEBROOTPATH_VARDUAL} -k \"$KEYLENGTH_DUAL\" --useragent \"$LE_USERAGENT\" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}"
+          "$ACMEBINARY"${ACME_APIENDPOINT}${ACMEOCSP}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook "/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname"${WEBROOTPATH_VARDUAL} -k "$KEYLENGTH_DUAL" --useragent "$LE_USERAGENT" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}
           DUAL_LECHECK=$?
           if [[ "$DUAL_LECHECK" = '0' ]]; then
             echo
@@ -4115,8 +4359,8 @@ renew_acme() {
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
-          echo "${ACMEBINARY}${ACME_APIENDPOINT} --force${ACMEOCSP}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook \"/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname\"${WEBROOTPATH_VAR} -k \"$KEYLENGTH_DUAL\" --useragent \"$LE_USERAGENT\" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}"
-          "$ACMEBINARY"${ACME_APIENDPOINT} --force${ACMEOCSP}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook "/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname"${WEBROOTPATH_VAR} -k "$KEYLENGTH_DUAL" --useragent "$LE_USERAGENT" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}
+          echo "${ACMEBINARY}${ACME_APIENDPOINT} --force${ACMEOCSP}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook \"/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname\"${WEBROOTPATH_VARDUAL} -k \"$KEYLENGTH_DUAL\" --useragent \"$LE_USERAGENT\" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}"
+          "$ACMEBINARY"${ACME_APIENDPOINT} --force${ACMEOCSP}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook "/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname"${WEBROOTPATH_VARDUAL} -k "$KEYLENGTH_DUAL" --useragent "$LE_USERAGENT" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}
           DUAL_LECHECK=$?
           if [[ "$DUAL_LECHECK" = '0' ]]; then
             echo
@@ -4154,8 +4398,8 @@ renew_acme() {
             echo
             echo "get 2nd SSL cert issued for dual ssl cert config"
             echo
-          echo "${ACMEBINARY}${STAGING_OPT}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook \"/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname\"${WEBROOTPATH_VAR} -k \"$KEYLENGTH_DUAL\" --useragent \"$LE_USERAGENT\" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}"
-          "$ACMEBINARY"${STAGING_OPT}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook "/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname"${WEBROOTPATH_VAR} -k "$KEYLENGTH_DUAL" --useragent "$LE_USERAGENT" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}
+          echo "${ACMEBINARY}${STAGING_OPT}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook \"/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname\"${WEBROOTPATH_VARDUAL} -k \"$KEYLENGTH_DUAL\" --useragent \"$LE_USERAGENT\" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}"
+          "$ACMEBINARY"${STAGING_OPT}${DNSAPI_OPT_GLOBAL} --issue $DOMAINOPT --days $RENEWDAYS --pre-hook "/usr/local/src/centminmod/tools/pre-acme-hooks.sh all-check $vhostname"${WEBROOTPATH_VARDUAL} -k "$KEYLENGTH_DUAL" --useragent "$LE_USERAGENT" $ACMEDEBUG_OPT${ACME_PREFERRED_CHAIN}
           DUAL_LECHECK=$?
           if [[ "$DUAL_LECHECK" = '0' ]]; then
             echo
@@ -4350,8 +4594,7 @@ webroot_issueacme() {
       echo "change web root: "
       echo "from: $CURRENT_WEBROOT"
       echo "to: $WEBROOTPATH"
-      sed -e "s|root .*|root $WEBROOTPATH;|" "$SSLVHOST_CONFIG" | grep 'root '
-      sed -i "s|root .*|root $WEBROOTPATH;|" "$SSLVHOST_CONFIG"
+      acme_vhost_root "$SSLVHOST_CONFIG" || return 1
     fi
     # if using custom webroot need to adjust web root in both ssl and non-ssl vhost files
     if [ -f "/usr/local/nginx/conf/conf.d/${vhostname}.conf" ]; then
@@ -4360,8 +4603,7 @@ webroot_issueacme() {
       echo "change web root: "
       echo "from: $CURRENT_WEBROOT"
       echo "to: $WEBROOTPATH"
-      sed -e "s|root .*|root $WEBROOTPATH;|" "/usr/local/nginx/conf/conf.d/${vhostname}.conf" | grep 'root '
-      sed -i "s|root .*|root $WEBROOTPATH;|" "/usr/local/nginx/conf/conf.d/${vhostname}.conf"
+      acme_vhost_root "/usr/local/nginx/conf/conf.d/${vhostname}.conf" || return 1
       echo
     fi
   fi
@@ -4417,7 +4659,7 @@ webroot_issueacme() {
     fi
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
-        sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
+        acme_vhost_names "/usr/local/nginx/conf/conf.d/$vhostname.conf" || return 1
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
@@ -4733,8 +4975,7 @@ webroot_reissueacme() {
       echo "change web root: "
       echo "from: $CURRENT_WEBROOT"
       echo "to: $WEBROOTPATH"
-      sed -e "s|root .*|root $WEBROOTPATH;|" "$SSLVHOST_CONFIG" | grep 'root '
-      sed -i "s|root .*|root $WEBROOTPATH;|" "$SSLVHOST_CONFIG"
+      acme_vhost_root "$SSLVHOST_CONFIG" || return 1
     fi
     # if using custom webroot need to adjust web root in both ssl and non-ssl vhost files
     if [ -f "/usr/local/nginx/conf/conf.d/${vhostname}.conf" ]; then
@@ -4743,8 +4984,7 @@ webroot_reissueacme() {
       echo "change web root: "
       echo "from: $CURRENT_WEBROOT"
       echo "to: $WEBROOTPATH"
-      sed -e "s|root .*|root $WEBROOTPATH;|" "/usr/local/nginx/conf/conf.d/${vhostname}.conf" | grep 'root '
-      sed -i "s|root .*|root $WEBROOTPATH;|" "/usr/local/nginx/conf/conf.d/${vhostname}.conf"
+      acme_vhost_root "/usr/local/nginx/conf/conf.d/${vhostname}.conf" || return 1
       echo
     fi
   fi
@@ -4800,7 +5040,7 @@ webroot_reissueacme() {
     fi
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
-        sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
+        acme_vhost_names "/usr/local/nginx/conf/conf.d/$vhostname.conf" || return 1
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
@@ -4975,6 +5215,7 @@ webroot_renewacme() {
   check_acmeinstall
   # split domains for SAN SSL certs
   split_domains "$vhostname"
+  acme_renew_vhost_check "$vhostname" || return 1
   acme_keylength_existing
   # a name an ECDSA 256 cert lacks needs a reissue (acme_ec256_handoff)
   if [[ "$ake_ec256_added" ]]; then
@@ -5074,8 +5315,7 @@ webroot_renewacme() {
       echo "change web root: "
       echo "from: $CURRENT_WEBROOT"
       echo "to: $WEBROOTPATH"
-      sed -e "s|root .*|root $WEBROOTPATH;|" "$SSLVHOST_CONFIG" | grep 'root '
-      sed -i "s|root .*|root $WEBROOTPATH;|" "$SSLVHOST_CONFIG"
+      acme_vhost_root "$SSLVHOST_CONFIG" || return 1
     fi
     # if using custom webroot need to adjust web root in both ssl and non-ssl vhost files
     if [ -f "/usr/local/nginx/conf/conf.d/${vhostname}.conf" ]; then
@@ -5084,8 +5324,7 @@ webroot_renewacme() {
       echo "change web root: "
       echo "from: $CURRENT_WEBROOT"
       echo "to: $WEBROOTPATH"
-      sed -e "s|root .*|root $WEBROOTPATH;|" "/usr/local/nginx/conf/conf.d/${vhostname}.conf" | grep 'root '
-      sed -i "s|root .*|root $WEBROOTPATH;|" "/usr/local/nginx/conf/conf.d/${vhostname}.conf"
+      acme_vhost_root "/usr/local/nginx/conf/conf.d/${vhostname}.conf" || return 1
       echo
     fi
   fi
@@ -5141,7 +5380,7 @@ webroot_renewacme() {
     fi
     if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
       if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
-        sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
+        acme_vhost_names "/usr/local/nginx/conf/conf.d/$vhostname.conf" || return 1
         echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
         grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
       fi
@@ -5543,7 +5782,7 @@ issue_acmedns() {
       cp -a "$SSLVHOST_CONFIG" "${ACMEBACKUPDIR}/$SSLVHOST_CONFIGFILENAME-acmebackup-$DT"
       if [[ "$testcert" != 'lived' || "$testcert" != 'd' || "$testcert" != 'wplived' || "$testcert" != 'wpd' ]]; then
         if [ -f "/usr/local/nginx/conf/conf.d/$vhostname.conf" ]; then
-          sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "/usr/local/nginx/conf/conf.d/$vhostname.conf"
+          acme_vhost_names "/usr/local/nginx/conf/conf.d/$vhostname.conf" || return 1
           echo "grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf""
           grep 'root' "/usr/local/nginx/conf/conf.d/$vhostname.conf"
         fi
@@ -5554,7 +5793,7 @@ issue_acmedns() {
         #   convert_crtkeyinc
         # fi
       fi
-      sed -i "s|server_name .*|server_name $DOMAIN_LISTNGX;|" "$SSLVHOST_CONFIG"
+      acme_vhost_names || return 1
       echo "grep 'root' $SSLVHOST_CONFIG"
       grep 'root' "$SSLVHOST_CONFIG"
       /usr/bin/ngxreload >/dev/null 2>&1
