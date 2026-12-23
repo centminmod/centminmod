@@ -139,7 +139,7 @@ gitenv_setup() {
   fi
   DNSRESOLVER_CHECKA=$(dig +short A github.com @$LOCALDNS_RESOLVER >/dev/null 2>&1; echo $?)
   DNSRESOLVER_CHECKB=$(dig +short A raw.githubusercontent.com @$LOCALDNS_RESOLVER >/dev/null 2>&1; echo $?)
-  if [[ "$(echo ${DNSRESOLVER_CHECKA}${DNSRESOLVER_CHECKA})" != '00' ]]; then
+  if [[ "$(echo ${DNSRESOLVER_CHECKA}${DNSRESOLVER_CHECKB})" != '00' ]]; then
     echo "Error: there seems to be an issues with local DNS resolvers /etc/resolv.conf"
     echo "       or internet connectivity on server"
     echo "ping -c4 github.com"
@@ -156,25 +156,32 @@ gitenv_setup() {
   [[ "$REMOTE_CMGIT" =~ ^https://(github|gitlab)\.com/[A-Za-z0-9._/-]+\.git$ ]] || REMOTE_CMGIT='https://github.com/centminmod/centminmod.git'
   echo
   cecho "setup Centmin Mod git sourced install..." $boldyellow
-  cd /usr/local/src
-  
-  # wipe /usr/local/src clean of non-git based directories
-  rm -rf centminmod*
-  rm -rf centminmod-${branchname}
-  rm -rf centmin-v1.2.3mod*
-  rm -rf centminmod-123.06*
-  rm -rf centminmod-123.07*
-  rm -rf centminmod-123.08*
-  
-  echo  
+  echo
   cecho "download github.com centmin mod ${branchname} branch repo" $boldyellow
-  echo "time git clone -b ${branchname} --depth=1 ${REMOTE_CMGIT} centminmod"
-  time git clone -b ${branchname} --depth=1 ${REMOTE_CMGIT} centminmod
-  if [ ! -d centminmod ]; then
-    echo "time git clone -b ${branchname} --depth=1 ${REMOTE_CMGIT} centminmod"
-    time git clone -b ${branchname} --depth=1 ${REMOTE_CMGIT} centminmod
+  # the current code base stays in place until the new clone has been checked
+  if [ -r "${SCRIPT_DIR}/inc/git_sync.inc" ]; then
+    . "${SCRIPT_DIR}/inc/git_sync.inc"
   fi
-  cd centminmod
+  cmm_workdir_link='n'
+  [[ -L /usr/local/src/centminmod ]] && cmm_workdir_link='y'
+  if ! _cmm_git_reclone "$branchname" "$REMOTE_CMGIT" /usr/local/src/centminmod; then
+    echo
+    echo "Error: wasn't able to set up the /usr/local/src/centminmod git code base"
+    echo "       check the git_reclone messages above"
+    return 1
+  fi
+
+  # wipe /usr/local/src clean of old non-git based directories, unless the code base was
+  # a symlink: the previous code base is then one of them
+  if [[ "$cmm_workdir_link" = [nN] ]]; then
+    rm -rf "/usr/local/src/centminmod-${branchname}"
+    rm -rf /usr/local/src/centmin-v1.2.3mod*
+    rm -rf /usr/local/src/centminmod-123.06*
+    rm -rf /usr/local/src/centminmod-123.07*
+    rm -rf /usr/local/src/centminmod-123.08*
+  fi
+
+  cd /usr/local/src/centminmod
   chmod +x centmin.sh
   
   echo
@@ -216,13 +223,14 @@ gitenv_update() {
   # clone only from a https github.com/gitlab.com git url, else the default repo
   [[ "$REMOTE_CMGIT" =~ ^https://(github|gitlab)\.com/[A-Za-z0-9._/-]+\.git$ ]] || REMOTE_CMGIT='https://github.com/centminmod/centminmod.git'
 if [[ -d "${SCRIPT_DIR}/.git" ]]; then
-  if [[ "$(curl -${ipv_forceopt}sL https://github.com/centminmod/centminmod/raw/${branchname}/gitclean.txt)" = 'no' ]]; then
+  if [[ "$(curl -${ipv_forceopt}sL https://github.com/centminmod/centminmod/raw/${branchname}/gitclean.txt)" != 'yes' ]]; then
     echo
     cecho "Updating Current Centmin Mod code branch via git" $boldyellow
     # git fetch
     # check if there's any new remote commits first
         pushd "${SCRIPT_DIR}" >/dev/null 2>&1
         git fetch >/dev/null 2>&1
+        gitfetch_rc=$?
         popd >/dev/null 2>&1
     if [[ "$(cd /usr/local/src/centminmod; git rev-parse HEAD)" != "$(cd /usr/local/src/centminmod; git rev-parse @{u})" ]]; then
     cecho " cd /usr/local/src/centminmod" $boldgreen
@@ -236,6 +244,7 @@ if [[ -d "${SCRIPT_DIR}/.git" ]]; then
     if [ "$_git_sync_rc" = 2 ]; then
       cecho "Centmin Mod git sync failed. See messages above and visit:" $boldred
       cecho "  https://community.centminmod.com/forums/install-upgrades-or-pre-install-questions.8/" $boldred
+      return 2
     fi
   
     if [[ "$CM_DIRSIZE" -lt '4000000' ]]; then
@@ -304,6 +313,11 @@ if [[ -d "${SCRIPT_DIR}/.git" ]]; then
     kill "$SPID"
     # re_sourcefiles
     # break
+    elif [[ "$gitfetch_rc" -ne '0' ]]; then
+      echo
+      cecho "Error: git fetch failed, can't check for Centmin Mod updates" $boldred
+      echo "       check: cd ${SCRIPT_DIR} && git fetch"
+      echo
     else
       # no new commits/updates available
       echo
@@ -320,22 +334,19 @@ if [[ -d "${SCRIPT_DIR}/.git" ]]; then
     echo "Detected Centmin Mod Github Remote Repo Changes"
     echo "setting up fresh /usr/local/src/centminmod code base to match"
     echo
-    cd /usr/local/src
-    mv centminmod centminmod-automoved
-    echo "time git clone -b ${branchname} --depth=1 ${REMOTE_CMGIT} centminmod"
-    time git clone -b ${branchname} --depth=1 ${REMOTE_CMGIT} centminmod
-    if [[ "$?" -eq '0' ]]; then
-      rm -rf centminmod-automoved
+    if [ -r "${SCRIPT_DIR}/inc/git_sync.inc" ]; then
+      . "${SCRIPT_DIR}/inc/git_sync.inc"
+    fi
+    if _cmm_git_reclone "$branchname" "$REMOTE_CMGIT" /usr/local/src/centminmod; then
       echo
       echo "Completed. Fresh /usr/local/src/centminmod code base in place"
       echo "To run centmin.sh again, you need to change into directory: /usr/local/src/centminmod"
       echo "cd /usr/local/src/centminmod"
       echo
     else
-      mv centminmod-automoved centminmod
       echo
       echo "Error: wasn't able to successfully update /usr/local/src/centminmod code base"
-      echo "       restoring previous copy of /usr/local/src/centminmod code base"
+      echo "       check the git_reclone messages above"
     fi
   fi # check gitclean.txt
 else
@@ -354,7 +365,7 @@ gitenv_change() {
   fi
   DNSRESOLVER_CHECKA=$(dig +short A github.com @$LOCALDNS_RESOLVER >/dev/null 2>&1; echo $?)
   DNSRESOLVER_CHECKB=$(dig +short A raw.githubusercontent.com @$LOCALDNS_RESOLVER >/dev/null 2>&1; echo $?)
-  if [[ "$(echo ${DNSRESOLVER_CHECKA}${DNSRESOLVER_CHECKA})" != '00' ]]; then
+  if [[ "$(echo ${DNSRESOLVER_CHECKA}${DNSRESOLVER_CHECKB})" != '00' ]]; then
     echo "Error: there seems to be an issues with local DNS resolvers /etc/resolv.conf"
     echo "       or internet connectivity on server"
     echo "ping -c4 github.com"
@@ -402,24 +413,31 @@ if [[ -d "${SCRIPT_DIR}/.git" ]]; then
       echo "try again..."
       break
   else
-    cd /usr/local/src
-    # wipe /usr/local/src clean of non-git based directories
-    rm -rf centminmod*
-    rm -rf centminmod-*
-    rm -rf centmin-v1.2.3mod*
-    rm -rf centminmod-123.06*
-    rm -rf centminmod-123.07*
-    rm -rf centminmod-123.08*
-  
-    echo  
+    echo
     cecho "download github.com centmin mod ${branchname} branch repo" $boldyellow
-    echo "time git clone -b ${branchname} --depth=1 ${REMOTE_CMGIT} centminmod"
-    time git clone -b ${branchname} --depth=1 ${REMOTE_CMGIT} centminmod
-    if [ ! -d centminmod ]; then
-      echo "time git clone -b ${branchname} --depth=1 ${REMOTE_CMGIT} centminmod"
-      time git clone -b ${branchname} --depth=1 ${REMOTE_CMGIT} centminmod
+    # the current code base stays in place until the new clone has been checked
+    if [ -r "${SCRIPT_DIR}/inc/git_sync.inc" ]; then
+      . "${SCRIPT_DIR}/inc/git_sync.inc"
     fi
-    cd centminmod 2>/dev/null
+    cmm_workdir_link='n'
+    [[ -L /usr/local/src/centminmod ]] && cmm_workdir_link='y'
+    if ! _cmm_git_reclone "$branchname" "$REMOTE_CMGIT" /usr/local/src/centminmod; then
+      echo
+      echo "Error: wasn't able to switch /usr/local/src/centminmod to the $branchname branch"
+      echo "       check the git_reclone messages above"
+      return 1
+    fi
+
+    # wipe /usr/local/src clean of old non-git based directories, unless the code base was
+    # a symlink: the previous code base is then one of them
+    if [[ "$cmm_workdir_link" = [nN] ]]; then
+      rm -rf /usr/local/src/centmin-v1.2.3mod*
+      rm -rf /usr/local/src/centminmod-123.06*
+      rm -rf /usr/local/src/centminmod-123.07*
+      rm -rf /usr/local/src/centminmod-123.08*
+    fi
+
+    cd /usr/local/src/centminmod 2>/dev/null
 
     if [[ "$CM_DIRSIZE" -lt '4000000' ]]; then
       echo

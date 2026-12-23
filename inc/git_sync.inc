@@ -6,6 +6,8 @@
 #
 # Exported:
 #   _cmm_git_sync_impl <branchname> [<workdir>]
+#   _cmm_git_reclone <branchname> <git url> [<workdir>]
+#     (fresh clone swapped in, see the comment above the function)
 #
 # Return codes:
 #   0 = updated (or already current) — caller may run post-update steps
@@ -207,5 +209,111 @@ _cmm_git_sync_impl() {
   echo
 
   popd >/dev/null 2>&1
+  return 0
+}
+
+# Replace <workdir> (default /usr/local/src/centminmod) with a fresh
+# git clone of <branchname> from <git url>, used by centmin.sh menu 23.
+#   - Clones into a new mktemp directory next to <workdir>, with one retry,
+#     and checks that it is on <branchname> and that centmin.sh is not empty
+#     and passes bash -n before the current tree is touched.
+#   - Then renames the current tree to <workdir>-prev-<YYYYMMDD-HHMMSS>
+#     and moves the new tree in. Only that one previous tree is kept:
+#     older <workdir>-prev-<YYYYMMDD-HHMMSS> directories are removed after
+#     the new tree is in place.
+#   - Changes to the parent directory and works with absolute paths,
+#     because the caller usually runs from inside <workdir>, which gets
+#     renamed. The current directory is left at the parent directory, as
+#     the earlier menu 23 code did with cd /usr/local/src.
+# Return codes:
+#   0 = new tree in place at <workdir>
+#   1 = failed, the messages say where the current code base is
+_cmm_git_reclone() {
+  local branch="$1"
+  local url="$2"
+  local workdir="${3:-/usr/local/src/centminmod}"
+  local parent name newdir prev d clone_rc
+
+  workdir="${workdir%/}"
+  parent="${workdir%/*}"
+  name="${workdir##*/}"
+  if [ -z "$branch" ] || [ -z "$url" ]; then
+    echo "git_reclone: ERROR — no branch name or git url supplied"
+    return 1
+  fi
+  case "$workdir" in
+    /?*/?*) ;;
+    *)
+      echo "git_reclone: ERROR — $workdir is not an absolute directory path"
+      return 1
+      ;;
+  esac
+
+  cd "$parent" 2>/dev/null || { echo "git_reclone: ERROR — could not enter $parent"; return 1; }
+  newdir=$(mktemp -d "${parent}/.${name}-new.XXXXXX") || {
+    echo "git_reclone: ERROR — could not create a temporary directory in $parent"
+    return 1
+  }
+
+  echo "time git clone -b ${branch} --depth=1 ${url} ${newdir}/${name}"
+  time git clone -b "$branch" --depth=1 "$url" "${newdir}/${name}"
+  clone_rc=$?
+  if [ "$clone_rc" -ne 0 ]; then
+    rm -rf "${newdir:?}/${name}"
+    echo "time git clone -b ${branch} --depth=1 ${url} ${newdir}/${name}"
+    time git clone -b "$branch" --depth=1 "$url" "${newdir}/${name}"
+    clone_rc=$?
+  fi
+  # git older than 1.7.10 clones the default branch when <branchname> does not
+  # exist, and -b also takes a tag name
+  if [ "$clone_rc" -eq 0 ] && [ "$(cd "${newdir}/${name}" && git rev-parse --abbrev-ref HEAD 2>/dev/null)" != "$branch" ]; then
+    echo "git_reclone: ERROR — $branch is not a branch of $url"
+    clone_rc=1
+  fi
+  if [ "$clone_rc" -ne 0 ] || [ ! -s "${newdir}/${name}/centmin.sh" ] || ! bash -n "${newdir}/${name}/centmin.sh"; then
+    echo "git_reclone: ERROR — git clone of the $branch branch failed or is incomplete"
+    echo "  $workdir was left as it was"
+    rm -rf "$newdir"
+    return 1
+  fi
+
+  prev="${workdir}-prev-$(date +%Y%m%d-%H%M%S)"
+  if [ -e "$workdir" ] || [ -L "$workdir" ]; then
+    if [ -e "$prev" ] || [ -L "$prev" ] || ! mv -T "$workdir" "$prev"; then
+      echo "git_reclone: ERROR — could not move $workdir to $prev"
+      echo "  $workdir was left as it was"
+      rm -rf "$newdir"
+      return 1
+    fi
+  else
+    prev=
+  fi
+  if ! mv -T "${newdir}/${name}" "$workdir"; then
+    echo "git_reclone: ERROR — could not move the new code base to $workdir"
+    if [ -n "$prev" ] && mv -T "$prev" "$workdir"; then
+      echo "  $workdir was left as it was"
+    elif [ -n "$prev" ]; then
+      echo "  the previous code base is at $prev"
+    fi
+    rm -rf "$newdir"
+    return 1
+  fi
+  rm -rf "$newdir"
+
+  if [ -n "$prev" ]; then
+    # keep one previous tree: remove only exact <name>-prev-YYYYMMDD-HHMMSS
+    # directories next to <workdir>. If <workdir> was a symlink, it may point to
+    # one of them, so remove none.
+    for d in "${workdir}"-prev-*; do
+      [ -L "$prev" ] && break
+      [ "$d" = "$prev" ] && continue
+      [[ "${d##*/}" =~ ^"${name}"-prev-[0-9]{8}-[0-9]{6}$ ]] || continue
+      if [ -d "$d" ] && [ ! -L "$d" ]; then
+        rm -rf "$d"
+      fi
+    done
+    echo "Previous code base kept at $prev"
+  fi
+
   return 0
 }
