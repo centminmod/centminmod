@@ -453,15 +453,24 @@ def check_migration():
                 put("wpincludes/wp-test.invalid/wpcacheenabler_wp-test.invalid.conf", ce_include)
             elif mode.startswith("ssl-"):
                 acme = (ROOT / "addons/acmetool.sh").read_text(encoding="utf-8")
-                conversion = acme.split("convert_crtkeyinc() {", 1)[1].split("\n}", 1)[0]
-                certs = "\n".join(line for line in vhost.splitlines()
-                                  if re.search("ssl_dhparam|ssl_certificate|ssl_trusted_certificate", line)) + "\n"
-                vhost = installer_sed(conversion, vhost, 3)
+                # convert_crtkeyinc moves the inline certificate lines to an include with acme_vhost_awk
+                inline = base / "ssl-inline.conf"
+                inline.write_text(vhost, encoding="utf-8")
+                converted = {}
+                for part in ("include", "vhost"):
+                    result = shell(shell_function(acme, "acme_vhost_awk") + "acme_vhost_awk " + part + " " + shlex.quote(str(inline)),
+                                   vhostname="wp-test.invalid")
+                    assert result.returncode == 0, (part, result.returncode, result.stderr)
+                    converted[part] = result.stdout
+                certs, vhost = converted["include"], converted["vhost"]
+                assert re.search(r"^\s*ssl_certificate\s", certs, re.M) and re.search(r"^\s*ssl_certificate_key\s", certs, re.M), certs
+                assert not re.search(r"^\s*ssl_(certificate|certificate_key|trusted_certificate|dhparam)\s", vhost, re.M), vhost
+                assert vhost.count("include /usr/local/nginx/conf/ssl/wp-test.invalid/wp-test.invalid.crt.key.conf;") == 1, vhost
                 put("ssl/wp-test.invalid/wp-test.invalid.crt.key.conf", certs)
                 put("ssl_include.conf", (ROOT / "config/nginx/ssl_include.conf").read_text(encoding="utf-8"))
                 if mode != "ssl-default":
                     live_sed = acme.split("# only enable resolver and ssl_stapling for live ssl certificate deployments", 1)[1].split('        if [ -f ', 1)[0]
-                    vhost = installer_sed(live_sed, vhost, 5)
+                    vhost = installer_sed(live_sed, vhost, 4)
                     assert "\n  resolver " in vhost and "\n  resolver_timeout 10s;" in vhost
                 if mode == "ssl-custom-resolver":
                     vhost = vhost.replace("resolver_timeout 10s;", "resolver_timeout 20s;")
