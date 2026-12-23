@@ -3,9 +3,8 @@ backupmsg1011() {
 echo ""
 cat <<EOF
 -------------------------------------------------------------------------------
- This script's MariaDB 10.11.x upgrade process is still in beta testing stages. 
- So please test on a test server and not a live production server. But if you use 
- on live server or if MySQL databases already exist, please back them up before 
+ This upgrades MariaDB 10.6.x to MariaDB 10.11.x. Test it on a test server first.
+ On a live server, or if MySQL databases already exist, back them up before
  running this upgrade script via mysqldump - instructions at: 
  http://dev.mysql.com/doc/refman/5.6/en/mysqldump.html.
 
@@ -24,7 +23,7 @@ echo "------------------------------------------------------------------------"
 echo ""
 read -ep "Have you backed up your databases ? [y/n] " askbackup
 
-if [[ "$askbackup" == [nN] ]]; then
+if [[ "$askbackup" != [yY] ]]; then
 echo ""
 cecho "Aborting MariaDB 10.11.x upgrade..." $boldyellow
 exit
@@ -41,7 +40,7 @@ sleep 15
 echo
 read -ep "Do you want to continue with upgrade to MariaDB 10.11.x ? [y/n] " contbackup
 
-if [[ "$contbackup" == [nN] ]]; then
+if [[ "$contbackup" != [yY] ]]; then
 echo ""
 cecho "Aborting MariaDB 10.11.x upgrade..." $boldyellow
 exit
@@ -81,6 +80,7 @@ if [[ "$CHECK_MYSQLPASS" != '0' ]]; then
         echo "/root/.my.cnf file doesn't exist"
     fi
     cecho "Aborting MariaDB 10.11.x upgrade..." $boldyellow
+    mariadb1011_sites_on
     exit
 fi
 
@@ -496,7 +496,7 @@ elif [[ "$MDB_COUNTRY" = 'HK' ]]; then
     # https://mariadb.com/kb/en/gpg/#rpm-source-key-pre-2023
     echo "rpm --import https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY"
     rpm --import https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY
-elif [[ "$MDB_COUNTRY" = 'RU' || "$MDB_CONTINENT" = 'EU' ]]; then
+elif [[ "$MDB_COUNTRY" = 'RU' ]]; then
     MDB_MIRROR_BASEURL='https://mirror.docker.ru/mariadb/yum'
     MDB_REPOMD_URL="${MDB_MIRROR_BASEURL}/${MDB_REPO_DIR}/repodata/repomd.xml"
     # fallback check of repomd.xml
@@ -1613,7 +1613,7 @@ if [[ "$mysqlrootset" == [yY] ]]; then
     echo "Enter MySQL root password when prompted"
     echo "or hit enter to continue"
     echo "mysql_upgrade -u root -p --verbose"
-    mysql_upgrade -u root -p --verbose
+    mysql_upgrade -u root -p --verbose || mdb_upgrade_failed=1
     echo "------------------------------------------------"
     echo "Installing MariaDB 10 plugins"
     echo "------------------------------------------------"
@@ -1644,7 +1644,7 @@ if [[ "$mysqlrootset" == [yY] ]]; then
     # sed -i 's/innodb=ON/innodb=OFF/g' /etc/my.cnf
 else
     echo "mysql_upgrade --verbose"
-    mysql_upgrade --verbose
+    mysql_upgrade --verbose || mdb_upgrade_failed=1
     echo "------------------------------------------------"
     echo "Installing MariaDB 10 plugins"
     echo "------------------------------------------------"
@@ -1759,15 +1759,112 @@ mysqladmin ver
 
 echo
 
-    # if you set /etc/centminmod/custom_config.inc file to
-    # MARIADB_UPDATEMAINTENANCE=y
-    # then whenever you run mariadb upgrade, you put all sites
-    # on server into 503 maintenance mode first and once
-    # updated, disable 503 maintenance mod after
-    if [[ "$MARIADB_UPDATEMAINTENANCE" = [yY] ]]; then
-        if [ -f /usr/bin/sitestatus ]; then
-            /usr/bin/sitestatus on
+    mariadb1011_sites_on
+}
+
+# MARIADB_UPDATEMAINTENANCE='y': take the sites out of 503 maintenance mode at the end
+# of the upgrade and wherever it stops early, but only when MariaDB is running
+mariadb1011_sites_on() {
+    [[ "$MARIADB_UPDATEMAINTENANCE" = [yY] && -f /usr/bin/sitestatus ]] || return 0
+    if systemctl is-active --quiet mariadb; then
+        /usr/bin/sitestatus on
+    else
+        echo "Your sites are still in 503 maintenance mode. Once MariaDB runs again: /usr/bin/sitestatus on"
+    fi
+}
+
+# the upgrade changes two InnoDB shutdown settings: put them back when it stops while
+# MariaDB 10.6 still runs
+mariadb1011_restore_shutdown_opts() {
+    if [[ -n "$mdb_shutdown_opts" ]] && systemctl is-active --quiet mariadb; then
+        ${ALIAS_MYSQL} -e "$mdb_shutdown_opts"
+    fi
+}
+
+# mariadb1011_repo_ok <YUM repo url>: succeeds when its whole repomd.xml downloads
+mariadb1011_repo_ok() {
+    local repomd
+    repomd=$(curl "-${ipv_forceopt}fsSL" --connect-timeout 15 --max-time 60 "$1/repodata/repomd.xml") && [[ "$repomd" = *'</repomd>'* ]]
+}
+
+# mariadb1011install picks a mirror by country. If that one can't be reached, use the
+# mirror which passed mariadb1011_precheck
+mariadb1011_repo_fallback() {
+    local repofile=/etc/yum.repos.d/mariadb.repo url
+    url=$(sed -n 's/^baseurl *= *//p' "$repofile" | head -1)
+    if [[ -n "$mdb1011_mirror" ]] && ! mariadb1011_repo_ok "$url"; then
+        echo "MariaDB 10.11 YUM repo $url can't be reached, using $mdb1011_mirror"
+        sed -i "s|${MDB_MIRROR_BASEURL}/|${mdb1011_mirror}/|g" "$repofile"
+        rpm --import "${mdb1011_mirror}/RPM-GPG-KEY-MariaDB"
+    fi
+}
+
+# Stop before MariaDB 10.6 is shut down and removed if no MariaDB 10.11 YUM repo can
+# be reached. mariadb1011install only sets the repo up after the removal.
+mariadb1011_precheck() {
+    local repodir mirror url
+    if [[ "$CENTOS_TEN" = '10' ]]; then
+        repodir='rhel10-amd64'
+    elif [[ "$CENTOS_NINE" = '9' ]]; then
+        repodir='rhel9-amd64'
+    elif [[ "$CENTOS_EIGHT" = '8' ]]; then
+        repodir='rhel8-amd64'
+    else
+        repodir='rhel7-amd64'
+    fi
+    echo
+    for mirror in https://mirror.rackspace.com/mariadb/yum https://mirror.mariadb.org/yum; do
+        url="${mirror}/10.11/${repodir}"
+        echo "checking MariaDB 10.11 YUM repo: $url"
+        if mariadb1011_repo_ok "$url"; then
+            mdb1011_mirror="$mirror"
+            return 0
         fi
+    done
+    echo
+    cecho "Error: the MariaDB 10.11 YUM repo can't be reached. Upgrade stopped." $boldred
+    echo "MariaDB 10.6 was not changed. Try again later."
+    return 1
+}
+
+# Post-install steps and checks for the upgrade and for the automatic recovery
+# mariadb1011_finish <Upgrade|Recovery>
+mariadb1011_finish() {
+mdb_upgrade_failed=
+if ! rpm -q --qf '%{VERSION}\n' MariaDB-server 2>/dev/null | grep -q '^10\.11\.'; then
+    echo
+    cecho "Error: MariaDB-server 10.11 was not installed. See the yum messages above." $boldred
+    echo "The databases in ${MYSQLDATADIR:-/var/lib/mysql} were not removed. Fix the yum problem, then run:"
+    echo "  yum -y install MariaDB-client MariaDB-common MariaDB-devel MariaDB-server MariaDB-shared --disablerepo=epel"
+    echo "  systemctl enable mariadb; systemctl start mariadb && mysql_upgrade"
+    mariadb1011_sites_on
+    return 1
+fi
+
+mariadb1011_postinstall
+
+# remove mysqlreload cmd shortcut
+rm -rf /usr/bin/mysqlreload
+
+if ! systemctl is-active --quiet mariadb; then
+    echo
+    cecho "Error: MariaDB 10.11 is installed but is not running." $boldred
+    echo "check: journalctl -u mariadb and /var/log/mysqld.log"
+    return 1
+fi
+if [[ -n "$mdb_upgrade_failed" ]]; then
+    echo
+    cecho "Error: MariaDB 10.11 is running, but mysql_upgrade failed. See its messages above." $boldred
+    echo "Fix the cause (for example a wrong root password), then run: mysql_upgrade -u root -p"
+    return 1
+fi
+
+echo "------------------------------------------------"
+echo "MariaDB 10.11.x $1 completed"
+echo "------------------------------------------------"
+
+    if command -v figlet >/dev/null 2>&1; then
+        figlet -ckf standard "MariaDB 10.11.x Upgraded"
     fi
 }
 
@@ -1827,26 +1924,8 @@ mariadbtensixtotenelevenupgrade() {
             echo "*************************************************"
             time yum -y install MariaDB-client MariaDB-common MariaDB-devel MariaDB-server MariaDB-shared --disablerepo=epel --disableplugin=priorities
 
-            # Run post-install steps
-            mariadb1011_postinstall
-
-            # Final cleanup
-            rm -rf /usr/bin/mysqlreload
-            echo "------------------------------------------------"
-            echo "MariaDB 10.11.x Recovery completed"
-            echo "------------------------------------------------"
-
-            if command -v figlet >/dev/null 2>&1; then
-                figlet -ckf standard "MariaDB 10.11.x Recovered"
-            fi
-
-            if systemctl is-active --quiet mariadb; then
-                cecho "Recovery complete! MariaDB 10.11 is now running." $boldgreen
-                return 0
-            else
-                cecho "ERROR: Recovery failed. Check logs." $boldred
-                return 1
-            fi
+            mariadb1011_finish Recovery
+            return $?
         else
             cecho "Aborting. Please manually fix the repository configuration." $boldyellow
             exit 1
@@ -1876,6 +1955,9 @@ else
     fi
 fi
 
+mariadb1011_precheck || return 1
+
+mdb_shutdown_opts=$(${ALIAS_MYSQL} -Nse "select concat('set global innodb_fast_shutdown=', @@global.innodb_fast_shutdown, ', global innodb_buffer_pool_dump_at_shutdown=', @@global.innodb_buffer_pool_dump_at_shutdown)" 2>/dev/null)
 backupmsg1011
 #mariadb105uninstall
 
@@ -1891,6 +1973,7 @@ if systemctl is-active mariadb >/dev/null 2>&1; then
     echo
     ${ALIAS_MYSQL} -e "set global innodb_fast_shutdown=0;"
     # Monitor InnoDB status until all operations are complete
+    innodb_wait=0
     while true; do
         if check_innodb_status; then
             echo "InnoDB has completed all operations."
@@ -1899,6 +1982,15 @@ if systemctl is-active mariadb >/dev/null 2>&1; then
             echo "Waiting for InnoDB to complete operations..."
         fi
         sleep 5  # Wait for 5 seconds before checking again
+        innodb_wait=$((innodb_wait + 1))
+        if [[ "$innodb_wait" -ge 120 ]]; then
+            echo
+            cecho "Error: InnoDB did not become idle within 10 minutes. Upgrade stopped." $boldred
+            echo "MariaDB 10.6 was not removed. Check: ${ALIAS_MYSQL} -e 'SHOW ENGINE INNODB STATUS\G'"
+            mariadb1011_restore_shutdown_opts
+            mariadb1011_sites_on
+            return 1
+        fi
     done
 
     # Issue the shutdown command
@@ -1907,11 +1999,29 @@ if systemctl is-active mariadb >/dev/null 2>&1; then
 
     echo "waiting 60 seconds"
     sleep 60
+    # a full InnoDB purge can take longer than that on a large server
+    for _ in {1..120}; do
+        [[ "$(systemctl is-active mariadb 2>/dev/null)" =~ ^(inactive|failed|unknown)$ ]] && break
+        sleep 5
+    done
     echo
 else
     echo
     echo "MariaDB server not running, skipping shutdown..."
     echo
+fi
+# MariaDB 10.11 can't start on data files from a 10.6 server that did not shut down
+# cleanly, so only go on when the service is stopped, did not fail and no server
+# started outside the service still answers
+mdb_state=$(systemctl is-active mariadb 2>/dev/null)
+if [[ "$mdb_state" != 'inactive' && "$mdb_state" != 'unknown' ]] || ${ALIAS_MYSQLADMIN} ping >/dev/null 2>&1; then
+    echo
+    cecho "Error: MariaDB 10.6 did not shut down cleanly or still runs outside its service (service state: ${mdb_state:-no reply}). Upgrade stopped." $boldred
+    echo "No MariaDB package was removed. Check: systemctl status mariadb"
+    echo "If it is stopped, start it before you run this upgrade again: systemctl start mariadb"
+    mariadb1011_restore_shutdown_opts
+    mariadb1011_sites_on
+    return 1
 fi
 # move aside existing ib_logfile* files
 cd $MYSQLDATADIR
@@ -1945,6 +2055,7 @@ if [[ -f /etc/yum.repos.d/rpmforge.repo && ! "$(grep 'mytop' /etc/yum.repos.d/rp
 fi
 
 mariadb1011install
+mariadb1011_repo_fallback
 
 if [[ "1$CENTALTREPO_DISABLE" = [nN] ]]; then
     DISABLECENTALTREPO=" --disablerepo=CentALT"
@@ -1989,20 +2100,7 @@ cecho "yum -y install MariaDB-client MariaDB-common MariaDB-devel MariaDB-server
 echo ""
 time yum -y install MariaDB-client MariaDB-common MariaDB-devel MariaDB-server MariaDB-shared --disablerepo=epel --disableplugin=priorities
 
-# Call extracted post-install function - 2025-12-30 refactoring
-# Replaces ~300 lines of inline code with reusable function
-mariadb1011_postinstall
-
-# remove mysqlreload cmd shortcut
-rm -rf /usr/bin/mysqlreload
-
-echo "------------------------------------------------"
-echo "MariaDB 10.11.x Upgrade completed"
-echo "------------------------------------------------"
-
-    if command -v figlet >/dev/null 2>&1; then
-        figlet -ckf standard "MariaDB 10.11.x Upgraded"
-    fi
+mariadb1011_finish Upgrade
 
 fi
 }

@@ -7,7 +7,7 @@ ENABLE_MARIADBTENTHREEUPGRADE='n'
 ENABLE_MARIADBTENFOURUPGRADE='y'
 ENABLE_MARIADBTENFIVEUPGRADE='y'
 ENABLE_MARIADBTENSIXUPGRADE='y'
-ENABLE_MARIADBTENELEVENUPGRADE='n'
+ENABLE_MARIADBTENELEVENUPGRADE='y'
 ENABLE_MARIADBELEVENFOURUPGRADE='n'
 ENABLE_MARIADBELEVENEIGHTUPGRADE='n'
 ENABLE_MARIADBTWELVETHREEUPGRADE='n'
@@ -691,17 +691,17 @@ centminlog
 centminlog
 {
   if [[ "$CENTOS_TEN" -eq '10' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -c1-4`
+    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -d . -f1,2`
   elif [[ "$CENTOS_TEN" -eq '10' && "$(rpm -qa | grep 'MariaDB-server-[0-9]')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -c1-4`
+    MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -d . -f1,2`
   elif [[ "$CENTOS_EIGHT" -eq '8' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -c1-4`
+    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -d . -f1,2`
   else
-    MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -c1-4`
+    MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -d . -f1,2`
   fi
 
   # Check for broken repo state from failed upgrade - bypass version check
-  if [[ -z "$MARIADBVERCHECK" ]] && [[ -f /etc/yum.repos.d/mariadb.repo ]]; then
+  if [[ "$ENABLE_MARIADBTENELEVENUPGRADE" != [nN] ]] && [[ -z "$MARIADBVERCHECK" ]] && [[ -f /etc/yum.repos.d/mariadb.repo ]]; then
     CURRENT_BASEURL=$(grep -E '^baseurl\s*=' /etc/yum.repos.d/mariadb.repo 2>/dev/null | head -1 | sed 's/baseurl\s*=\s*//')
     if [[ "$CURRENT_BASEURL" =~ ^/yum/ ]] || [[ -z "$CURRENT_BASEURL" ]] || [[ ! "$CURRENT_BASEURL" =~ ^https?:// ]] || [[ "$CURRENT_BASEURL" =~ \.org//|\.com// ]]; then
       echo ""
@@ -724,7 +724,7 @@ centminlog
   elif [ "$MARIADBVERCHECK" == '10.6' ]; then
 
     if [[ "$ENABLE_MARIADBTENELEVENUPGRADE" = [nN] ]]; then
-      echo "Place holder for now until MariaDB 10.11.x is ready to be added"
+      echo "MariaDB 10.11 upgrade is turned off by ENABLE_MARIADBTENELEVENUPGRADE='n'"
       echo "10.11 LTS release officially supported until February, 2028"
       echo "https://mariadb.com/kb/en/changes-improvements-in-mariadb-1011/"
       echo
@@ -887,17 +887,13 @@ centminlog
 centminlog
 {
   if [[ "$CENTOS_TEN" -eq '10' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -c1-5`
+    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -d . -f1,2`
   elif [[ "$CENTOS_TEN" -eq '10' && "$(rpm -qa | grep 'MariaDB-server-[0-9]')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -c1-5`
+    MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -d . -f1,2`
   elif [[ "$CENTOS_EIGHT" -eq '8' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -c1-4`
+    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -d . -f1,2`
   else
-    if [[ "$ENABLE_MARIADBELEVENFOURUPGRADE" = [yY] ]]; then
-      MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -c1-5`
-    else
-      MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -c1-4`
-    fi
+    MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -d . -f1,2`
   fi
 
   # Check for broken repo state from failed upgrade - bypass version check
@@ -958,16 +954,16 @@ centminlog
 centminlog
 {
   if [[ "$CENTOS_TEN" -eq '10' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -c1-5`
+    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -d . -f1,2`
   elif [[ "$CENTOS_TEN" -eq '10' && "$(rpm -qa | grep 'MariaDB-server-[0-9]')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -c1-5`
+    MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -d . -f1,2`
   elif [[ "$CENTOS_EIGHT" -eq '8' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -c1-4`
+    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -d . -f1,2`
   else
     if [[ "$ENABLE_MARIADBELEVENEIGHTUPGRADE" = [yY] ]]; then
-      MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -c1-5`
+      MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -d . -f1,2`
     else
-      MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -c1-5`
+      MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -d . -f1,2`
     fi
   fi
 
@@ -1098,16 +1094,16 @@ centminlog
 centminlog
 {
   if [[ "$CENTOS_TEN" -eq '10' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -c1-5`
+    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -d . -f1,2`
   elif [[ "$CENTOS_TEN" -eq '10' && "$(rpm -qa | grep 'MariaDB-server-[0-9]')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -c1-5`
+    MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -d . -f1,2`
   elif [[ "$CENTOS_EIGHT" -eq '8' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
-    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -c1-5`
+    MARIADBVERCHECK=`rpm -qa | grep mariadb-server | grep -v utils | awk -F "-" '{print $3}' | cut -d . -f1,2`
   else
     if [[ "$ENABLE_MARIADBTWELVETHREEUPGRADE" = [yY] ]]; then
-      MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -c1-5`
+      MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -d . -f1,2`
     else
-      MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -c1-5`
+      MARIADBVERCHECK=`rpm -qa | grep 'MariaDB-server-[0-9]' | awk -F "-" '{print $3}' | cut -d . -f1,2`
     fi
   fi
 

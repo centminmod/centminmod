@@ -375,7 +375,7 @@ elif [[ "$MDB_COUNTRY" = 'HK' ]]; then
     if [[ "$MDB_REPOMD_URL_CHECK" -ne '0' ]]; then
         MDB_MIRROR_BASEURL='https://rpm.mariadb.org'
     fi
-elif [[ "$MDB_COUNTRY" = 'RU' || "$MDB_CONTINENT" = 'EU' ]]; then
+elif [[ "$MDB_COUNTRY" = 'RU' ]]; then
     MDB_MIRROR_BASEURL='https://mirror.docker.ru/mariadb/yum'
     MDB_REPOMD_URL="${MDB_MIRROR_BASEURL}/${MDB_REPO_DIR}/repodata/repomd.xml"
     # fallback check of repomd.xml
@@ -634,7 +634,7 @@ elif [[ "$MDB_COUNTRY" = 'HK' ]]; then
     # https://mariadb.com/kb/en/gpg/#rpm-source-key-pre-2023
     echo "rpm --import https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY"
     rpm --import https://supplychain.mariadb.com/MariaDB-Server-GPG-KEY
-elif [[ "$MDB_COUNTRY" = 'RU' || "$MDB_CONTINENT" = 'EU' ]]; then
+elif [[ "$MDB_COUNTRY" = 'RU' ]]; then
     MDB_MIRROR_BASEURL='https://mirror.docker.ru/mariadb/yum'
     MDB_REPOMD_URL="${MDB_MIRROR_BASEURL}/${MDB_REPO_DIR}/repodata/repomd.xml"
     # fallback check of repomd.xml
