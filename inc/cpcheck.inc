@@ -2543,6 +2543,7 @@ gitenv_askupdate() {
     fi
       pushd "${SCRIPT_DIR}" >/dev/null 2>&1
       git fetch >/dev/null 2>&1
+      gitfetch_rc=$?
       popd >/dev/null 2>&1
     if [[ "$(cd /usr/local/src/centminmod >/dev/null 2>&1; git rev-parse HEAD)" != "$(cd /usr/local/src/centminmod >/dev/null 2>&1; git rev-parse @{u})" ]]; then
         # if remote branch commits don't match local commit, then there are new updates need
@@ -2556,6 +2557,11 @@ gitenv_askupdate() {
           gitenv_update
           cecho "-------------------------------------------------------------" $boldgreen
         fi
+      elif [[ "$gitfetch_rc" -ne '0' ]]; then
+        cecho "-------------------------------------------------------------" $boldgreen
+        cecho " git fetch failed, can't check for Centmin Mod updates" $boldyellow
+        cecho " check: cd ${SCRIPT_DIR} && git fetch" $boldyellow
+        cecho "-------------------------------------------------------------" $boldgreen
       else
         # no new commits/updates available
         cecho "-------------------------------------------------------------" $boldgreen
