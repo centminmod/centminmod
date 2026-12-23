@@ -3320,6 +3320,22 @@ fi
 wp_plugin_rc=\${PIPESTATUS[0]}
 #/usr/bin/wp core check-update --allow-root
 
+# WordPress turns off its own background updates when it finds version control
+# files in its web root or in any directory above it, / included. .git is a file
+# in a git worktree or submodule
+wp_vcs_dir=\$(pwd -P)
+while :; do
+  wp_vcs_dir=\${wp_vcs_dir%/}
+  for wp_vcs in .git .svn .hg .bzr; do
+    if [ -e "\$wp_vcs_dir/\$wp_vcs" ]; then
+      echo "WARNING: found \$wp_vcs_dir/\$wp_vcs - WordPress may skip its automatic core security updates on this site"
+      echo "  move it away from the web root and the directories above it, or update WordPress core yourself: wp core update --minor --allow-root"
+    fi
+  done
+  [[ -n "\$wp_vcs_dir" ]] || break
+  wp_vcs_dir=\${wp_vcs_dir%/*}
+done
+
 # for major core updates uncomment 3 lines directly below
 #/usr/bin/wp core update --allow-root
 #/usr/bin/wp core update-db --allow-root
