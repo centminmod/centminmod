@@ -70,6 +70,19 @@ checksec_nginx() {
   fi
 }
 
+# nginx 1.25.0 and older have no http2 directive. New HTTPS vhosts have the IPv6
+# listen line, or an empty line, between listen and http2 on; so move http2 back
+# to the ssl listen lines of a vhost which still has http2 on;
+nginx_httptwo_on_revert() {
+  local f
+  for f in "$@"; do
+    [[ -f "$f" ]] || continue
+    grep -qE '^[[:space:]]*http2[[:space:]]+on[[:space:]]*;' "$f" || continue
+    sed -i -E '/^[^#]*http2/b; s/^([[:space:]]*(server[[:space:]]*\{[[:space:]]*)?listen[[:space:]]+([^;[:space:]]*:)?[0-9]+[[:space:]]([^;]*[[:space:]])?ssl)([[:space:];])/\1 http2\5/' "$f"
+    sed -i -E '/^[[:space:]]*http2[[:space:]]+on[[:space:]]*;[[:space:]]*(#.*)?$/d' "$f"
+  done
+}
+
 nginx_deprecate_httptwo_param() {
   if [[ "$DETECT_NGXVER" -ge '1025001' ]]; then
       echo "Update deprecated listen directive's http2 option in Nginx 1.25.1+"
@@ -89,8 +102,7 @@ nginx_deprecate_httptwo_param() {
           echo "$v";
           egrep -n 'listen 443 ssl|http2 on' $v;
           echo "---";
-          sed -i '/listen 443 ssl;/N; /^[[:space:]]*#/!s|listen 443 ssl;\n  http2 on;|listen 443 ssl http2;|' $v
-          sed -i '/listen 443 ssl reuseport;/N; /^[[:space:]]*#/!s|listen 443 ssl reuseport;\n  http2 on;|listen 443 ssl http2 reuseport;|' $v
+          nginx_httptwo_on_revert $v
           sed -i '/^[[:space:]]*#/!s|listen\s*\[::\]:443\s*ssl;|listen [::]:443 ssl http2;|g' $v
           egrep -n 'listen .*http2' $v;
       done
@@ -123,6 +135,23 @@ nginx_deprecate_httptwo_param_fix() {
           egrep -n 'listen .*http2' $v;
       done
       echo
+  fi
+}
+
+# nginx 1.25.1+ deprecates the listen directive's http2 parameter. New HTTPS vhosts
+# (menu 2, menu 22) drop it from LISTENOPT and DEDI_LISTEN_HTTPS_V6 and get
+# "http2 on;" ($HTTPTWO_ON) instead. Safe to call more than once. Existing vhosts
+# are migrated by nginx_deprecate_httptwo_param() during nginx upgrades.
+# Same function in tools/nv.sh, tools/nvwp.sh and addons/acmetool.sh.
+nginx_httptwo_directive() {
+  if [[ "$(nginx -v 2>&1 | awk -F '/' '{print $2}' | awk '{print $1}' | awk -F '.' '{printf "%d%03d%03d\n", $1, $2, $3}')" -ge '1025001' ]]; then
+    if [[ "$LISTENOPT" = *http2* ]]; then
+      LISTENOPT="${LISTENOPT/ http2/}"
+      HTTPTWO_ON='http2 on;'
+    fi
+    DEDI_LISTEN_HTTPS_V6="${DEDI_LISTEN_HTTPS_V6/ http2/}"
+  else
+    HTTPTWO_ON=''
   fi
 }
 
