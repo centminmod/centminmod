@@ -21,6 +21,7 @@ Practical guides for common Centmin Mod configurations and workflows.
 | [Read-only web origin audit](web-origin-audit.md) | Security & Nginx | 2026-12-04 | 2026-12-04 |
 | [XenForo search observer](xenforo-search-observer.md) | Security & Nginx | 2026-12-04 | 2026-12-04 |
 | [WordPress Full Page Cache with Cache Enabler](wordpress-cache-enabler.md) | WordPress & Nginx | 2026-12-07 | 2026-12-07 |
+| [Whole-Server Backup and Server Consolidation](server-backup-consolidation.md) | Backup & Migration | 2026-12-23 | 2026-12-23 |
 
 ---
 
@@ -260,3 +261,23 @@ How centmin.sh menu 22 sets up Cache Enabler in 141.00beta01, so nginx sends cac
 - The query map update existing servers get when centmin.sh starts
 - `wpcache migrate`, `--dry-run` and `wpcache restore`
 - A 141.00beta01 versus 140.00beta01 and 132.00stable comparison table, benchmarks and troubleshooting
+
+---
+
+### Whole-Server Backup and Server Consolidation
+
+**File:** [server-backup-consolidation.md](server-backup-consolidation.md)
+
+Back up a whole server so it can be restored in one step, and merge the sites from several Centmin Mod servers onto one, using the centmin.sh menu 21 tools in 141.00beta01.
+
+**Use cases covered:**
+- Getting the same server back after a failure
+- Moving a server to new hardware, a new IP or a newer OS
+- Merging several Centmin Mod servers into one
+
+**Topics include:**
+- When to use a server image and when to use menu 21 backups
+- Taking a consistent database copy before each image
+- What to check after restoring to different hardware or a new IP
+- Moving sites one at a time with native SQL backups, and switching DNS over
+- Sizing the new server for the combined load
