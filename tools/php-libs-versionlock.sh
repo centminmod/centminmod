@@ -332,13 +332,14 @@ linked_packages() {
 
 # the linked packages from non-base repos. Local rpm installs (Centmin Mod's
 # *-custom packages) are skipped.
+# PostgreSQL server packages are too, a database server must keep getting updates
 candidate_packages() {
   (
     set -o pipefail
     local names
     names=$(linked_packages) || exit $?
     [[ -z "$names" ]] && exit 0
-    non_base $names
+    non_base $names | awk '!/^postgresql[0-9]/'
   )
 }
 
@@ -510,6 +511,8 @@ do_update() {
     # Same origin policy as lock: OS vendor packages that older versions of
     # this script locked are unlocked and left to yum update.
     vendor=$(base_origin $names) || exit $?
+    # a database server must keep getting security updates, never lock it
+    vendor=$(printf '%s\n' $vendor $(awk '/^postgresql[0-9]/' <<< "$names"))
     if [[ -n "$vendor" ]]; then
       echo "php-libs-versionlock: unlocking OS vendor or local rpm packages: $(echo $vendor)"
       names=$(awk 'FILENAME == ARGV[1] {if (NF) v[$0] = 1; next} NF && !($0 in v)' <(printf '%s\n' $vendor) <(printf '%s\n' $names)) || exit $?
