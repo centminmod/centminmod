@@ -5254,8 +5254,9 @@
 # This does not change application or PHP session serialization defaults.
 #PHPREDIS_IGBINARY='n'
 
-# Use stable PhpRedis release tarballs, including on PHP 8.4 menu 5 rebuilds.
-# This takes precedence over REDISPHP_GIT and automatic Git selection.
+# Always use the PhpRedis release tarball. This takes precedence over REDISPHP_GIT
+# and the automatic Git selection for PHP 8.0-8.3 on EL7. PHP 8.6 with an older
+# REDISPHPSEVENFOUR_VER than 6.4.0 still uses Git, as older releases can't build there.
 #PHPREDIS_STABLE='n'
 
 # Redis PHP Extension Git
@@ -5661,7 +5662,7 @@
 # versions as the *_VER variables, same compiler flags, Centmin Mod still
 # writes /etc/centminmod/php.d/*.ini. PIE needs PHP 8.1+ and GitHub plus
 # Packagist access; any PIE failure falls back to the PECL tarball build.
-# phpredis develop-branch builds (PHP 8.4 default) stay on git; set
+# phpredis develop-branch builds (REDISPHP_GIT='y') stay on git; set
 # PHPREDIS_STABLE='y' to build the release with PIE.
 # GitHub API rate limit (60 requests/hour per IP): PIE reads a GitHub token
 # from Composer's auth.json, never put it in this file (it is copied to

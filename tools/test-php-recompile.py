@@ -494,21 +494,27 @@ for source_mode in ('n', 'y'):
                 assert 'install' not in events, events
 print('PASS: both Redis build paths honor opt-in and compression, and stop on build/capability failures')
 
-# Menu 5 can set REDISPHP_GIT=y before redisinstall; stable selection must win there.
-for stable in ('', 'n', 'y'):
-    for initial in ('n', 'y'):
-        for opt_in in ('n', 'y'):
-            setup = redis_setup + f'''
-PHPVER_ID=80426; PHPMVER=8.4; PHPMUVER=8.4; REDIS_PHPCURRENTVER=8.4
-PHPREDIS_STABLE={stable}; REDISPHP_GIT={'y' if stable == 'y' else 'n'}; INITIALINSTALL={initial}; PHPREDIS_IGBINARY={opt_in}
+# PHP 8.4 and 8.6 build the release unless REDISPHP_GIT=y; PHPREDIS_STABLE=y wins over it. PHP 8.6
+# with a pinned release older than 6.4.0 can only build the develop branch.
+for ver, vernum in (('8.4', 80426), ('8.6', 80601)):
+    for pin in ('6.3.0', '6.4.0'):
+        for stable in ('', 'n', 'y'):
+            for git_opt in ('n', 'y'):
+                for initial in ('n', 'y'):
+                    for opt_in in ('n', 'y'):
+                        case = (ver, pin, stable, git_opt, initial, opt_in)
+                        setup = redis_setup.replace('6.3.0', pin).replace('80335', str(vernum)) + f'''
+PHPMVER={ver}; PHPMUVER={ver}; REDIS_PHPCURRENTVER={ver}
+PHPREDIS_STABLE={stable}; REDISPHP_GIT={git_opt}; INITIALINSTALL={initial}; PHPREDIS_IGBINARY={opt_in}
 '''
-            result, events, _ = run(body=REDIS + '\ncheckredistar() { event "redis-download:$REDISPHP_GIT"; }\nredisinstall\n', setup=setup)
-            selected = 'phpredis-6.3.0' if stable == 'y' else 'redis-develop'
-            assert result.returncode == 0 and f'redis-source:{selected}' in events, (stable, initial, opt_in, events, result.stderr)
-            assert 'redis-download:n' in events, events
-            configured = [e for e in events if e.startswith('redis-configure:')]
-            assert len(configured) == 1 and ('--enable-redis-igbinary' in configured[0]) == (opt_in == 'y'), configured
-print('PASS: PHP 8.4 stable selection overrides menu 5 Git selection before download, with igbinary off/on; defaults stay Git')
+                        result, events, _ = run(body=REDIS + '\ncheckredistar() { event "redis-download:$REDISPHP_GIT"; }\nredisinstall\n', setup=setup)
+                        git = (ver == '8.6' and pin == '6.3.0') or (git_opt == 'y' and stable != 'y')
+                        selected = 'redis-develop' if git else f'phpredis-{pin}'
+                        assert result.returncode == 0 and f'redis-source:{selected}' in events, (case, events, result.stderr)
+                        assert f"redis-download:{'y' if git else 'n'}" in events, (case, events)
+                        configured = [e for e in events if e.startswith('redis-configure:')]
+                        assert len(configured) == 1 and ('--enable-redis-igbinary' in configured[0]) == (opt_in == 'y'), (case, configured)
+print('PASS: PHP 8.4 and 8.6 build the phpredis release; Git needs REDISPHP_GIT=y or an old pin on 8.6')
 
 # Exercise the actual same-version upgrade with an existing redis.so and changed capability.
 for opt_in, installed, rebuild in [('y', False, True), ('y', True, False), ('n', True, True), ('n', False, False), ('n', None, True)]:

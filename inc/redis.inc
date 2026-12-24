@@ -44,7 +44,7 @@ checkredistar() {
 
   if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURRENTVER" = '8.5' || "$PHPMUVER" = '8.5' || "$REDIS_PHPCURRENTVER" = '8.4' || "$PHPMUVER" = '8.4' || "$REDIS_PHPCURRENTVER" = '8.3' || "$PHPMUVER" = '8.3' || "$REDIS_PHPCURRENTVER" = '8.2' || "$PHPMUVER" = '8.2' || "$REDIS_PHPCURRENTVER" = '8.1' || "$PHPMUVER" = '8.1' || "$REDIS_PHPCURRENTVER" = '8.0' || "$PHPMUVER" = '8.0' || "$PHPVER_ID" -ge '80000' || "$PHPMUVER" = 'NGDEBUG' || "$PHPSEVEN_CHECKVER" = '0' ]] || [[ "$REDIS_PHPCURRENTVER" = '7.4' || "$PHPMUVER" = '7.4' || "$PHPMUVER" = 'NGDEBUG' || "$PHPSEVEN_CHECKVER" = '0' ]] || [[ "$REDIS_PHPCURRENTVER" = '7.3' || "$PHPMUVER" = '7.3' || "$PHPMUVER" = 'NGDEBUG' || "$PHPSEVEN_CHECKVER" = '0' ]] || [[ "$REDIS_PHPCURRENTVER" = '7.2' || "$PHPMUVER" = '7.2' || "$PHPMUVER" = 'NGDEBUG' || "$PHPSEVEN_CHECKVER" = '0' ]] || [[ "$REDIS_PHPCURRENTVER" = '7.1' || "$PHPMUVER" = '7.1' || "$PHPMUVER" = 'NGDEBUG' || "$PHPSEVEN_CHECKVER" = '0' ]] || [[ "$REDIS_PHPCURRENTVER" = '7.0' || "$PHPMUVER" = '7.0' || "$PHPMUVER" = 'NGDEBUG' || "$PHPSEVEN_CHECKVER" = '0' ]] || [[ "$INITIALINSTALL" = [yY] && "$(echo "$PHP_VERSION" | cut -d . -f1,2)" = '7.1' ]] || [[ "$INITIALINSTALL" = [yY] && "$(echo "$PHP_VERSION" | cut -d . -f1,2)" = '7.0' ]]; then
     if [[ "$REDISPHP_GIT" != [yY] ]]; then
-      # PHP 7.4+ (including 8.0-8.6) uses Redis PHP 6.3.0
+      # PHP 7.4+ (including 8.0-8.6) uses Redis PHP 6.4.0
       if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURRENTVER" = '8.5' || "$PHPMUVER" = '8.5' || "$REDIS_PHPCURRENTVER" = '8.4' || "$PHPMUVER" = '8.4' || "$REDIS_PHPCURRENTVER" = '8.3' || "$PHPMUVER" = '8.3' || "$REDIS_PHPCURRENTVER" = '8.2' || "$PHPMUVER" = '8.2' || "$REDIS_PHPCURRENTVER" = '8.1' || "$PHPMUVER" = '8.1' || "$REDIS_PHPCURRENTVER" = '8.0' || "$PHPMUVER" = '8.0' || "$REDIS_PHPCURRENTVER" = '7.4' || "$PHPMUVER" = '7.4' ]]; then
         REDISPHP_VER="$REDISPHPSEVENFOUR_VER"
         echo "checkredistar: REDISPHP_VER=$REDISPHP_VER"
@@ -142,18 +142,15 @@ if [[ "$INITIALINSTALL" != [yY] || "$PHPREDIS_IGBINARY" = [yY] ]]; then
     checkigbinary || return $?
 fi
 
-# phpredis 6.3.0, the newest release, fails to build on PHP 8.6 (INI_INT/INI_STR
-# removed) and only the develop branch builds. Check the installed PHP so fresh
+# PHP 8.6 needs phpredis 6.4.0 or newer (INI_INT/INI_STR removed). A server that pins an
+# older REDISPHPSEVENFOUR_VER uses the develop branch. Check the installed PHP so fresh
 # installs are covered too: PHPMUVER and REDIS_PHPCURRENTVER are unset there.
 local redis_php_vernum
 redis_php_vernum=$("${CMM_PHP_CONFIG:-/usr/local/bin/php-config}" --vernum 2>/dev/null)
 [[ "$redis_php_vernum" =~ ^[0-9]+$ ]] || redis_php_vernum="${PHPVER_ID:-0}"
-if [[ "$redis_php_vernum" -ge 80600 ]]; then
-    if [[ "$PHPREDIS_STABLE" = [yY] ]]; then
-        cecho "PHPREDIS_STABLE=y ignored: no phpredis release builds on PHP 8.6 yet, using the develop branch" $boldyellow
-    fi
+if [[ "$redis_php_vernum" -ge 80600 && "$(printf '%s\n' 6.4.0 "$REDISPHPSEVENFOUR_VER" | sort -V | head -n1)" != '6.4.0' ]]; then
+    cecho "phpredis ${REDISPHPSEVENFOUR_VER} does not build on PHP 8.6, using the develop branch" $boldyellow
     REDISPHP_GIT='y'
-# Menu 5 can force Git before reaching the installer; honor the explicit release choice.
 elif [[ "$PHPREDIS_STABLE" = [yY] ]]; then
     REDISPHP_GIT='n'
 fi
@@ -173,9 +170,7 @@ if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURREN
         AUTODETECPHP_OVERRIDE='y'
     fi
 
-    # PHP 8.6: phpredis 6.3.0 fails to build (INI_INT/INI_STR removed), develop builds
     if [[ "$REDIS_PHPCURRENTVER" = '8.4' || "$PHPMUVER" = '8.4' || "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' ]]; then
-        [[ "$PHPREDIS_STABLE" = [yY] ]] || REDISPHP_GIT='y'
         AUTODETECPHP_OVERRIDE='y'
     fi
 
@@ -276,7 +271,7 @@ if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURREN
         make${MAKETHREADS} || return $?
         make install || return $?
     else
-        # PHP 7.4+ (including 8.0-8.6) uses Redis PHP 6.3.0
+        # PHP 7.4+ (including 8.0-8.6) uses Redis PHP 6.4.0
         if [[ "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' || "$REDIS_PHPCURRENTVER" = '8.5' || "$PHPMUVER" = '8.5' || "$REDIS_PHPCURRENTVER" = '8.4' || "$PHPMUVER" = '8.4' || "$REDIS_PHPCURRENTVER" = '8.3' || "$PHPMUVER" = '8.3' || "$REDIS_PHPCURRENTVER" = '8.2' || "$PHPMUVER" = '8.2' || "$REDIS_PHPCURRENTVER" = '8.1' || "$PHPMUVER" = '8.1' || "$REDIS_PHPCURRENTVER" = '8.0' || "$PHPMUVER" = '8.0' || "$REDIS_PHPCURRENTVER" = '7.4' || "$PHPMUVER" = '7.4' ]]; then
             REDISPHP_VER="$REDISPHPSEVENFOUR_VER"
             echo "REDISPHP_GIT=n: REDISPHP_VER=$REDISPHP_VER"

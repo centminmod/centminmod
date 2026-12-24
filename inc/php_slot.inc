@@ -1586,9 +1586,8 @@ php_slot_extensions() {
       rm -f "$CONFIGSCANDIR/$e.ini" "$CONFIGSCANDIR/$e.ini.missing-so" "$ext_dir/$e.so" || return 1
     fi
   done
-  # what the installers read: this PHP's version (a menu 5 build of 8.4 or 8.6 uses the
-  # redis git source), the PECL source path rather than PIE, a build dir of the slot's
-  # own (emptied every run, so a truncated download or a stale clone never carries over),
+  # what the installers read: this PHP's version, the PECL source path rather than PIE,
+  # a build dir of the slot's own (emptied every run, so a truncated download or a stale clone never carries over),
   # and only the toggles of the extensions wanted here
   local PHPMUVER=$mver PHPMVER=$mver PHPCURRENTVER=$mver REDIS_PHPCURRENTVER=$mver PHPVER_ID=$vernum
   local REDISPHP_GIT=$REDISPHP_GIT PHPREDIS_IGBINARY=$PHPREDIS_IGBINARY PHP_PIE_INSTALL=n
@@ -1602,7 +1601,6 @@ php_slot_extensions() {
   fi
   mkdir -p "$DIR_TMP" || return 1
   echo "PHP slot $CMM_PHP_SLOT: building PECL extensions: $want"
-  [[ "$mver" != 8.4 && "$mver" != 8.6 ]] || REDISPHP_GIT=y
   [[ " $want " = *" igbinary "* ]] || PHPREDIS_IGBINARY=n
   for e in $want; do
     case "$e" in

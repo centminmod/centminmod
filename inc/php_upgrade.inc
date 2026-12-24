@@ -736,7 +736,6 @@ if [[ "$UALL" = 'y' ]]; then
     # same version run as a major upgrade
     PHPMUVER=$(echo "$phpver" | cut -d . -f1,2)
     if [[ "$PHPMUVER" = '8.4' || "$PHPMUVER" = '8.6' ]]; then
-        REDISPHP_GIT='y'
         AUTODETECPHP_OVERRIDE='y'
     fi
     overwritephpfpmconf='n'
@@ -745,7 +744,6 @@ elif [[ "$CLI_PHP_VER" ]]; then
     phpver="$CLI_PHP_VER"
     PHPMUVER=$(echo "$phpver" | cut -d . -f1,2)
     if [[ "$PHPMUVER" = '8.4' || "$PHPMUVER" = '8.6' ]]; then
-        REDISPHP_GIT='y'
         AUTODETECPHP_OVERRIDE='y'
     fi
     overwritephpfpmconf='n'
@@ -908,7 +906,6 @@ else
         echo
     fi
     if [[ "$REDIS_PHPCURRENTVER" = '8.4' || "$PHPMUVER" = '8.4' || "$REDIS_PHPCURRENTVER" = '8.6' || "$PHPMUVER" = '8.6' ]]; then
-        REDISPHP_GIT='y'
         AUTODETECPHP_OVERRIDE='y'
     fi
     read -ep "Do you still want to continue? [y/n] " phpfpm_stillcont

@@ -916,9 +916,9 @@ def check_extensions():
         r, calls = run("php_slot_extensions", CMM_PHP_SLOT_EXTS="memcached memcache")
         assert [c.split()[0] for c in calls] == ["memcached-installer"] and calls[0].endswith("mc=y/y igi=n"), calls
         assert inis() == ["memcache.ini", "memcached.ini", "zendopcache.ini"], inis()
-        # PHP 8.6 uses the redis git source, as a menu 5 build does
+        # PHP 8.6 uses the redis release, as a menu 5 build does
         r, calls = run("CMM_PHP_SLOT=86; php_slot_extensions", CMM_PHP_SLOT_EXTS="redis", VER="8.6.0", VERNUM="80600")
-        assert calls == ["redis mu=8.6 mv=8.6 vid=80600 pie=n tmp=phpslot86-ext ig=n git=y mc=n/n igi=n"], calls
+        assert calls == ["redis mu=8.6 mv=8.6 vid=80600 pie=n tmp=phpslot86-ext ig=n git=n mc=n/n igi=n"], calls
         # PHP 8.6: memcache builds by default (pecl-memcache 8.6 release)
         (scan / "memcache.ini").unlink()
         r, calls = run("CMM_PHP_SLOT=86; php_slot_extensions", CMM_PHP_SLOT_EXTS="memcache", VER="8.6.0", VERNUM="80600")
@@ -928,13 +928,13 @@ def check_extensions():
         # builds memcached alone, a list refuses it
         r, calls = run("CMM_PHP_SLOT=86; unset CMM_PHP_SLOT_EXTS; PHP_MEMCACHE=y; PHPMEMCACHE_MAXVERNUM=80600; php_slot_extensions", VER="8.6.0", VERNUM="80600")
         assert "rc=0" in r.stdout and "memcache is not built for PHP 8.6" in r.stdout and "built without memcache" not in r.stdout, r.stdout
-        assert [c for c in calls if c.startswith("memcached-installer")] == ["memcached-installer mu=8.6 mv=8.6 vid=80600 pie=n tmp=phpslot86-ext ig=y git=y mc=n/y igi=y"], calls
+        assert [c for c in calls if c.startswith("memcached-installer")] == ["memcached-installer mu=8.6 mv=8.6 vid=80600 pie=n tmp=phpslot86-ext ig=y git=n mc=n/y igi=y"], calls
         r, calls = run("CMM_PHP_SLOT=86; PHPMEMCACHE_MAXVERNUM=80600; php_slot_extensions", CMM_PHP_SLOT_EXTS="memcache", VER="8.6.0", VERNUM="80600")
         assert "rc=1" in r.stdout and "memcache is not built for PHP 8.6" in r.stdout + r.stderr and calls == [], (calls, r.stdout)
         # imap: PHPIMAP=y is a PECL build from PHP 8.4, after mailparse with the toggle on...
         r, calls = run("CMM_PHP_SLOT=84; unset CMM_PHP_SLOT_EXTS; PHPIMAP=y; php_slot_extensions", VER="8.4.15", VERNUM="80415")
         assert "rc=0" in r.stdout and [c.split()[0] for c in calls][-2:] == ["mailparse", "imap"] and "imap.ini" in inis(), (calls, r.stdout)
-        assert calls[-1] == "imap mu=8.4 mv=8.4 vid=80415 pie=n tmp=phpslot84-ext ig=y git=y mc=n/y igi=y", calls
+        assert calls[-1] == "imap mu=8.4 mv=8.4 vid=80415 pie=n tmp=phpslot84-ext ig=y git=n mc=n/y igi=y", calls
         (scan / "imap.ini").unlink()
         # ...but never on a thread-safe (ZTS) PHP, read from PHP_ZTS: best effort leaves it out, a
         # slot's own list refuses it; --enable-zts=no is no ZTS build
