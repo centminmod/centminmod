@@ -1332,8 +1332,6 @@ cat >>/etc/my.cnf<<FFF
 
 
 [mariadb-10.11]
-$(mariadb_slowlog_settings)
-
 #innodb_file_format = Barracuda
 innodb_default_row_format = dynamic
 innodb_file_per_table = 1
@@ -1411,6 +1409,8 @@ sed -i '/^innodb_large_prefix/d' /etc/my.cnf
 # https://mariadb.com/kb/en/changes-improvements-in-mariadb-106/
 # https://jira.mariadb.org/browse/MDEV-8334
 # sed -i '/^character-set-server/d' /etc/my.cnf
+
+mariadb_keep_settings
 
 echo ""
 

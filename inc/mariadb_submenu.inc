@@ -86,12 +86,18 @@ mariadb_upgrade_result() {
   fi
 }
 
-# slow query log settings in the last [mariadb-X.Y] section of my.cnf: an upgrade to a
-# new major version has to copy them, MariaDB only reads the section of its own version
-mariadb_slowlog_settings() {
-  awk '/^\[/ { v = /^\[mariadb-[0-9]/; if (v) s = "" }
-    v && /^[ \t]*(log[-_]slow|slow[-_]query|long[-_]query|min[-_]examined)/ && !/filter/ { s = s $0 "\n" }
-    END { printf "%s", s }' /etc/my.cnf
+# MariaDB only reads the my.cnf section of its own version, so settings added to the last
+# version's section stop working after a major upgrade: copy the ones the new section lacks
+mariadb_keep_settings() {
+  local kept
+  kept=$(awk '/^\[/ { on = /^\[mariadb-[0-9]/; if (on) { old = cur; cur = ""; split("", has) } next }
+    on && /^[ \t]*[A-Za-z]/ { cur = cur $0 "\n"; has[$0] }
+    END { n = split(old, l, "\n"); for (i = 1; i < n; i++) if (!(l[i] in has)) print l[i] }' /etc/my.cnf)
+  if [ -n "$kept" ]; then
+    echo "Settings kept from the previous MariaDB version's /etc/my.cnf section:"
+    echo "$kept"
+    printf '\n# kept from the previous version\n%s\n' "$kept" >> /etc/my.cnf
+  fi
 }
 
 mariadbsubmenu() {
