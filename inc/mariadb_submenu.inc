@@ -86,6 +86,14 @@ mariadb_upgrade_result() {
   fi
 }
 
+# slow query log settings in the last [mariadb-X.Y] section of my.cnf: an upgrade to a
+# new major version has to copy them, MariaDB only reads the section of its own version
+mariadb_slowlog_settings() {
+  awk '/^\[/ { v = /^\[mariadb-[0-9]/; if (v) s = "" }
+    v && /^[ \t]*(log[-_]slow|slow[-_]query|long[-_]query|min[-_]examined)/ && !/filter/ { s = s $0 "\n" }
+    END { printf "%s", s }' /etc/my.cnf
+}
+
 mariadbsubmenu() {
   if [ -f /etc/my.cnf ]; then
     DT=$(date +"%d%m%y-%H%M%S")

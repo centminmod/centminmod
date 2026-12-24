@@ -1139,6 +1139,10 @@ ls -lah $MYSQLDATADIR
 # mv ib_logfile1 ib_logfile1.bak
 echo
 
+if [ -f /etc/my.cnf ]; then
+\cp -af /etc/my.cnf /etc/my.cnf-original_before_mariadb114upgrade
+fi
+
 if [[ "$CENTOS_EIGHT" -eq '8' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
     remove_mariadb_ten_three_native_module
 else
@@ -1146,6 +1150,10 @@ else
     OLDGALERA=`rpm -qa | grep galera | awk '/galera/'`
     rpm -e $OLDMARIADBSERVER
     rpm -e $OLDGALERA
+fi
+# removing the package that owns my.cnf moves it aside, put it back
+if [[ ! -f /etc/my.cnf && -f /etc/my.cnf-original_before_mariadb114upgrade ]]; then
+\cp -af /etc/my.cnf-original_before_mariadb114upgrade /etc/my.cnf
 fi
 
 # MariaDB 11.4 client package includes mytop
@@ -1181,10 +1189,6 @@ if [[ -z "$(grep 'exclude=MariaDB-Galera-server' /etc/yum.repos.d/mariadb.repo)"
 echo "exclude=MariaDB-Galera-server" >> /etc/yum.repos.d/mariadb.repo
 fi
 
-if [ -f /etc/my.cnf ]; then
-cp /etc/my.cnf /etc/my.cnf-original_before_mariadb114upgrade
-fi
-
 echo ""
     echo "*************************************************"
 cecho "MariaDB 11.4.x check available packages" $boldgreen
@@ -1216,11 +1220,6 @@ echo ""
     cecho "  for MariaDB 11.4.x my.cnf compatibility " $boldyellow
     echo "*************************************************"
 
-# unalias cp
-if [ -f /etc/my.cnf.rpmorig ]; then
-\cp -f /etc/my.cnf.rpmsave /etc/my.cnf
-fi
-
     if [ -f "$(which figlet)" ]; then
         figlet -ckf standard "MariaDB 11.4.x /etc/my.cnf Adjustments"
     fi
@@ -1229,9 +1228,7 @@ cat >>/etc/my.cnf<<FFF
 
 
 [mariadb-11.4]
-log_slow_query=0
-log_slow_query_time=1
-log_slow_query_file=/var/lib/mysql/slowq.log
+$(mariadb_slowlog_settings)
 
 #innodb_file_format = Barracuda
 innodb_default_row_format = dynamic
@@ -1310,13 +1307,6 @@ sed -i '/^innodb_large_prefix/d' /etc/my.cnf
 # https://mariadb.com/kb/en/changes-improvements-in-mariadb-106/
 # https://jira.mariadb.org/browse/MDEV-8334
 # sed -i '/^character-set-server/d' /etc/my.cnf
-
-# changed variables for 10.11.1
-# https://jira.mariadb.org/browse/MDEV-7567
-sed -i '/^min_examined_row_limit/d' /etc/my.cnf
-sed -i '/^slow_query_log/d' /etc/my.cnf
-sed -i '/^slow_query_log_file/d' /etc/my.cnf
-sed -i '/^long_query_time/d' /etc/my.cnf
 
 echo ""
 
