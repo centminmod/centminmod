@@ -155,7 +155,9 @@ image|libde265|LIBDE265_VER|gh:strukturag/libde265:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^
 other|memcached server|MEMCACHED_VERSION|gh:memcached/memcached:^1\.[0-9]+\.[0-9]+$||url:https://www.memcached.org/files/memcached-{V}.tar.gz|any|
 other|libevent|LIBEVENT_VERSION|gh:libevent/libevent:^release-[0-9.]+-stable$|s/^release-//;s/-stable$//|tag:release-{V}-stable|any|
 other|zstd|inc/compress.inc:ZSTD_VER|gh:facebook/zstd:^v1\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|any|
-other|OWASP CRS|MODSECURITY_OWASPVER|gh:coreruleset/coreruleset:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|major|NGINX_MODSECURITY=n default
+other|libmodsecurity|MODSECURITY_LIBVER|gh:owasp-modsecurity/ModSecurity:^v3\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|any|NGINX_MODSECURITY=n default
+other|ModSecurity-nginx|MODSECURITY_NGINXVER|gh:owasp-modsecurity/ModSecurity-nginx:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|any|NGINX_MODSECURITY=n default, bump with libmodsecurity
+other|OWASP CRS|MODSECURITY_OWASPVER|gh:coreruleset/coreruleset:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|minor|NGINX_MODSECURITY=n default, 4.25.x LTS (security fixes until Q3 2027)
 other|checksec|CHECKSEC_VERSION|gh:slimm609/checksec:^[0-9]+\.[0-9]+\.[0-9]+$||tag:{V}|any|3.x is a Go rewrite
 other|mold (EL8+)|MOLD_VERSION_EL8|gh:rui314/mold:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|any|NGX_LDMOLD=n default
 other|wget (EL8)|WGET_VERSION_EIGHT|gnu:wget||url:MIRROR/centminmodparts/wget/wget-{V}.tar.gz|any|new versions need mirror upload
