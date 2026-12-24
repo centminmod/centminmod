@@ -1359,6 +1359,7 @@ if [[ "$mysqlrootset" == [yY] ]]; then
     echo "or hit enter to continue"
     echo "mysql_upgrade -u root -p --verbose"
     mysql_upgrade -u root -p --verbose
+    mdb_upgrade_rc=$?
     echo "------------------------------------------------"
     echo "Installing MariaDB 10 plugins"
     echo "------------------------------------------------"
@@ -1390,6 +1391,7 @@ if [[ "$mysqlrootset" == [yY] ]]; then
 else
     echo "mysql_upgrade --verbose"
     mysql_upgrade --verbose
+    mdb_upgrade_rc=$?
     echo "------------------------------------------------"
     echo "Installing MariaDB 10 plugins"
     echo "------------------------------------------------"
@@ -1509,14 +1511,12 @@ echo
     # then whenever you run mariadb upgrade, you put all sites
     # on server into 503 maintenance mode first and once
     # updated, disable 503 maintenance mod after
-    if [[ "$MARIADB_UPDATEMAINTENANCE" = [yY] ]]; then
-        if [ -f /usr/bin/sitestatus ]; then
-            /usr/bin/sitestatus on
-        fi
-    fi
+    mariadb_upgrade_sites_on
 
 # remove mysqlreload cmd shortcut
 rm -rf /usr/bin/mysqlreload
+
+mariadb_upgrade_result 10.6 || return 1
 
 echo "------------------------------------------------"
 echo "MariaDB 10.6.x Upgrade completed"
