@@ -175,6 +175,7 @@ anubis_prompt_fix() {
   fi
   if anubis_prompt_fixed; then
     cecho "${ANUBIS_NGXCONF}: added the password prompt fix for auth_basic pages (previous file ${ANUBIS_NGXCONF}.bak-${DT})" $boldgreen
+    cecho "if a vhost already uses it, apply the fix with: nginx -t && nprestart" $boldyellow
   else
     cecho "${ANUBIS_NGXCONF}: could not add the password prompt fix for auth_basic pages, add these lines" $boldyellow
     cecho "at the top of its location @redirectToAnubis block, then: nginx -t && nprestart" $boldyellow

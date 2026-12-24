@@ -117,7 +117,7 @@ error_page 401 = @redirectToAnubis;
 
 nginx asks for an `auth_basic` password before it runs the Anubis check. So a visitor sees the password prompt first, and the challenge after the correct password. Bots see the prompt without solving a challenge, and are still stopped by the password.
 
-Don't combine `satisfy any;` with the Anubis check. nginx then accepts either one, so a visitor who passed Anubis no longer needs the password. Add `auth_request off;` to such a location.
+Don't combine `satisfy any;` with the Anubis check. nginx then lets a request in as soon as Anubis, the password or an `allow` line accepts it. Anubis accepts every client its policy doesn't challenge or deny, including plain `curl`, so the page opens without the password, and to addresses that your `deny` line should block. Add `auth_request off;` to such a location.
 
 ### Sites behind Cloudflare
 
@@ -192,6 +192,25 @@ systemctl restart anubis@centminmod
 Keep `DENY: 403` under `status_codes`. A deny status of 200 would let denied requests through nginx, so `install` changes a 2xx deny status back to 403. See the policy section of the [Anubis documentation](https://anubis.techaro.lol/docs/) for the rule format.
 
 Rules can match a request's path, user agent and headers. They can't match its method or query string, because Anubis only sees nginx's check request.
+
+### Rules that match a path
+
+Two mistakes here can open the site or lock visitors out:
+
+- **Start `path_regex` with `^`.** Anubis compares the pattern with the page's path and also with its own check address, `/.within.website/x/cmd/anubis/api/check`. A pattern of `/api/` matches that address on every request. As an `ALLOW` rule it lets every page through without a challenge, and as a `DENY` rule it blocks the whole site.
+- **Use only `ALLOW` and `DENY` for a path.** With a `CHALLENGE` rule, or a `WEIGH` rule that moves the path to another threshold, visitors solve the challenge and then get a "too many redirects" error. The challenge page has its own address, so passing it never counts for the path's rule.
+
+This rule lets `/api/` skip the challenge:
+
+```yaml
+  - name: my-api
+    path_regex: ^/api/
+    action: ALLOW
+```
+
+The first `ALLOW`, `DENY` or `CHALLENGE` rule that matches decides. Put your `ALLOW` rules below the bot imports, so crawlers those rules deny stay blocked.
+
+To challenge only some paths, put the `anubis_check.conf` include in those locations, as in [Step 2](#step-2-protect-a-vhost). The difficulty in `thresholds` applies to every path.
 
 ## Settings
 
@@ -282,6 +301,10 @@ Browsers only accept a Partitioned cookie when it is also Secure, and Anubis set
 systemctl restart anubis@centminmod
 ```
 Changing cookie settings renames the Anubis cookie, so every visitor passes the challenge once more.
+
+### Too many redirects after passing the challenge
+
+A policy rule challenges or weighs that path. See [Rules that match a path](#rules-that-match-a-path). If the page has a password, see the next entry.
 
 ### Password-protected pages redirect instead of asking for the password
 
