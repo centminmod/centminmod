@@ -1472,6 +1472,7 @@ if [[ "$mysqlrootset" == [yY] ]]; then
     echo "or hit enter to continue"
     echo "${ALIAS_MYSQL_UPGRADE} -u root -p --verbose"
     ${ALIAS_MYSQL_UPGRADE} -u root -p --verbose
+    mdb_upgrade_rc=$?
     echo "------------------------------------------------"
     echo "Installing MariaDB 11 plugins"
     echo "------------------------------------------------"
@@ -1503,6 +1504,7 @@ if [[ "$mysqlrootset" == [yY] ]]; then
 else
     echo "${ALIAS_MYSQL_UPGRADE} --verbose"
     ${ALIAS_MYSQL_UPGRADE} --verbose
+    mdb_upgrade_rc=$?
     echo "------------------------------------------------"
     echo "Installing MariaDB 11 plugins"
     echo "------------------------------------------------"
@@ -1608,11 +1610,7 @@ echo
     # then whenever you run mariadb upgrade, you put all sites
     # on server into 503 maintenance mode first and once
     # updated, disable 503 maintenance mod after
-    if [[ "$MARIADB_UPDATEMAINTENANCE" = [yY] ]]; then
-        if [ -f /usr/bin/sitestatus ]; then
-            /usr/bin/sitestatus on
-        fi
-    fi
+    mariadb_upgrade_sites_on
 }
 
 mariadbtotwelvethreeupgrade() {
@@ -1676,6 +1674,7 @@ mariadbtotwelvethreeupgrade() {
 
             # Final cleanup
             rm -rf /usr/bin/mysqlreload
+            mariadb_upgrade_result 12.3 || return 1
             echo "------------------------------------------------"
             echo "MariaDB 12.3.x Recovery completed"
             echo "------------------------------------------------"
@@ -1684,13 +1683,8 @@ mariadbtotwelvethreeupgrade() {
                 figlet -ckf standard "MariaDB 12.3.x Recovered"
             fi
 
-            if systemctl is-active --quiet mariadb; then
-                cecho "Recovery complete! MariaDB 12.3 is now running." $boldgreen
-                return 0
-            else
-                cecho "ERROR: Recovery failed. Check logs." $boldred
-                return 1
-            fi
+            cecho "Recovery complete! MariaDB 12.3 is now running." $boldgreen
+            return 0
         else
             cecho "Aborting. Please manually fix the repository configuration." $boldyellow
             exit 1
@@ -1839,6 +1833,8 @@ mariadb123_postinstall
 
 # remove mysqlreload cmd shortcut
 rm -rf /usr/bin/mysqlreload
+
+mariadb_upgrade_result 12.3 || return 1
 
 echo "------------------------------------------------"
 echo "MariaDB 12.3.x Upgrade completed"

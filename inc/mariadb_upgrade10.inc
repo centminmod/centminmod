@@ -334,6 +334,7 @@ if [[ "$mysqlrootset" == [yY] ]]; then
     echo "or hit enter to continue"
     echo "${ALIAS_MYSQL_UPGRADE} -u root -p"
     ${ALIAS_MYSQL_UPGRADE} -u root -p
+    mdb_upgrade_rc=$?
     echo "------------------------------------------------"
     echo "Installing MariaDB 10 plugins"
     echo "------------------------------------------------"
@@ -365,6 +366,7 @@ if [[ "$mysqlrootset" == [yY] ]]; then
 else
     echo "${ALIAS_MYSQL_UPGRADE}"
     ${ALIAS_MYSQL_UPGRADE}
+    mdb_upgrade_rc=$?
     echo "------------------------------------------------"
     echo "Installing MariaDB 10 plugins"
     echo "------------------------------------------------"
@@ -407,6 +409,8 @@ echo ""
 yum -q -y install perl-DBD-MySQL
 
 echo ""
+
+mariadb_upgrade_result 10.0 || return 1
 
 echo "------------------------------------------------"
 echo "MariaDB 10.x Upgrade completed"
