@@ -2224,18 +2224,18 @@
 # OWASP Core Rule Set version
 # Reference: https://github.com/coreruleset/coreruleset/releases
 # Git History: Added 2017-08-05 (10863ad9)
-#MODSECURITY_OWASPVER='4.31.0'
+#MODSECURITY_OWASPVER='4.32.0'
 
 # ModSecurity Library Version
 # libmodsecurity release tag, inc/mod_security.inc adds the 'v' prefix
 # Reference: https://github.com/owasp-modsecurity/ModSecurity/releases
-#MODSECURITY_LIBVER='3.0.18'
+#MODSECURITY_LIBVER='3.0.19'
 
 # ModSecurity-nginx Connector Version
-# Connector release tag, inc/mod_security.inc adds the 'v' prefix. v1.0.5 runs in the
+# Connector release tag, inc/mod_security.inc adds the 'v' prefix. v1.0.5+ runs in the
 # ACCESS phase, after limit_req/limit_conn; v1.0.4 and older hooked REWRITE/PREACCESS
 # Reference: https://github.com/owasp-modsecurity/ModSecurity-nginx/releases
-#MODSECURITY_NGINXVER='1.0.5'
+#MODSECURITY_NGINXVER='1.0.6'
 
 # Nginx TLS Fingerprint Module
 # SSL/TLS Handshake Fingerprinting Module Integration

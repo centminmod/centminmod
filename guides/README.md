@@ -10,7 +10,7 @@ Practical guides for common Centmin Mod configurations and workflows.
 |-------|----------|---------|---------|
 | [SSL Certificate Multi-Server Setup](ssl-letsencrypt-multi-server.md) | SSL & HTTPS | 2026-01-31 | 2026-01-31 |
 | [Nginx Docker Reverse Proxy](nginx-docker-reverse-proxy.md) | Nginx & Docker | 2026-01-31 | 2026-01-31 |
-| [Nginx Modules in 141.00beta01](nginx-141-modules.md) | Nginx | 2026-11-09 | 2026-12-19 |
+| [Nginx Modules in 141.00beta01](nginx-141-modules.md) | Nginx | 2026-11-09 | 2026-12-24 |
 | [AI Crawler Maps for Nginx](nginx-ai-crawlers.md) | Nginx & Bots | 2026-11-09 | 2026-11-09 |
 | [Anubis Bot Challenge for Nginx](nginx-anubis.md) | Nginx & Bots | 2026-11-09 | 2026-11-18 |
 | [MCP / SSE / LLM Reverse Proxy](nginx-mcp-proxy.md) | Nginx & AI | 2026-11-09 | 2026-11-09 |
