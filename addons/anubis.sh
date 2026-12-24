@@ -20,8 +20,9 @@ export SYSTEMD_PAGER=''
 #   /usr/local/nginx/conf/anubis_check.conf  auth_request lines, server {} or
 #                                            chosen locations
 # Existing files are never overwritten, so local edits survive a reinstall,
-# with two exceptions: a policy whose status_codes DENY is 2xx or missing gets
-# DENY: 403 (previous file kept as .bak-<date>), and an anubis.conf identical
+# with three exceptions: a policy whose status_codes DENY is 2xx or missing gets
+# DENY: 403, an anubis.conf without the auth_basic password prompt fix gets its
+# lines added (previous files kept as .bak-<date>), and an anubis.conf identical
 # to the shipped one gets the port from BIND in the env file.
 # nginx needs the auth_request module: NGINX_AUTHREQ='y' in
 # /etc/centminmod/custom_config.inc, then a centmin.sh menu 4 nginx rebuild.
@@ -78,6 +79,7 @@ fi
 ANUBIS_ENV="/etc/anubis/${ANUBIS_INSTANCE}.env"
 ANUBIS_POLICY="/etc/anubis/${ANUBIS_INSTANCE}.botPolicies.yaml"
 ANUBIS_SERVICE="anubis@${ANUBIS_INSTANCE}"
+ANUBIS_NGXCONF='/usr/local/nginx/conf/anubis.conf'
 SCRIPT_DIR=$(readlink -f "$(dirname "$0")")
 CM_INSTALLDIR=$(dirname "$SCRIPT_DIR")
 
@@ -146,6 +148,41 @@ anubis_policy_deny() {
   return 0
 }
 
+# error_page 401 also catches the 401 auth_basic sends to ask for a password, so
+# without these lines a password protected page redirects to Anubis instead of
+# showing its prompt. Same text as config/nginx/anubis.conf, so an unedited older
+# copy ends up identical to the shipped file
+ANUBIS_PROMPT_FIX='  # a 401 from auth_basic keeps its password prompt\n  recursive_error_pages off;\n  if ($sent_http_www_authenticate) { return 401; }'
+ANUBIS_REDIRECT_RE='^[[:space:]]*location[[:space:]][[:space:]]*@redirectToAnubis[[:space:]]*{[[:space:]]*$'
+
+anubis_redirect_block() {
+  # active lines of the @redirectToAnubis location in the live anubis.conf,
+  # also when a hand edit changed its layout
+  sed -n "/^[[:space:]]*location[[:space:]]*@redirectToAnubis/,/^[[:space:]]*}[[:space:]]*\$/p" "$ANUBIS_NGXCONF" | grep -v '^[[:space:]]*#'
+}
+
+anubis_prompt_fixed() {
+  anubis_redirect_block | grep -qE '^[[:space:]]*if[[:space:]]*\([[:space:]]*\$sent_http_www_authenticate[[:space:]]*\)'
+}
+
+anubis_prompt_fix() {
+  # add the fix to an existing anubis.conf and keep every other line
+  [ -f "$ANUBIS_NGXCONF" ] || return 0
+  anubis_prompt_fixed && return 0
+  # only where the lines can go in without a duplicate directive
+  if [[ "$(grep -c "$ANUBIS_REDIRECT_RE" "$ANUBIS_NGXCONF")" = '1' ]] && ! anubis_redirect_block | grep -q 'recursive_error_pages'; then
+    \cp -pf "$ANUBIS_NGXCONF" "${ANUBIS_NGXCONF}.bak-${DT}" && sed -i "/${ANUBIS_REDIRECT_RE}/a\\${ANUBIS_PROMPT_FIX}" "$ANUBIS_NGXCONF"
+  fi
+  if anubis_prompt_fixed; then
+    cecho "${ANUBIS_NGXCONF}: added the password prompt fix for auth_basic pages (previous file ${ANUBIS_NGXCONF}.bak-${DT})" $boldgreen
+  else
+    cecho "${ANUBIS_NGXCONF}: could not add the password prompt fix for auth_basic pages, add these lines" $boldyellow
+    cecho "at the top of its location @redirectToAnubis block, then: nginx -t && nprestart" $boldyellow
+    echo -e "$ANUBIS_PROMPT_FIX"
+  fi
+  return 0
+}
+
 anubis_nginx_check() {
   # 0 when the running nginx binary has the auth_request module
   if nginx -V 2>&1 | grep -q -- '--with-http_auth_request_module'; then
@@ -180,6 +217,8 @@ anubis_vhost_includes() {
 anubis_install() {
   anubis_precheck || return 1
   echo
+  # before the RPM steps, so a failed download can't skip it
+  anubis_prompt_fix
   cecho "Install Anubis ${ANUBIS_VER} (${ANUBIS_RPM})" $boldyellow
   mkdir -p "${DIR_TMP}/anubis"
   local rpmfile="${DIR_TMP}/anubis/${ANUBIS_RPM}"
@@ -282,6 +321,9 @@ anubis_install() {
   echo "  include /usr/local/nginx/conf/anubis.conf;"
   echo "  include /usr/local/nginx/conf/anubis_check.conf;"
   echo "then: nginx -t && nprestart"
+  if [ -f "${ANUBIS_NGXCONF}.bak-${DT}" ] && anubis_prompt_fixed; then
+    cecho "${ANUBIS_NGXCONF} was changed: if a vhost already uses it, run nginx -t && nprestart" $boldyellow
+  fi
   echo "HTTPS vhosts only unless COOKIE_SECURE=false and COOKIE_PARTITIONED=false are set in ${ANUBIS_ENV}, see /usr/local/nginx/conf/anubis.conf"
   return 0
 }
@@ -322,6 +364,11 @@ anubis_status() {
     echo "$vhosts" | sed -e 's|^|  |'
   else
     echo "no nginx config file includes anubis*.conf"
+  fi
+  if [ -f "$ANUBIS_NGXCONF" ] && ! anubis_prompt_fixed; then
+    echo
+    cecho "${ANUBIS_NGXCONF} lacks the password prompt fix: auth_basic pages behind Anubis" $boldyellow
+    cecho "redirect instead of asking for the password. To add it: $0 install" $boldyellow
   fi
   return 0
 }

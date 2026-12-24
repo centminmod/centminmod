@@ -64,8 +64,9 @@ This installs or upgrades the RPM, writes the config files below, enables and st
 | `/usr/local/nginx/conf/anubis.conf` | nginx helper locations: the challenge pages and the redirect |
 | `/usr/local/nginx/conf/anubis_check.conf` | The `auth_request` check lines |
 
-Existing files are left unchanged, so your edits survive a reinstall or upgrade, with two exceptions:
+Existing files are left unchanged, so your edits survive a reinstall or upgrade, with three exceptions:
 - A policy file whose `status_codes` `DENY` is a 2xx code, or missing, gets `DENY: 403`. The previous file is kept as `centminmod.botPolicies.yaml.bak-<date>`.
+- An `anubis.conf` from before the [password prompt fix](#password-protected-pages-redirect-instead-of-asking-for-the-password) gets its lines added. Your other edits stay, and the previous file is kept as `anubis.conf.bak-<date>`. Run `nginx -t && nprestart` afterwards.
 - An `anubis.conf` still identical to the shipped copy is rewritten with Anubis's port when that is not the default 8923.
 
 The deny status is changed because nginx's `auth_request` treats any 2xx answer as a pass. The upstream default policy answers denied requests with 200, which nginx would let through.
@@ -111,6 +112,12 @@ A location with its own `error_page` lines does not inherit the redirect from `a
 ```nginx
 error_page 401 = @redirectToAnubis;
 ```
+
+### Password-protected pages
+
+nginx asks for an `auth_basic` password before it runs the Anubis check. So a visitor sees the password prompt first, and the challenge after the correct password. Bots see the prompt without solving a challenge, and are still stopped by the password.
+
+Don't combine `satisfy any;` with the Anubis check. nginx then accepts either one, so a visitor who passed Anubis no longer needs the password. Add `auth_request off;` to such a location.
 
 ### Sites behind Cloudflare
 
@@ -172,6 +179,7 @@ Check everything at once:
 - that the check endpoint answers
 - whether nginx has auth_request
 - which nginx config files include the Anubis files
+- a warning when `anubis.conf` lacks the password prompt fix
 
 ## Changing the Policy
 
@@ -274,6 +282,26 @@ Browsers only accept a Partitioned cookie when it is also Secure, and Anubis set
 systemctl restart anubis@centminmod
 ```
 Changing cookie settings renames the Anubis cookie, so every visitor passes the challenge once more.
+
+### Password-protected pages redirect instead of asking for the password
+
+The browser reports too many redirects, or `wp-login.php` returns 503. An older `anubis.conf` also sent the 401 of an `auth_basic` page to the challenge, so the password prompt never showed. Add the fix and apply it:
+
+```bash
+cmupdate
+/usr/local/src/centminmod/addons/anubis.sh install
+nginx -t && nprestart
+```
+
+`install` also restarts Anubis. To change only the nginx file, add these lines at the top of the `location @redirectToAnubis` block in `/usr/local/nginx/conf/anubis.conf` instead:
+
+```nginx
+  # a 401 from auth_basic keeps its password prompt
+  recursive_error_pages off;
+  if ($sent_http_www_authenticate) { return 401; }
+```
+
+With the fix in place, a first visit to `wp-login.php` can still get a single 503 if the password is sent within about two seconds, for example from a `https://user:password@` link. The challenge adds a request, and menu 22 vhosts limit how fast `wp-login.php` can be requested. Reload the page.
 
 ### Feeds or APIs get the challenge behind Cloudflare
 
