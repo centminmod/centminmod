@@ -1406,15 +1406,24 @@ if [[ "$(echo $?)" != '0' ]]; then
     echo "journalctl -xn"
     journalctl -xn
     echo
-    echo "tail -50 /var/log/mysqld.log"
-    tail -50 /var/log/mysqld.log
+    # MariaDB logs to the systemd journal unless log-error is set in /etc/my.cnf
+    mdb_errlog=$(sed -n 's|^log[-_]error[[:space:]]*=[[:space:]]*||p' /etc/my.cnf | tail -1)
+    if [ -f "$mdb_errlog" ]; then
+        echo "tail -50 $mdb_errlog"
+        mdb_startlog=$(tail -50 "$mdb_errlog")
+    else
+        echo "journalctl -u mariadb -n 50"
+        mdb_startlog=$(journalctl -u mariadb -n 50 --no-pager -o cat)
+    fi
+    echo "$mdb_startlog"
     echo
     echo "possible errors / warnings"
-    tail -50 /var/log/mysqld.log | grep -E -v 'Dumping|dump' | grep -E --color '\[ERROR\]|\[Warning\]'
+    echo "$mdb_startlog" | grep -E -v 'Dumping|dump' | grep -E --color '\[ERROR\]|\[Warning\]'
     echo
     echo "possible unknown or incompatible /etc/my.cnf set options below"
     echo "maybe need to comment out or remove these in /etc/my.cnf"
-    UNKNOWNOPT=$(tail -50 /var/log/mysqld.log | grep -E -v 'Dumping|dump' | grep -E --color '\[ERROR\]|\[Warning\]' | grep 'unknown option' | awk '{print $8}' | uniq | sed -e "s|'--||g" -e "s|'||g")
+    # [ERROR] /usr/sbin/mariadbd: unknown option '--name' or unknown variable 'name=value'
+    UNKNOWNOPT=$(echo "$mdb_startlog" | sed -nE "s/.*\[ERROR\].* unknown (option|variable) '(--)?([A-Za-z0-9_-]+).*/\3/p" | sort -u)
     for u in $UNKNOWNOPT; do
         echo "$u"
     done
@@ -1423,10 +1432,10 @@ if [[ "$(echo $?)" != '0' ]]; then
     \cp -af /etc/my.cnf /etc/my.cnf-b4autocommenting
     for u in $UNKNOWNOPT; do
         echo "auto comment out $u in /etc/my.cnf"
-        sed -i "s|^${u}|#${u}|g" /etc/my.cnf
+        sed -i -E "s~^[[:space:]]*${u}[[:space:]]*([=#].*)?\$~#&~" /etc/my.cnf
     done
     # Auto-fix ibdata1 size mismatch error
-    IBDATA_ERROR=$(tail -50 /var/log/mysqld.log | grep 'different size.*innodb_data_file_path')
+    IBDATA_ERROR=$(echo "$mdb_startlog" | grep 'different size.*innodb_data_file_path')
     if [[ -n "$IBDATA_ERROR" && -f /var/lib/mysql/ibdata1 ]]; then
         echo "detected ibdata1 size mismatch error"
         IBDATA_SIZE=$(stat -c%s /var/lib/mysql/ibdata1 2>/dev/null)
