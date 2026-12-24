@@ -1144,11 +1144,6 @@ echo ""
     cecho "  for MariaDB 10.5.x my.cnf compatibility " $boldyellow
     echo "*************************************************"
 
-# unalias cp
-if [ -f /etc/my.cnf.rpmorig ]; then
-\cp -f /etc/my.cnf.rpmsave /etc/my.cnf
-fi
-
     if command -v figlet >/dev/null 2>&1; then
         figlet -ckf standard "MariaDB 10.5.x /etc/my.cnf Adjustments"
     fi
@@ -1460,6 +1455,11 @@ mariadbtenfourtotenfiveupgrade() {
                 echo "exclude=MariaDB-Galera-server" >> /etc/yum.repos.d/mariadb.repo
             fi
 
+            # an earlier failed upgrade can have left my.cnf moved aside
+            if [[ ! -f /etc/my.cnf && -f /etc/my.cnf.rpmsave ]]; then
+                \cp -af /etc/my.cnf.rpmsave /etc/my.cnf
+            fi
+
             # Restore ib_logfile backups if they exist
             local datadir=$(grep "^datadir" /etc/my.cnf 2>/dev/null | awk -F= '{print $2}' | tr -d ' ')
             datadir="${datadir:-/var/lib/mysql}"
@@ -1549,6 +1549,10 @@ mv ib_logfile0 ib_logfile0.bak
 mv ib_logfile1 ib_logfile1.bak
 echo
 
+if [ -f /etc/my.cnf ]; then
+\cp -af /etc/my.cnf /etc/my.cnf-original_before_mariadb105upgrade
+fi
+
 #if [[ "$CENTOS_TEN" -eq '10' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
 #    remove_mariadb_ten_eleven_native_module
 if [[ "$CENTOS_EIGHT" -eq '8' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
@@ -1558,6 +1562,10 @@ else
     OLDGALERA=`rpm -qa | grep galera | awk '/galera/'`
     rpm -e $OLDMARIADBSERVER
     rpm -e $OLDGALERA
+fi
+# removing the package that owns my.cnf moves it aside, put it back
+if [[ ! -f /etc/my.cnf && -f /etc/my.cnf-original_before_mariadb105upgrade ]]; then
+\cp -af /etc/my.cnf-original_before_mariadb105upgrade /etc/my.cnf
 fi
 
 # MariaDB 10.5 client package includes mytop
@@ -1591,10 +1599,6 @@ fi # CENTALTREPO_DISABLE
 # exclude MariaDB Galera Server
 if [[ -z "$(grep 'exclude=MariaDB-Galera-server' /etc/yum.repos.d/mariadb.repo)" ]]; then
 echo "exclude=MariaDB-Galera-server" >> /etc/yum.repos.d/mariadb.repo
-fi
-
-if [ -f /etc/my.cnf ]; then
-cp /etc/my.cnf /etc/my.cnf-original_before_mariadb105upgrade
 fi
 
 echo ""
