@@ -1,3 +1,5 @@
+. "${SCRIPT_DIR}/inc/site_install.inc"
+
 nginx_auditd_sync() {
   # if tools/auditd.sh is setup for auditd services
   # then ensure everytime a new nginx vhost is added
@@ -421,6 +423,8 @@ EVS
 fi
 
 cd /usr/local/nginx/conf/ssl/${vhostname}
+# not a fixed name in /tmp: two runs at the same time would mix their certificates
+ssl_tmp=$(mktemp -d "${TMPDIR:-/tmp}/sslvhost.XXXXXX") || return 1
 
 cecho "---------------------------------------------------------------" $boldyellow
 cecho "Generating self signed SSL certificate..." $boldgreen
@@ -445,7 +449,7 @@ fi
 
 if [[ "$SELFSIGNEDSSL_ECDSA" = [yY] ]]; then
   # self-signed ssl cert with SANs for ECDSA
-cat > /tmp/reqecc.cnf <<EOF
+cat > "$ssl_tmp/reqecc.cnf" <<EOF
 [req]
 default_bits       = 2048
 distinguished_name = req_distinguished_name
@@ -467,7 +471,7 @@ DNS.1 = ${vhostname}
 DNS.2 = www.${vhostname}
 EOF
 
-cat > /tmp/v3extecc.cnf <<EOF
+cat > "$ssl_tmp/v3extecc.cnf" <<EOF
 authorityKeyIdentifier=keyid,issuer
 basicConstraints=CA:FALSE
 keyUsage = digitalSignature, nonRepudiation
@@ -479,15 +483,13 @@ DNS.2 = www.${vhostname}
 EOF
 
   openssl ecparam -out ${vhostname}.key -name prime256v1 -genkey
-  openssl req -new -sha256 -key ${vhostname}.key -nodes -out ${vhostname}.csr -config /tmp/reqecc.cnf
-  openssl x509 -req -days 36500 -sha256 -in ${vhostname}.csr -signkey ${vhostname}.key -out ${vhostname}.crt -extfile /tmp/v3extecc.cnf
+  openssl req -new -sha256 -key ${vhostname}.key -nodes -out ${vhostname}.csr -config "$ssl_tmp/reqecc.cnf"
+  openssl x509 -req -days 36500 -sha256 -in ${vhostname}.csr -signkey ${vhostname}.key -out ${vhostname}.crt -extfile "$ssl_tmp/v3extecc.cnf"
   openssl x509 -noout -text < ${vhostname}.crt
 
-  rm -f /tmp/reqecc.cnf
-  rm -f /tmp/v3extecc.cnf
 else
   # self-signed ssl cert with SANs
-cat > /tmp/req.cnf <<EOF
+cat > "$ssl_tmp/req.cnf" <<EOF
 [req]
 default_bits       = 2048
 distinguished_name = req_distinguished_name
@@ -509,7 +511,7 @@ DNS.1 = ${vhostname}
 DNS.2 = www.${vhostname}
 EOF
 
-cat > /tmp/v3ext.cnf <<EOF
+cat > "$ssl_tmp/v3ext.cnf" <<EOF
 authorityKeyIdentifier=keyid,issuer
 basicConstraints=CA:FALSE
 keyUsage = digitalSignature, nonRepudiation, keyEncipherment, dataEncipherment
@@ -520,21 +522,18 @@ DNS.1 = ${vhostname}
 DNS.2 = www.${vhostname}
 EOF
   echo
-  cat /tmp/req.cnf
+  cat "$ssl_tmp/req.cnf"
   echo
-  cat /tmp/v3ext.cnf
+  cat "$ssl_tmp/v3ext.cnf"
   echo
-  openssl req -new -newkey rsa:2048 -sha256 -nodes -out ${vhostname}.csr -keyout ${vhostname}.key -config /tmp/req.cnf
+  openssl req -new -newkey rsa:2048 -sha256 -nodes -out ${vhostname}.csr -keyout ${vhostname}.key -config "$ssl_tmp/req.cnf"
   # openssl req -new -newkey rsa:2048 -sha256 -nodes -out ${vhostname}.csr -keyout ${vhostname}.key -subj "/C=${SELFSIGNEDSSL_C}/ST=${SELFSIGNEDSSL_ST}/L=${SELFSIGNEDSSL_L}/O=${vhostname}/OU=${vhostname}/CN=${vhostname}"
   openssl req -noout -text -in ${vhostname}.csr | grep DNS
-  openssl x509 -req -days 36500 -sha256 -in ${vhostname}.csr -signkey ${vhostname}.key -out ${vhostname}.crt -extfile /tmp/v3ext.cnf
-  # openssl req -x509 -nodes -days 36500 -sha256 -newkey rsa:2048 -keyout ${vhostname}.key -out ${vhostname}.crt -config /tmp/req.cnf
+  openssl x509 -req -days 36500 -sha256 -in ${vhostname}.csr -signkey ${vhostname}.key -out ${vhostname}.crt -extfile "$ssl_tmp/v3ext.cnf"
+  # openssl req -x509 -nodes -days 36500 -sha256 -newkey rsa:2048 -keyout ${vhostname}.key -out ${vhostname}.crt -config "$ssl_tmp/req.cnf"
   
-  rm -f /tmp/req.cnf
-  rm -f /tmp/v3ext.cnf
 fi
-
-
+rm -rf "$ssl_tmp"
 
 if [[ ! -f "$(find /usr/local/nginx/conf/ssl -type f -name "dhparam.pem" | head -n1)" ]]; then
   echo
@@ -646,16 +645,14 @@ info_notice
 
 read -ep "Enter vhost domain name to add (without www. prefix): " vhostname
 
-   # if checkidn_vhost = 0 then internationalized domain name
+   # for an internationalized domain name
    if [ ! -f /usr/bin/idn ]; then
      yum -q -y install libidn libidn-devel
    fi
-   checkidn_vhost=$(echo $vhostname | idn | grep '^xn--' >/dev/null 2>&1; echo $?)
-   if [[ "$checkidn_vhost" = '0' ]]; then
-     vhostname=$(echo $vhostname | idn)
-   fi
 
-if [ -d "/home/nginx/domains/$vhostname" ]; then
+# every other reason to stop is shown after the last question, so that answers fed to this menu
+# never reach the main menu
+if site_install_name && [ -d "/home/nginx/domains/$vhostname" ]; then
   echo ""
   cecho "-------------------------------------------------------------" $boldyellow
   cecho "vhost for $vhostname already exists" $boldwhite
@@ -664,6 +661,7 @@ if [ -d "/home/nginx/domains/$vhostname" ]; then
   cecho "centminmod.com/nginx_domain_dns_setup.html#deletevhost" $boldwhite
   cecho "-------------------------------------------------------------" $boldyellow
   echo ""
+  site_install_unfinished
   exit 1
 fi
 
@@ -671,7 +669,7 @@ fi
 # your server main hostname setup in server_name within main hostname
 # nginx vhost at /usr/local/nginx/conf/conf.d/virtual.conf
 if [ -f /usr/local/nginx/conf/conf.d/virtual.conf ]; then
-  CHECK_MAINHOSTNAME=$(awk '/server_name/ {print $2}' /usr/local/nginx/conf/conf.d/virtual.conf | sed -e 's|;||')
+  CHECK_MAINHOSTNAME=$(awk '/server_name/ {print tolower($2)}' /usr/local/nginx/conf/conf.d/virtual.conf | sed -e 's|;||')
   if [[ "${CHECK_MAINHOSTNAME}" = "${vhostname}" ]]; then
     echo
     echo " Error: $vhostname is already setup for server main hostname"
@@ -750,7 +748,8 @@ if [[ "$vhostssl" = 'invalidopt' ]]; then
   echo
   echo "error: you entered invalid option = $vhostssl_opt"
   echo "aborting run..."
-  exit 1
+  INSTALL_SITE=invalid
+  exit 2
 fi
 
 if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
@@ -766,7 +765,7 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
   # echo
 
   if [[ "$autogenpass" = [yY] ]]; then
-    ftppass=$(pwgen -1cnys 21)
+    ftppass=$(site_install_ftppass 21)
   else
     read -ep "Create FTP password for $ftpuser (enter password): " ftppass
   
@@ -780,11 +779,13 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
       echo "!! do not use short passwords !! "
       echo "!! do not use simplistic passwords !! "
       echo
-      read -ep "re-enter FTP password for $ftpuser (enter password): " ftppass
+      read -ep "re-enter FTP password for $ftpuser (enter password): " ftppass || [[ -n "$ftppass" ]] || site_install_no_input
       CHECKPASSWD="$(cracklib-check <<<"$ftppass")"
       okay="$(awk -F': ' '{ print $2}' <<<"$CHECKPASSWD")"
     done
   fi # autogenpass
+  # stop before a password is shown
+  site_install_refuse
   echo
   echo "FTP username you entered: $ftpuser"
   if [[ "$autogenpass" = [yY] ]]; then
@@ -796,7 +797,8 @@ fi
 
 echo ""
 
-if [ ! -d "/home/nginx/domains/$vhostname" ]; then
+site_install_begin
+if [ "$INSTALL_BUILT" = y ]; then
 
 # Checking Permissions, making directories, example index.html
 umask 027
@@ -804,8 +806,7 @@ mkdir -p /home/nginx/domains/$vhostname/{public,private,log,backup}
 ngx_logformats
 
 if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
-  ( echo "${ftppass}" ; echo "${ftppass}" ) | pure-pw useradd "$ftpuser" -u $PUREUSER -g $PUREGROUP -d "/home/nginx/domains/$vhostname"
-  pure-pw mkdb
+  site_install_ftp
 fi
 
 cat > "/home/nginx/domains/$vhostname/public/index.html" <<END
@@ -1463,10 +1464,15 @@ if [ -f "${SCRIPT_DIR}/tools/autoprotect.sh" ]; then
   "${SCRIPT_DIR}/tools/autoprotect.sh"
 fi
 
-cmservice nginx reload
+INSTALL_SITE=ok
+if site_install_nginx_test; then
+  echo
+  cmservice nginx reload || INSTALL_SITE=failed
+else
+  INSTALL_SITE=failed
+fi
 echo
-nginx -t
-echo
+site_install_check "$vhostssl"
 
 # check if Centmin Mod fail2ban implementation is running
 # if running, restart fail2ban on new nginx vhost creation
@@ -1481,14 +1487,14 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
   cmservice pure-ftpd restart
 fi
 
-if [[ "$LETSENCRYPT_DETECT" = [yY] ]]; then
+if [[ "$LETSENCRYPT_DETECT" = [yY] && "$INSTALL_SITE" = ok ]]; then
   if [ -f "${SCRIPT_DIR}/addons/acmetool.sh" ] && [[ "$vhostssl" = 'le' ]]; then
     echo
     cecho "-------------------------------------------------------------" $boldyellow
     echo "ok: ${SCRIPT_DIR}/addons/acmetool.sh"
     chmod +x "${SCRIPT_DIR}/addons/acmetool.sh"
     echo ""${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname""
-    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname"
+    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" && INSTALL_TLS=ok
     cecho "-------------------------------------------------------------" $boldyellow
     echo
   elif [ -f "${SCRIPT_DIR}/addons/acmetool.sh" ] && [[ "$vhostssl" = 'led' ]]; then
@@ -1497,7 +1503,7 @@ if [[ "$LETSENCRYPT_DETECT" = [yY] ]]; then
     echo "ok: ${SCRIPT_DIR}/addons/acmetool.sh"
     chmod +x "${SCRIPT_DIR}/addons/acmetool.sh"
     echo ""${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" d"
-    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" d
+    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" d && INSTALL_TLS=ok
     cecho "-------------------------------------------------------------" $boldyellow
     echo
   elif [ -f "${SCRIPT_DIR}/addons/acmetool.sh" ] && [[ "$vhostssl" = 'lelive' ]]; then
@@ -1506,7 +1512,7 @@ if [[ "$LETSENCRYPT_DETECT" = [yY] ]]; then
     echo "ok: ${SCRIPT_DIR}/addons/acmetool.sh"
     chmod +x "${SCRIPT_DIR}/addons/acmetool.sh"
     echo ""${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" live"
-    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" live
+    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" live && INSTALL_TLS=ok
     cecho "-------------------------------------------------------------" $boldyellow
     echo
   elif [ -f "${SCRIPT_DIR}/addons/acmetool.sh" ] && [[ "$vhostssl" = 'lelived' ]]; then
@@ -1515,7 +1521,7 @@ if [[ "$LETSENCRYPT_DETECT" = [yY] ]]; then
     echo "ok: ${SCRIPT_DIR}/addons/acmetool.sh"
     chmod +x "${SCRIPT_DIR}/addons/acmetool.sh"
     echo ""${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" lived"
-    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" lived
+    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" lived && INSTALL_TLS=ok
     cecho "-------------------------------------------------------------" $boldyellow
     echo
   fi
@@ -1530,7 +1536,9 @@ fi
 # nginx_deprecate_httptwo_param_fix
 
 echo 
-if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
+if [[ "$PUREFTPD_DISABLED" = [nN] && "$INSTALL_FTP" != ok ]]; then
+  site_install_ftp_failed
+elif [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
 cecho "-------------------------------------------------------------" $boldyellow
   if [[ "$DEMO_MODE" = [yY] ]]; then
     echo "FTP hostname : xxx.xxx.xxx.xxx"
@@ -1544,14 +1552,22 @@ echo "FTP username created for $vhostname : $ftpuser"
 echo "FTP password created for $vhostname : $ftppass"
 fi
 cecho "-------------------------------------------------------------" $boldyellow
-cecho "vhost for $vhostname created successfully" $boldwhite
+if [[ "$INSTALL_SITE" = ok ]]; then
+  cecho "vhost for $vhostname created successfully" $boldwhite
+else
+  cecho "vhost for $vhostname FAILED, see the messages above" $boldyellow
+fi
 nginx_auditd_sync
 echo
 cecho "domain: http://$vhostname" $boldyellow
 cecho "vhost conf file for $vhostname created: /usr/local/nginx/conf/conf.d/$vhostname.conf" $boldwhite
 if [[ "$NGINX_VHOSTSSL" = [yY] && "$vhostssl" = [yY] ]] || [[ "$NGINX_VHOSTSSL" = [yY] && "$vhostssl" = 'le' ]] || [[ "$NGINX_VHOSTSSL" = [yY] && "$vhostssl" = 'led' ]] || [[ "$NGINX_VHOSTSSL" = [yY] && "$vhostssl" = 'lelive' ]] || [[ "$NGINX_VHOSTSSL" = [yY] && "$vhostssl" = 'lelived' ]]; then
   echo
-  cecho "vhost ssl for $vhostname created successfully" $boldwhite
+  if [[ "$INSTALL_TLS" = ok ]]; then
+    cecho "vhost ssl for $vhostname created successfully" $boldwhite
+  else
+    site_install_tls_failed "$vhostssl" "${SCRIPT_DIR}/addons/acmetool.sh"
+  fi
   echo
   cecho "domain: https://$vhostname" $boldyellow
   cecho "vhost ssl conf file for $vhostname created: /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" $boldwhite
@@ -1602,7 +1618,7 @@ echo
 cecho " if grep -lE '^[^#]*(/home/nginx/domains/|/usr/local/nginx/conf/(ssl|wpincludes)/)${vhostname//./[.]}([^A-Za-z0-9._-]|\$)' /usr/local/nginx/conf/conf.d/*.conf /usr/local/nginx/conf/ssl/*/*.crt.key.conf 2>/dev/null | grep -vE '/${vhostname//./[.]}(/[^/]*|([.]ssl)?[.]conf)\$'; then" $boldwhite
 cecho " echo 'Nothing was removed. The nginx config files above still use files of ${vhostname}'" $boldwhite
 cecho " else" $boldwhite
-if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
+if [[ "$PUREFTPD_DISABLED" = [nN] && "$INSTALL_FTP" != nouser ]]; then
 cecho "pure-pw userdel $ftpuser" $boldwhite
 fi
 cecho " rm -rf /usr/local/nginx/conf/conf.d/$vhostname.conf" $boldwhite
@@ -1620,12 +1636,16 @@ cecho " rm -rf /usr/local/nginx/conf/pre-staticfiles-local-${vhostname}.conf" $b
 cecho " nginx -t && service nginx restart" $boldwhite
 cecho " fi" $boldwhite
 cecho "-------------------------------------------------------------" $boldyellow
-cecho "vhost for $vhostname setup successfully" $boldwhite
+if [[ "$INSTALL_SITE" = ok ]]; then
+  cecho "vhost for $vhostname setup successfully" $boldwhite
+else
+  cecho "vhost for $vhostname setup FAILED" $boldyellow
+fi
 cecho "$vhostname setup info log saved at: " $boldwhite
 cecho ""${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_nginx_addvhost.log"" $boldwhite
 cecho "-------------------------------------------------------------" $boldyellow
 echo ""
-} | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_nginx_addvhost-remove-cmds-${vhostname}.log"
+} | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_nginx_addvhost-remove-cmds-${vhostname}.log" || INSTALL_LOG=failed
 
   # control variables after vhost creation
   # whether cloudflare.conf include file is uncommented (enabled) or commented out (disabled)
@@ -1650,10 +1670,11 @@ echo ""
   fi
   # nginx was reloaded before the include changes above: reload so they apply now
   if [[ "$VHOSTCTRL_CLOUDFLAREINC" = [yY] || "$VHOSTCTRL_AUTOPROTECTINC" = [nN] ]]; then
-    if nginx -t >/dev/null 2>&1; then
-      cmservice nginx reload >/dev/null 2>&1
+    if site_install_nginx_test >/dev/null; then
+      cmservice nginx reload >/dev/null 2>&1 || INSTALL_SITE=failed
     else
       cecho "nginx -t failed after the VHOSTCTRL include changes, nginx not reloaded" $boldyellow
+      INSTALL_SITE=failed
     fi
   fi
 

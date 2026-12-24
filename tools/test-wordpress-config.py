@@ -842,7 +842,7 @@ def check_cache_enabler():
         if expected:
             assert result.returncode == 0 and result.stdout == "CMWP_CACHE=" + expected + "\n", (cache, result.stdout, result.stderr)
         else:
-            assert result.returncode == 1 and "CMWP_CACHE='" + cache + "' is not" in result.stdout, (cache, result.stdout)
+            assert result.returncode == 2 and "CMWP_CACHE='" + cache + "' is not" in result.stdout, (cache, result.stdout)
             assert "CMWP_CACHE=" + cache + "\n" not in result.stdout, cache
     choose = re.search(r'^  case "\$CMWP_CACHE" in\n.*?^  esac\n', source, re.M | re.S).group(0)
     for cache, expected in (("cacheenabler", "n n"), ("cacheenabler-legacy", "n y")):

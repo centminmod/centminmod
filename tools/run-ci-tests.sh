@@ -76,8 +76,13 @@ run_check() {
 cd "$REPO_ROOT" || exit 1
 
 # 1. Bash syntax check across all primary scripts and modules.
+# One file per bash -n: with more than one it checks only the first.
 bash_syntax_check() {
-  bash -n centmin.sh centmin-cli.sh inc/*.inc tools/*.sh addons/*.sh datamanagement/*.sh
+  local f rc=0
+  for f in centmin.sh centmin-cli.sh inc/*.inc tools/*.sh addons/*.sh datamanagement/*.sh; do
+    bash -n "$f" || { echo "syntax error: $f"; rc=1; }
+  done
+  return "$rc"
 }
 run_check "bash -n (core, inc, tools, addons, datamanagement)" bash_syntax_check
 
@@ -91,6 +96,7 @@ run_check "tools/test-gcc-toolset15.sh" bash tools/test-gcc-toolset15.sh
 run_check "tools/test-nginx-dependency-gcc15.sh" bash tools/test-nginx-dependency-gcc15.sh
 run_check "tools/test-openssl-modern.sh" bash tools/test-openssl-modern.sh
 run_check "tools/test-wordpress-config.sh" bash tools/test-wordpress-config.sh
+run_check "tools/test-site-installers.py" python3 tools/test-site-installers.py
 
 # 4. Linux / GNU coreutils isolated tests.
 if [[ "$PORTABLE" -eq 0 && "$(uname -s)" = "Linux" ]]; then

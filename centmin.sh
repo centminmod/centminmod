@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='670'
+SCRIPT_INCREMENTVER='671'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -4297,6 +4297,12 @@ else
             cecho "--------------------------------------------------------" $boldyellow
         
             read -ep "Enter option [ 1 - 24 ] " option
+            # without this the menu repeats for ever once standard input has ended
+            if [[ "$?" -ne '0' && -z "$option" ]]; then
+                echo
+                echo "Error: no more input, leaving the menu"
+                exit 1
+            fi
             cecho "--------------------------------------------------------" $boldyellow
         
         #########################################################
@@ -4452,8 +4458,9 @@ fi
         CM_MENUOPT=2
         centminlog
         {
-        funct_nginxaddvhost
+        site_install_run funct_nginxaddvhost
         } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_nginx_addvhost.log"
+        site_install_status "${PIPESTATUS[@]}"
         
         ;;
         3|nsdsetup)
@@ -4885,8 +4892,9 @@ fi
         CM_MENUOPT=22
         centminlog
         {
-        wpacctsetup
+        site_install_run wpacctsetup
         } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost.log"
+        site_install_status "${PIPESTATUS[@]}"
         
         ;;        
         23|cmupdatemenu)
@@ -4939,7 +4947,10 @@ fi
         ;;
         addvhost)
         
-        funct_nginxaddvhost
+        # Ctrl+C ends a direct run by the signal itself, so that a script that adds sites stops too
+        trap - INT
+        site_install_run funct_nginxaddvhost
+        exit $?
         
         ;;
         nsdsetup)

@@ -1,3 +1,5 @@
+. "${SCRIPT_DIR}/inc/site_install.inc"
+
 wp_php_config_backends() {
   # Inspect complete directives, including inline blocks, without matching tuning.
   # ponytail: extra includes are unverifiable; expand them only if needed later.
@@ -157,14 +159,14 @@ wp_ask_fail() {
   wp_noninteractive || return 0
   echo "Error: $1"
   echo "aborting WordPress vhost creation"
-  exit 1
+  INSTALL_SITE=invalid
+  exit 2
 }
 
 # check the answers before menu 22 changes anything
 wp_noninteractive_check() {
   local v err=()
   [[ -n "$CMWP_DOMAIN" && "$CMWP_DOMAIN" != *[[:space:]/]* ]] || err+=("CMWP_DOMAIN='$CMWP_DOMAIN' is not a domain name")
-  [[ ! -d "/home/nginx/domains/$CMWP_DOMAIN" ]] || err+=("/home/nginx/domains/$CMWP_DOMAIN already exists")
   [[ -n "$CMWP_EMAIL" ]] || err+=("CMWP_EMAIL is empty")
   case "${CMWP_SSL:=y}" in
     n|y) cmwp_leopt='' ;;
@@ -193,13 +195,46 @@ wp_noninteractive_check() {
   if [[ -n "$CMWP_SUBDIR" && ! "${CMWP_SUBDIR#/}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
     err+=("CMWP_SUBDIR='$CMWP_SUBDIR' is not a single directory name")
   fi
+  # these end up in scripts, logs and the mail, where a line feed starts a new line
+  for v in CMWP_FTPUSER CMWP_ADMINUSER CMWP_DISPLAYNAME; do
+    [[ "${!v}" != *[[:cntrl:]]* ]] || err+=("$v has a line feed or another control character")
+  done
   for v in CMWP_WPLOGIN_PROTECT CMWP_EXCLUDE_MOBILE CMWP_THEME_RESPONSIVE CMWP_CLASSIC_EDITOR CMWP_AUTOPTIMIZE_GZIP CMWP_LAZYLOAD; do
     [[ -z "${!v}" || "${!v}" = [yYnN] ]] || err+=("$v='${!v}' is not y or n")
   done
   (( ${#err[@]} == 0 )) && return 0
   printf 'Error: %s\n' "${err[@]}"
   echo "aborting WordPress vhost creation: nothing was changed"
-  exit 1
+  INSTALL_SITE=invalid
+  exit 2
+}
+
+wp_email_ok() {
+  local label='[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?'
+  # the whole value, where grep would accept one good line of several
+  [[ "$1" =~ ^[a-zA-Z0-9._%+-]+@$label([.]$label)*$ ]]
+}
+
+# what depends on this server or on a longer check, also before menu 22 changes anything
+wp_noninteractive_check_server() {
+  local v modules
+  wp_email_ok "$CMWP_EMAIL" || wp_ask_fail "CMWP_EMAIL='$CMWP_EMAIL' is not a valid email address"
+  modules=$(nginx -V 2>&1)
+  if [[ "$CMWP_CACHE" = redis ]]; then
+    for v in ngx_cache_purge set-misc-nginx-module redis2-nginx-module ngx_http_redis; do
+      [[ "$modules" = *"$v"* ]] || wp_ask_fail "CMWP_CACHE=redis needs the redis nginx modules"
+    done
+  elif [[ "$CMWP_CACHE" = fastcgicache ]]; then
+    [[ "$WP_FASTCGI_CACHE" = [yY] && "$modules" = *ngx_cache_purge* ]] || wp_ask_fail "CMWP_CACHE=fastcgicache needs WP_FASTCGI_CACHE='y' and the ngx_cache_purge nginx module"
+  fi
+  for v in CMWP_ADMINPASS CMWP_FTPPASS; do
+    [[ -n "${!v}" && -x /usr/sbin/cracklib-check ]] || continue
+    [[ "$v" != CMWP_FTPPASS || "$PUREFTPD_DISABLED" = [nN] ]] || continue
+    [[ "$(cracklib-check <<<"${!v}" | awk -F': ' '{ print $2}')" = OK ]] || wp_ask_fail "$v failed the cracklib-check password strength check"
+  done
+  vhostname=$CMWP_DOMAIN
+  site_install_refuse
+  CMWP_DOMAIN=$vhostname
 }
 
 # Cache Enabler tracking parameters: a query made only of these is served the cached page.
@@ -1071,6 +1106,8 @@ EVS
 fi
 
 cd /usr/local/nginx/conf/ssl/${vhostname}
+# not a fixed name in /tmp: two runs at the same time would mix their certificates
+ssl_tmp=$(mktemp -d "${TMPDIR:-/tmp}/sslvhost.XXXXXX") || return 1
 
 cecho "---------------------------------------------------------------" $boldyellow
 cecho "Generating self signed SSL certificate..." $boldgreen
@@ -1095,7 +1132,7 @@ fi
 
 if [[ "$SELFSIGNEDSSL_ECDSA" = [yY] ]]; then
   # self-signed ssl cert with SANs for ECDSA
-cat > /tmp/reqecc.cnf <<EOF
+cat > "$ssl_tmp/reqecc.cnf" <<EOF
 [req]
 default_bits       = 2048
 distinguished_name = req_distinguished_name
@@ -1117,7 +1154,7 @@ DNS.1 = ${vhostname}
 DNS.2 = www.${vhostname}
 EOF
 
-cat > /tmp/v3extecc.cnf <<EOF
+cat > "$ssl_tmp/v3extecc.cnf" <<EOF
 authorityKeyIdentifier=keyid,issuer
 basicConstraints=CA:FALSE
 keyUsage = digitalSignature, nonRepudiation
@@ -1129,15 +1166,13 @@ DNS.2 = www.${vhostname}
 EOF
 
   openssl ecparam -out ${vhostname}.key -name prime256v1 -genkey
-  openssl req -new -sha256 -key ${vhostname}.key -nodes -out ${vhostname}.csr -config /tmp/reqecc.cnf
-  openssl x509 -req -days 36500 -sha256 -in ${vhostname}.csr -signkey ${vhostname}.key -out ${vhostname}.crt -extfile /tmp/v3extecc.cnf
+  openssl req -new -sha256 -key ${vhostname}.key -nodes -out ${vhostname}.csr -config "$ssl_tmp/reqecc.cnf"
+  openssl x509 -req -days 36500 -sha256 -in ${vhostname}.csr -signkey ${vhostname}.key -out ${vhostname}.crt -extfile "$ssl_tmp/v3extecc.cnf"
   openssl x509 -noout -text < ${vhostname}.crt
 
-  rm -f /tmp/reqecc.cnf
-  rm -f /tmp/v3extecc.cnf
 else
   # self-signed ssl cert with SANs
-cat > /tmp/req.cnf <<EOF
+cat > "$ssl_tmp/req.cnf" <<EOF
 [req]
 default_bits       = 2048
 distinguished_name = req_distinguished_name
@@ -1159,7 +1194,7 @@ DNS.1 = ${vhostname}
 DNS.2 = www.${vhostname}
 EOF
 
-cat > /tmp/v3ext.cnf <<EOF
+cat > "$ssl_tmp/v3ext.cnf" <<EOF
 authorityKeyIdentifier=keyid,issuer
 basicConstraints=CA:FALSE
 keyUsage = digitalSignature, nonRepudiation, keyEncipherment, dataEncipherment
@@ -1170,21 +1205,18 @@ DNS.1 = ${vhostname}
 DNS.2 = www.${vhostname}
 EOF
   echo
-  cat /tmp/req.cnf
+  cat "$ssl_tmp/req.cnf"
   echo
-  cat /tmp/v3ext.cnf
+  cat "$ssl_tmp/v3ext.cnf"
   echo
-  openssl req -new -newkey rsa:2048 -sha256 -nodes -out ${vhostname}.csr -keyout ${vhostname}.key -config /tmp/req.cnf
+  openssl req -new -newkey rsa:2048 -sha256 -nodes -out ${vhostname}.csr -keyout ${vhostname}.key -config "$ssl_tmp/req.cnf"
   # openssl req -new -newkey rsa:2048 -sha256 -nodes -out ${vhostname}.csr -keyout ${vhostname}.key -subj "/C=${SELFSIGNEDSSL_C}/ST=${SELFSIGNEDSSL_ST}/L=${SELFSIGNEDSSL_L}/O=${vhostname}/OU=${vhostname}/CN=${vhostname}"
   openssl req -noout -text -in ${vhostname}.csr | grep DNS
-  openssl x509 -req -days 36500 -sha256 -in ${vhostname}.csr -signkey ${vhostname}.key -out ${vhostname}.crt -extfile /tmp/v3ext.cnf
-  # openssl req -x509 -nodes -days 36500 -sha256 -newkey rsa:2048 -keyout ${vhostname}.key -out ${vhostname}.crt -config /tmp/req.cnf
+  openssl x509 -req -days 36500 -sha256 -in ${vhostname}.csr -signkey ${vhostname}.key -out ${vhostname}.crt -extfile "$ssl_tmp/v3ext.cnf"
+  # openssl req -x509 -nodes -days 36500 -sha256 -newkey rsa:2048 -keyout ${vhostname}.key -out ${vhostname}.crt -config "$ssl_tmp/req.cnf"
   
-  rm -f /tmp/req.cnf
-  rm -f /tmp/v3ext.cnf
 fi
-
-
+rm -rf "$ssl_tmp"
 
 if [[ ! -f "$(find /usr/local/nginx/conf/ssl -type f -name "dhparam.pem" | head -n1)" ]]; then
   echo
@@ -1207,9 +1239,13 @@ fi
 wpacctsetup() {
 if wp_noninteractive; then
   wp_noninteractive_check
+  wp_noninteractive_check_server
 fi
 # PHP-FPM slots (inc/php_slot.inc): pick the PHP for this site before the preflight checks it
-declare -F wp_php_select >/dev/null && { wp_php_select || return 1; }
+if declare -F wp_php_select >/dev/null && ! wp_php_select; then
+  [[ -z "$WP_PHPSLOT" ]] || INSTALL_SITE=invalid
+  return 1
+fi
 wp_php_preflight || return 1
 PUREUSER=nginx
 PUREGROUP=nginx
@@ -1319,17 +1355,13 @@ wpinfo_notice
 
 wp_ask vhostname "Enter vhost domain name you want to add (without www. prefix): " "$CMWP_DOMAIN"
 
-   # if checkidn_vhost = 0 then internationalized domain name
-   checkidn_vhost=$(echo $vhostname | idn | grep '^xn--' >/dev/null 2>&1; echo $?)
-   if [[ "$checkidn_vhost" = '0' ]]; then
-     vhostname=$(echo $vhostname | idn)
-   fi
+site_install_name
 
 # check to make sure you don't add a domain name vhost that matches
 # your server main hostname setup in server_name within main hostname
 # nginx vhost at /usr/local/nginx/conf/conf.d/virtual.conf
 if [ -f /usr/local/nginx/conf/conf.d/virtual.conf ]; then
-  CHECK_MAINHOSTNAME=$(awk '/server_name/ {print $2}' /usr/local/nginx/conf/conf.d/virtual.conf | sed -e 's|;||')
+  CHECK_MAINHOSTNAME=$(awk '/server_name/ {print tolower($2)}' /usr/local/nginx/conf/conf.d/virtual.conf | sed -e 's|;||')
   if [[ "${CHECK_MAINHOSTNAME}" = "${vhostname}" ]]; then
     echo
     echo " Error: $vhostname is already setup for server main hostname"
@@ -1356,6 +1388,9 @@ while [[ "$TESTVHOST" ]]; do
   echo
 done
 
+# a name that is not valid, an existing site or a broken nginx configuration stops the run after the
+# last question, so that answers fed to this menu never reach the main menu. nvwp stopped before
+site_install_name
 
 if [[ "$NGINX_VHOSTSSL" = [yY] ]]; then
   echo
@@ -1403,7 +1438,8 @@ if [[ "$vhostssl" = 'invalidopt' ]]; then
   echo
   echo "error: you entered invalid option = $vhostssl_opt"
   echo "aborting run..."
-  exit 1
+  INSTALL_SITE=invalid
+  exit 2
 fi
 
 echo "Theme Setup: "
@@ -1477,7 +1513,7 @@ if [[ "$disableautogen" = [yY] ]]; then
     cecho "!! do not use simplistic passwords !! " $boldyellow
     echo
     wp_ask_fail "CMWP_ADMINPASS failed the cracklib-check password strength check"
-    read -ep "Re-Enter desired WP Admin Password: " WPADMINPASS
+    read -ep "Re-Enter desired WP Admin Password: " WPADMINPASS || [[ -n "$WPADMINPASS" ]] || site_install_no_input
     CHECKWPADMINPASSWD="$(cracklib-check <<<"$WPADMINPASS")"
     okay="$(awk -F': ' '{ print $2}' <<<"$CHECKWPADMINPASSWD")"
   done
@@ -1597,14 +1633,11 @@ esac
 done
 fi
 
-TESTEMAIL=$(echo "${WPADMINEMAIL}" |  grep '^[a-zA-Z0-9._%+-]*@[a-zA-Z0-9-]*[\.[a-zA-Z0-9]*]*[a-zA-Z0-9]$')
-# echo "$TESTEMAIL"
-while [[ "$TESTEMAIL" = "" ]]; do
+while ! wp_email_ok "$WPADMINEMAIL"; do
   echo
   echo "!! make sure email address is valid and typed correctly !!"
   wp_ask_fail "CMWP_EMAIL='$WPADMINEMAIL' is not a valid email address"
-  read -ep "Enter email address for Wordpress Installation: " WPADMINEMAIL
-  TESTEMAIL=$(echo "${WPADMINEMAIL}" |  grep '^[a-zA-Z0-9._%+-]*@[a-zA-Z0-9-]*[\.[a-zA-Z0-9]*]*[a-zA-Z0-9]$')
+  read -ep "Enter email address for Wordpress Installation: " WPADMINEMAIL || [[ -n "$WPADMINEMAIL" ]] || site_install_no_input
   echo
 done
 
@@ -1619,7 +1652,7 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
   wp_ask autogenpass "Do you want to auto generate FTP password (recommended) [y/n]: " "$([[ -n "$CMWP_FTPPASS" ]] && echo n || echo y)"
 
   if [[ "$autogenpass" = [yY] ]]; then
-    ftppass=$(pwgen -1cnys 27)
+    ftppass=$(site_install_ftppass 27)
   else
     wp_ask ftppass "Create FTP password for $ftpuser (enter password): " "$CMWP_FTPPASS" '' hide
   
@@ -1634,11 +1667,13 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
       echo "!! do not use simplistic passwords !! "
       echo
       wp_ask_fail "CMWP_FTPPASS failed the cracklib-check password strength check"
-      read -ep "re-enter FTP password for $ftpuser (enter password): " ftppass
+      read -ep "re-enter FTP password for $ftpuser (enter password): " ftppass || [[ -n "$ftppass" ]] || site_install_no_input
       CHECKPASSWD="$(cracklib-check <<<"$ftppass")"
       okay="$(awk -F': ' '{ print $2}' <<<"$CHECKPASSWD")"
     done
   fi # autogenpass
+  # stop before a password is shown
+  site_install_refuse
   echo
   echo "FTP username you entered: $ftpuser"
   if [[ "$autogenpass" = [yY] ]]; then
@@ -1650,7 +1685,8 @@ fi
 
 echo ""
 
-if [ ! -d /home/nginx/domains/$vhostname ]; then
+site_install_begin
+if [ "$INSTALL_BUILT" = y ]; then
 
 dbsetup
 
@@ -1669,10 +1705,11 @@ fi
 if [ ! -f "/usr/local/nginx/conf/wpincludes/$vhostname" ]; then
   mkdir -p "/usr/local/nginx/conf/wpincludes/$vhostname"
 fi
+# the vhost includes these two, and they are written after it
+touch "/usr/local/nginx/conf/wpincludes/$vhostname/wpsecure_$vhostname.conf" "/usr/local/nginx/conf/wpincludes/$vhostname/wpsupercache_$vhostname.conf"
 
 if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
-  ( echo "${ftppass}" ; echo "${ftppass}" ) | pure-pw useradd "$ftpuser" -u $PUREUSER -g $PUREGROUP -d "/home/nginx/domains/$vhostname"
-  pure-pw mkdb
+  site_install_ftp
 fi
 
 if [[ "$wpsubdirinstall" = [yY] ]]; then
@@ -3877,6 +3914,7 @@ REDISUPSTREAM_INCLUDECHECK=$(grep '/usr/local/nginx/conf/redisupstream.conf' /us
 
 ########### WP Super Cache Start ##############################
 # only proceed in creating vhost if VHOSTNAME directory exist
+INSTALL_APP=failed
 if [[ -d "/home/nginx/domains/${vhostname}/public" ]]; then
 
   cecho "------------------------------------------------------------" $boldgreen
@@ -3912,11 +3950,10 @@ if [[ -d "/home/nginx/domains/${vhostname}/public" ]]; then
     fi
   fi
 
-cd /home/nginx/domains/${vhostname}/public${WPSUBDIR}
+INSTALL_APP=ok
+cd /home/nginx/domains/${vhostname}/public${WPSUBDIR} && \wp core download --allow-root || INSTALL_APP=failed
  
-\wp core download --allow-root
- 
-\wp core config --dbname=$DB --dbuser=$DBUSER --dbpass=$DBPASS --allow-root
+\wp core config --dbname=$DB --dbuser=$DBUSER --dbpass=$DBPASS --allow-root || INSTALL_APP=failed
  
 NEWPREFIX=$(echo $RANDOM)
 sed -i "s/'wp_';/'${NEWPREFIX}_';/g" wp-config.php
@@ -3951,7 +3988,7 @@ if [[ -z "$(crontab -l 2>&1 | grep '/${vhostname}/wp-cron.php')" ]]; then
     crontab -l
 fi
 
-\wp core install --url=http://${vhostname}${WPSUBDIR} --title=${vhostname} --admin_email=${WPADMINEMAIL} --admin_password=${WPADMINPASS} --admin_name=${WPADMINUSER} --allow-root
+\wp core install --url=http://${vhostname}${WPSUBDIR} --title="${vhostname}" --admin_email="${WPADMINEMAIL}" --admin_password="${WPADMINPASS}" --admin_name="${WPADMINUSER}" --allow-root || INSTALL_APP=failed
 
 # change admin userid from 1 to a random 6 digit number
 # WP_PREFIX=$(wp eval 'echo $GLOBALS["table_prefix"];')
@@ -4016,7 +4053,10 @@ fi
 # wp super cache
 if [[ "$wpscache" = [yY] ]]; then
   cecho "------------------------------------------------------------" $boldgreen
-  \wp plugin install wp-super-cache --activate --allow-root
+  if ! \wp plugin install wp-super-cache --activate --allow-root; then
+    INSTALL_PART=failed
+    wp_missing+=', the page cache'
+  fi
   cecho "------------------------------------------------------------" $boldgreen
   \wp plugin install wp-super-cache-clear-cache-menu --activate --allow-root
   cecho "------------------------------------------------------------" $boldgreen
@@ -4029,7 +4069,11 @@ if [[ "$wpscache" = [nN] ]]; then
   if [[ "$wp_ce_legacy" = [yY] ]]; then
     # Cache Enabler 1.4.9 (2020), kept from updates by Block Specific Plugin Updates
     wp_ce_option=cache-enabler
-    \wp plugin install cache-enabler --version=1.4.9 --force --activate --allow-root
+    if ! \wp plugin install cache-enabler --version=1.4.9 --force --activate --allow-root; then
+      wp_ce_failed='y'
+      INSTALL_PART=failed
+      wp_missing+=', the page cache'
+    fi
     \wp plugin install block-specific-plugin-updates --activate --allow-root
     \wp option update bpu_update_blocked_plugins cache-enabler/cache-enabler.php --allow-root
     chown nginx:nginx wp-content/advanced-cache.php
@@ -4039,8 +4083,10 @@ if [[ "$wpscache" = [nN] ]]; then
     # incl_parameters: a query made only of these parameters is cached, the same list as the
     # $q_ignorearg nginx map. 1.4.9 matches the regex against each parameter name
     \wp option update cache-enabler "{\"expires\":6,\"clear_on_upgrade\":1,\"new_post\":1,\"new_comment\":1,\"update_product_stock\":0,\"webp\":0,\"compress\":1,\"excl_ids\":\"\",\"excl_paths\":\"\",\"excl_cookies\":\"\",\"incl_parameters\":\"/^(?:${wp_ce_tracking})\$/\",\"minify_html\":0}" --format=json --allow-root
-    cecho "Cache Enabler 1.4.9 is unmaintained: it caches pages that set a cookie and lacks the CVE-2026-19253 fix" $boldyellow
-    cecho "to update the site to the latest Cache Enabler later, run: centmin-cli.sh wpcache migrate ${vhostname}" $boldyellow
+    if [[ "$wp_ce_failed" != [yY] ]]; then
+      cecho "Cache Enabler 1.4.9 is unmaintained: it caches pages that set a cookie and lacks the CVE-2026-19253 fix" $boldyellow
+      cecho "to update the site to the latest Cache Enabler later, run: centmin-cli.sh wpcache migrate ${vhostname}" $boldyellow
+    fi
   else
     # latest Cache Enabler: menu 22 needs 1.8.17 or newer (CVE-2026-19253 fix)
     wp_ce_option=cache_enabler
@@ -4059,6 +4105,8 @@ if [[ "$wpscache" = [nN] ]]; then
     else
       # without its settings Cache Enabler would cache what menu 22 excludes: run uncached instead
       wp_ce_failed='y'
+      INSTALL_PART=failed
+      wp_missing+=', the page cache'
       \wp plugin deactivate cache-enabler --allow-root
       cecho "Error: Cache Enabler ${wp_ce_ver:-install} setup failed, the site runs without the page cache" $boldyellow
       cecho "fix the cause, then run: centmin-cli.sh wpcache migrate ${vhostname}" $boldyellow
@@ -4403,6 +4451,12 @@ if [[ "$wpscache" = 'fastcgicache' ]]; then
 rm -rf /home/fastcgicache_wp/${fastcgicache_name}"
 fi
 
+# an FTP user that this run did not add can be another site's: leave it alone
+wp_uninstall_ftp=''
+if [[ "$INSTALL_FTP" = ok || "$INSTALL_FTP" = nodb ]]; then
+  wp_uninstall_ftp="pure-pw userdel $ftpuser >/dev/null 2>&1"
+fi
+
 cat > "/root/tools/wp_uninstall_${vhostname}.sh" <<END
 #!/bin/bash
 echo "-------------------------------------------------------------------------"
@@ -4445,7 +4499,7 @@ sed -i "/\/${vhostname}\/wp-cron.php/d" cronjoblist
 sed -i "/$vhostname cacheenabler cron/d" cronjoblist
 crontab cronjoblist
 rm -rf cronjoblist
-pure-pw userdel $ftpuser >/dev/null 2>&1
+${wp_uninstall_ftp}
 if [ -x /etc/init.d/nginx ]; then
   /etc/init.d/nginx restart
 else
@@ -4639,20 +4693,28 @@ if [[ -n "${WP_PHPSLOT_ID:-}" ]]; then
   if php_slot_lock 120 && php_slot_vhost_switch "$vhostname" "$WP_PHPSLOT_ID"; then
     wp_fpm_unit="php${WP_PHPSLOT_ID}-fpm"
   else
+    INSTALL_PART=failed
+    wp_missing+=", PHP slot $WP_PHPSLOT_ID"
     cecho "WARNING: $vhostname stays on the primary PHP; to move it later: centmin-cli.sh phpslot switch $vhostname $WP_PHPSLOT_ID" $boldyellow
     # the PHP check before the install covered the slot, not the primary PHP
     wp_primary_phpid=$(/usr/local/bin/php -n -r 'echo PHP_VERSION_ID;' 2>/dev/null)
     if [[ ! "$wp_primary_phpid" =~ ^[0-9]+$ ]] || (( wp_primary_phpid < 70400 )); then
       cecho "WARNING: the primary PHP is not PHP 7.4 or newer, which WordPress 7 needs: move $vhostname to the slot before using it" $boldyellow
+      [[ -z "$wp_primary_phpid" ]] || INSTALL_APP=failed
     fi
   fi
   php_slot_unlock
 fi
 
-cmservice nginx reload
+INSTALL_SITE=ok
+if site_install_nginx_test; then
+  echo
+  cmservice nginx reload || INSTALL_SITE=failed
+else
+  INSTALL_SITE=failed
+fi
 echo
-nginx -t
-echo
+site_install_check "$vhostssl"
 
 # check if Centmin Mod fail2ban implementation is running
 # if running, restart fail2ban on new nginx vhost creation
@@ -4663,7 +4725,7 @@ if systemctl is-active fail2ban >/dev/null 2>&1; then
   fi
 fi
 
-cmservice "$wp_fpm_unit" restart
+cmservice "$wp_fpm_unit" restart || INSTALL_APP=failed
 # Cache Enabler: drop any page cached before PHP-FPM reloaded the new settings
 if [[ "$wpscache" = [nN] && "$wp_ce_legacy" != [yY] && "$wp_ce_failed" != [yY] ]]; then
   rm -rf "/home/nginx/domains/${vhostname}/public${WPSUBDIR}/wp-content/cache/cache-enabler/"*
@@ -4672,18 +4734,19 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
   cmservice pure-ftpd restart
 fi
 
+# left behind with passwords in it by an interrupted run of an older version
 if [ -f /tmp/setupwp.log ]; then
   rm -rf /tmp/setupwp.log
 fi
 
-if [[ "$LETSENCRYPT_DETECT" = [yY] ]]; then
+if [[ "$LETSENCRYPT_DETECT" = [yY] && "$INSTALL_SITE" = ok && "$INSTALL_APP" = ok ]]; then
   if [ -f "${SCRIPT_DIR}/addons/acmetool.sh" ] && [[ "$vhostssl" = 'le' ]]; then
     echo
     cecho "-------------------------------------------------------------" $boldyellow
     echo "ok: ${SCRIPT_DIR}/addons/acmetool.sh"
     chmod +x "${SCRIPT_DIR}/addons/acmetool.sh"
     echo ""${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wptest"
-    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wptest
+    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wptest && INSTALL_TLS=ok
     cecho "-------------------------------------------------------------" $boldyellow
     echo
   elif [ -f "${SCRIPT_DIR}/addons/acmetool.sh" ] && [[ "$vhostssl" = 'led' ]]; then
@@ -4692,7 +4755,7 @@ if [[ "$LETSENCRYPT_DETECT" = [yY] ]]; then
     echo "ok: ${SCRIPT_DIR}/addons/acmetool.sh"
     chmod +x "${SCRIPT_DIR}/addons/acmetool.sh"
     echo ""${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wptestd"
-    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wptestd
+    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wptestd && INSTALL_TLS=ok
     cecho "-------------------------------------------------------------" $boldyellow
     echo
   elif [ -f "${SCRIPT_DIR}/addons/acmetool.sh" ] && [[ "$vhostssl" = 'lelive' ]]; then
@@ -4701,7 +4764,7 @@ if [[ "$LETSENCRYPT_DETECT" = [yY] ]]; then
     echo "ok: ${SCRIPT_DIR}/addons/acmetool.sh"
     chmod +x "${SCRIPT_DIR}/addons/acmetool.sh"
     echo ""${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wplive"
-    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wplive
+    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wplive && INSTALL_TLS=ok
     cecho "-------------------------------------------------------------" $boldyellow
     echo
   elif [ -f "${SCRIPT_DIR}/addons/acmetool.sh" ] && [[ "$vhostssl" = 'lelived' ]]; then
@@ -4710,7 +4773,7 @@ if [[ "$LETSENCRYPT_DETECT" = [yY] ]]; then
     echo "ok: ${SCRIPT_DIR}/addons/acmetool.sh"
     chmod +x "${SCRIPT_DIR}/addons/acmetool.sh"
     echo ""${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wplived"
-    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wplived
+    "${SCRIPT_DIR}/addons/acmetool.sh" issue "$vhostname" wplived && INSTALL_TLS=ok
     cecho "-------------------------------------------------------------" $boldyellow
     echo
   fi
@@ -4720,9 +4783,17 @@ if [[ "$LETSENCRYPT_DETECT" = [yY] ]]; then
   fi
 fi
 
-if [[ "$wpcli_ssldefault" = '1' ]] || [[ "$vhostssl" = [yY] ]] || [[ "$vhostssl" = 'le' ]] || [[ "$vhostssl" = 'led' ]] || [[ "$vhostssl" = 'lelive' ]] || [[ "$vhostssl" = 'lelived' ]]; then
-  \wp option update home "https://${vhostname}${WPSUBDIR}"  --allow-root
-  \wp option update siteurl "https://${vhostname}${WPSUBDIR}"  --allow-root
+# WordPress gets its https:// address when HTTPS works as asked. After a failed SSL certificate
+# order http:// still works for le and lelive, so WordPress stays on it. For led and lelived
+# acmetool.sh already sends http:// to https:// and removed the http vhost: only https:// is left
+wp_scheme=http
+if [[ "$INSTALL_TLS" = ok ]] || [[ "$INSTALL_TLS" = failed && ! -f "/usr/local/nginx/conf/conf.d/${vhostname}.conf" ]]; then
+  wp_scheme=https
+  if ! \wp option update home "https://${vhostname}${WPSUBDIR}"  --allow-root ||
+     ! \wp option update siteurl "https://${vhostname}${WPSUBDIR}"  --allow-root; then
+    INSTALL_PART=failed
+    wp_missing+=', the https:// address'
+  fi
 fi
 
 # create /usr/local/nginx/conf/wpincludes/${vhostname}/wpinfo.sh
@@ -4743,9 +4814,17 @@ EOF
 chmod +x /usr/local/nginx/conf/wpincludes/${vhostname}/wpinfo.sh
 fi
 
+# this part shows every password, so its log is private from its first line
+# and never shared with another site: noclobber refuses a file that exists
+wp_info_log="${CENTMINLOGDIR}/setupwp-$(date +"%d%m%y-%H%M%S")-${vhostname}.log"
+until ( umask 077; set -C; : > "$wp_info_log" ) || [ ! -e "$wp_info_log" ]; do
+  wp_info_log="${wp_info_log%.log}-2.log"
+done
 {
 echo 
-if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
+if [[ "$PUREFTPD_DISABLED" = [nN] && "$INSTALL_FTP" != ok ]]; then
+  site_install_ftp_failed
+elif [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
 cecho "-------------------------------------------------------------" $boldyellow
   if [[ "$DEMO_MODE" = [yY] ]]; then
     echo "FTP hostname : xxx.xxx.xxx.xxx"
@@ -4759,7 +4838,16 @@ echo "FTP username created for $vhostname : $ftpuser"
 echo "FTP password created for $vhostname : $ftppass"
 fi
 cecho "-------------------------------------------------------------" $boldyellow
-cecho "vhost for $vhostname created successfully" $boldwhite
+if [[ "$INSTALL_SITE" = ok ]]; then
+  cecho "vhost for $vhostname created successfully" $boldwhite
+else
+  cecho "vhost for $vhostname FAILED, see the messages above" $boldyellow
+fi
+if [[ "$INSTALL_APP" != ok ]]; then
+  cecho "Wordpress for $vhostname FAILED, see the messages above" $boldyellow
+elif [[ -n "$wp_missing" ]]; then
+  cecho "Wordpress for $vhostname works, but without: ${wp_missing#, }" $boldyellow
+fi
 nginx_auditd_sync
 echo
 if [[ "$wpcli_ssldefault" != '1' ]]; then
@@ -4768,7 +4856,17 @@ if [[ "$wpcli_ssldefault" != '1' ]]; then
 fi
 if [[ "$vhostssl" = [yY] ]] || [[ "$vhostssl" = 'le' ]] || [[ "$vhostssl" = 'led' ]] || [[ "$vhostssl" = 'lelive' ]] || [[ "$vhostssl" = 'lelived' ]]; then
   echo
-  cecho "vhost ssl for $vhostname created successfully" $boldwhite
+  if [[ "$INSTALL_TLS" = ok ]]; then
+    cecho "vhost ssl for $vhostname created successfully" $boldwhite
+  else
+    site_install_tls_failed "$vhostssl" "${SCRIPT_DIR}/addons/acmetool.sh" wp
+    if [[ "$INSTALL_SITE" = ok && "$INSTALL_APP" = ok && "$wp_scheme" = http ]]; then
+      cecho "WordPress stays on http:// until then. After it works, switch WordPress to https:// with:" $boldyellow
+      cecho "cd /home/nginx/domains/${vhostname}/public${WPSUBDIR}" $boldyellow
+      cecho "wp option update home https://${vhostname}${WPSUBDIR} --allow-root" $boldyellow
+      cecho "wp option update siteurl https://${vhostname}${WPSUBDIR} --allow-root" $boldyellow
+    fi
+  fi
   echo
   cecho "domain: https://$vhostname" $boldyellow
   cecho "vhost ssl conf file for $vhostname created: /usr/local/nginx/conf/conf.d/${vhostname}.ssl.conf" $boldwhite
@@ -4816,11 +4914,7 @@ if [[ "$disablepwdprotect" != [yY] ]]; then
     cecho "wp-login.php protection file /home/nginx/domains/$vhostname/htpasswd_wplogin" $boldyellow
     cecho "wp-login.php protection Username: $HTUSER" $boldyellow
     cecho "wp-login.php protection Password: $HTPASS" $boldyellow
-    if [[ "$wpcli_ssldefault" = '1' ]] || [[ "$vhostssl" = [yY] ]] || [[ "$vhostssl" = 'le' ]] || [[ "$vhostssl" = 'led' ]] || [[ "$vhostssl" = 'lelive' ]] || [[ "$vhostssl" = 'lelived' ]]; then
-      cecho "https://${HTUSER}:${HTPASS}@${vhostname}${WPSUBDIR}/wp-login.php" $boldyellow
-    else
-      cecho "http://${HTUSER}:${HTPASS}@${vhostname}${WPSUBDIR}/wp-login.php" $boldyellow
-    fi
+    cecho "${wp_scheme}://${HTUSER}:${HTPASS}@${vhostname}${WPSUBDIR}/wp-login.php" $boldyellow
     echo
     cecho "Resetting wp-login.php protection:" $boldyellow
     cecho "Step 1. remove protection file at /home/nginx/domains/$vhostname/htpasswd_wplogin" $boldyellow
@@ -4838,7 +4932,7 @@ elif [[ "$disablepwdprotect" = [yY] ]]; then
       sed -i "s|auth_basic \"Private\"|#auth_basic \"Private\"|" /usr/local/nginx/conf/conf.d/$vhostname.ssl.conf >/dev/null 2>&1
       sed -i "s|auth_basic_user_file \/home\/nginx\/domains\/$vhostname\/htpasswd_wplogin|#auth_basic_user_file \/home\/nginx\/domains\/$vhostname\/htpasswd_wplogin|" /usr/local/nginx/conf/conf.d/$vhostname.ssl.conf >/dev/null 2>&1
     fi
-    cmservice nginx reload
+    cmservice nginx reload || wp_reload_rc=1
 fi
 
 echo
@@ -4964,21 +5058,29 @@ elif [[ "$wpscache" = 'fastcgicache' ]]; then
   fi
   cecho "------------------------------------------------------------" $boldgreen
 fi
-} 2>&1 | tee /tmp/setupwp.log
+exit "${wp_reload_rc:-0}"
+} 2>&1 | tee "$wp_info_log"
+wp_info_rc=("${PIPESTATUS[@]}")
+[[ "${wp_info_rc[0]}" = 0 ]] || INSTALL_SITE=failed
+[[ "${wp_info_rc[1]}" = 0 ]] || INSTALL_LOG=failed
+wp_mail_subject="${vhostname} Wordpress Installed"
+if [[ "$INSTALL_SITE" != ok || "$INSTALL_APP" != ok ]]; then
+  wp_mail_subject="${vhostname} Wordpress Install FAILED"
+elif [[ "$INSTALL_TLS" = failed || "$INSTALL_PART" != ok ]]; then
+  wp_mail_subject="${vhostname} Wordpress Installed, but not complete"
+fi
 if [ -f /usr/sbin/sendmail ]; then
 sendmail -i $WPADMINEMAIL <<END
 From: $WPADMINEMAIL_FROM
 To: $WPADMINEMAIL
-Subject: ${vhostname} Wordpress Installed $(date)
+Subject: ${wp_mail_subject} $(date)
 
-$(cat /tmp/setupwp.log)
+$(cat "$wp_info_log")
 
 END
 else
-cat -v /tmp/setupwp.log | /usr/bin/tr -cd '\11\12\15\40-\176' | perl -pe 's/\x1b.*?[mGKH]//g' | dos2unix | mail -r $WPADMINEMAIL_FROM -s "${vhostname} Wordpress Installed `date`" $WPADMINEMAIL
+cat -v "$wp_info_log" | /usr/bin/tr -cd '\11\12\15\40-\176' | perl -pe 's/\x1b.*?[mGKH]//g' | dos2unix | mail -r $WPADMINEMAIL_FROM -s "${wp_mail_subject} `date`" $WPADMINEMAIL
 fi
-cp -a /tmp/setupwp.log "${CENTMINLOGDIR}/setupwp-$(date +"%d%m%y-%H%M%S").log"
-rm -rf /tmp/setupwp.log
 
   # control variables after vhost creation
   # whether cloudflare.conf include file is uncommented (enabled) or commented out (disabled)
@@ -5003,10 +5105,11 @@ rm -rf /tmp/setupwp.log
   fi
   # nginx was reloaded before the include changes above: reload so they apply now
   if [[ "$VHOSTCTRL_CLOUDFLAREINC" = [yY] || "$VHOSTCTRL_AUTOPROTECTINC" = [nN] ]]; then
-    if nginx -t >/dev/null 2>&1; then
-      cmservice nginx reload >/dev/null 2>&1
+    if site_install_nginx_test >/dev/null; then
+      cmservice nginx reload >/dev/null 2>&1 || INSTALL_SITE=failed
     else
       cecho "nginx -t failed after the VHOSTCTRL include changes, nginx not reloaded" $boldyellow
+      INSTALL_SITE=failed
     fi
   fi
 
@@ -5015,7 +5118,11 @@ chown -R nginx:nginx /home/nginx/domains/${vhostname}/public
 
 echo
 cecho "-------------------------------------------------------------" $boldyellow
-cecho "vhost for $vhostname wordpress setup successfully" $boldwhite
+if [[ "$INSTALL_SITE" = ok && "$INSTALL_APP" = ok ]]; then
+  cecho "vhost for $vhostname wordpress setup successfully" $boldwhite
+else
+  cecho "vhost for $vhostname wordpress setup FAILED" $boldyellow
+fi
 cecho "$vhostname setup info log saved at: " $boldwhite
 cecho "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost.log" $boldwhite
 cecho "-------------------------------------------------------------" $boldyellow
@@ -5026,7 +5133,7 @@ echo ""
 if [[ -f "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost.log" ]]; then
   # populate plain text logs for QR Code generation
   touch "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins.log"  
-if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
+if [[ "$PUREFTPD_DISABLED" = [nN] && "$INSTALL_FTP" = ok ]]; then
   touch "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins-ftp.log"
 cat >> "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins-ftp.log" <<EOF
 FTP hostname: $CNIP
@@ -5060,11 +5167,7 @@ if [[ "$disablepwdprotect" != [yY] ]]; then
     echo "wp-login.php protection file /home/nginx/domains/$vhostname/htpasswd_wplogin" >> "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins-http-pass.log"
     echo "wp-login.php protection Username: $HTUSER" >> "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins-http-pass.log"
     echo "wp-login.php protection Password: $HTPASS" >> "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins-http-pass.log"
-    if [[ "$wpcli_ssldefault" = '1' ]] || [[ "$vhostssl" = [yY] ]] || [[ "$vhostssl" = 'le' ]] || [[ "$vhostssl" = 'led' ]] || [[ "$vhostssl" = 'lelive' ]] || [[ "$vhostssl" = 'lelived' ]]; then
-      echo "https://${HTUSER}:${HTPASS}@${vhostname}${WPSUBDIR}/wp-login.php" >> "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins-http-pass.log"
-    else
-      echo "http://${HTUSER}:${HTPASS}@${vhostname}${WPSUBDIR}/wp-login.php" >> "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins-http-pass.log"
-    fi
+    echo "${wp_scheme}://${HTUSER}:${HTPASS}@${vhostname}${WPSUBDIR}/wp-login.php" >> "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins-http-pass.log"
     # echo >> "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins-http-pass.log"
     # echo "Resetting wp-login.php protection:" >> "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins-http-pass.log"
     # echo "Step 1. remove protection file at /home/nginx/domains/$vhostname/htpasswd_wplogin" >> "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins-http-pass.log"
@@ -5100,7 +5203,6 @@ fi
 if [[ "$wp_ce_failed" = [yY] ]]; then
   cecho "Error: Cache Enabler setup failed, $vhostname runs without the page cache" $boldyellow
   cecho "fix the cause, then run: centmin-cli.sh wpcache migrate $vhostname" $boldyellow
-  wp_noninteractive && return 1
 fi
 
 else

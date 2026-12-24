@@ -9,6 +9,8 @@
 CUR_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 me=${0##*/}
 
+. "$CUR_DIR/inc/site_install.inc" || exit 1
+
 usage() {
   cat <<EOF
 Usage: $me -d yourdomain.com -e admin@yourdomain.com [-s y|n|le|led|lelive|lelived]
@@ -36,7 +38,7 @@ Usage: $me -d yourdomain.com -e admin@yourdomain.com [-s y|n|le|led|lelive|leliv
   $me -d yourdomain.com -e admin@yourdomain.com -s lelived -u ftpusername -c redis
   CMWP_SUBDIR=blog $me -d yourdomain.com -e admin@yourdomain.com -u ftpusername
 EOF
-  exit 1
+  site_install_invalid
 }
 
 while getopts ":d:e:s:u:c:p:h" opt; do
