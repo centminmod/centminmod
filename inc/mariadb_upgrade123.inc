@@ -1273,8 +1273,6 @@ cat >>/etc/my.cnf<<FFF
 
 
 [mariadb-12.3]
-$(mariadb_slowlog_settings)
-
 #innodb_file_format = Barracuda
 innodb_default_row_format = dynamic
 innodb_file_per_table = 1
@@ -1377,6 +1375,8 @@ if [[ "$CENTOS_TEN" -eq '10' && -f /var/lib/mysql/ibdata1 ]]; then
         fi
     fi
 fi
+
+mariadb_keep_settings
 
 echo ""
 

@@ -1335,6 +1335,8 @@ sed -i '/^innodb_large_prefix/d' /etc/my.cnf
 sed -i '/^innodb_file_format/d' /etc/my.cnf
 sed -i '/^innodb_support_xa/d' /etc/my.cnf
 
+mariadb_keep_settings
+
 echo ""
 
 cmservice mysql start
