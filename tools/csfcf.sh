@@ -225,6 +225,47 @@ csfadd() {
 }
 
 ###############################
+# Download both Cloudflare lists into the caller's cfv4 and cfv6 and count the
+# ranges in count4 and count6. Any problem returns 1, so the caller can keep
+# its current file, named in $1
+cf_ranges() {
+	local cidr min4=10 min6=5
+	count4=0 count6=0
+	cfv4=$(/usr/bin/curl -${ipv_forceopt}fsS ${CURL_TIMEOUTS} https://www.cloudflare.com/ips-v4/) || {
+		echo "error: download of https://www.cloudflare.com/ips-v4/ failed, $1 unchanged"
+		return 1
+	}
+	cfv6=$(/usr/bin/curl -${ipv_forceopt}fsS ${CURL_TIMEOUTS} https://www.cloudflare.com/ips-v6/) || {
+		echo "error: download of https://www.cloudflare.com/ips-v6/ failed, $1 unchanged"
+		return 1
+	}
+	cfv4=$(printf '%s\n' "$cfv4" | tr -d '\r')
+	cfv6=$(printf '%s\n' "$cfv6" | tr -d '\r')
+	# every entry must be a CIDR of the right family; reject the whole list
+	# otherwise, and refuse absurdly wide prefixes such as 0.0.0.0/0 which
+	# would let any client set its own address through CF-Connecting-IP
+	for cidr in $cfv4; do
+		if [[ "$cidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]{1,2})$ ]] && (( 10#${BASH_REMATCH[2]} >= 8 && 10#${BASH_REMATCH[2]} <= 32 )) && ipcalc -c "$cidr" >/dev/null 2>&1; then
+			count4=$((count4+1))
+		else
+			echo "error: unexpected entry '${cidr:0:60}' in https://www.cloudflare.com/ips-v4/, $1 unchanged"
+			return 1
+		fi
+	done
+	for cidr in $cfv6; do
+		if [[ "$cidr" =~ ^[0-9A-Fa-f:]+/([0-9]{1,3})$ ]] && (( 10#${BASH_REMATCH[1]} >= 16 && 10#${BASH_REMATCH[1]} <= 128 )) && ipcalc -c "$cidr" >/dev/null 2>&1; then
+			count6=$((count6+1))
+		else
+			echo "error: unexpected entry '${cidr:0:60}' in https://www.cloudflare.com/ips-v6/, $1 unchanged"
+			return 1
+		fi
+	done
+	if (( count4 < min4 || count6 < min6 )); then
+		echo "error: got $count4 IPv4 and $count6 IPv6 Cloudflare ranges, expected at least $min4 and $min6, $1 unchanged"
+		return 1
+	fi
+}
+
 # a stopped nginx needs no reload: it reads cloudflare.conf when it starts,
 # e.g. on a fresh install, where this runs before nginx is started. Only
 # pgrep's "no match" (exit 1) means stopped: a pgrep error (2, 3, or 127
@@ -246,46 +287,13 @@ nginxsetup() {
 	# cloudflare_customips.conf that appends to X-Forwarded-For) sets to the
 	# address that connected to it. CF-Connecting-IP would be passed through
 	# unchanged by such custom proxies, letting their clients pick their IP.
-	local cfv4 cfv6 cidr tmpinc pretest count4=0 count6=0 rc=0
-	local min4=10 min6=5
+	local cfv4 cfv6 tmpinc pretest count4 count6 rc=0
 	# set when nginx could not load a new cloudflare.conf, so an unchanged
 	# run retries the reload; /var/run is emptied on reboot, when nginx starts fresh
 	local ngxpend='/var/run/centminmod-cfips.nginx-reload-pending'
 	local cfcustom='/usr/local/nginx/conf/cloudflare_customips.conf'
 	echo
-	cfv4=$(/usr/bin/curl -${ipv_forceopt}fsS ${CURL_TIMEOUTS} https://www.cloudflare.com/ips-v4/) || {
-		echo "error: download of https://www.cloudflare.com/ips-v4/ failed, $CFINCLUDEFILE unchanged"
-		return 1
-	}
-	cfv6=$(/usr/bin/curl -${ipv_forceopt}fsS ${CURL_TIMEOUTS} https://www.cloudflare.com/ips-v6/) || {
-		echo "error: download of https://www.cloudflare.com/ips-v6/ failed, $CFINCLUDEFILE unchanged"
-		return 1
-	}
-	cfv4=$(printf '%s\n' "$cfv4" | tr -d '\r')
-	cfv6=$(printf '%s\n' "$cfv6" | tr -d '\r')
-	# every entry must be a CIDR of the right family; reject the whole list
-	# otherwise, and refuse absurdly wide prefixes such as 0.0.0.0/0 which
-	# would let any client set its own address through CF-Connecting-IP
-	for cidr in $cfv4; do
-		if [[ "$cidr" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]{1,2})$ ]] && (( 10#${BASH_REMATCH[2]} >= 8 && 10#${BASH_REMATCH[2]} <= 32 )) && ipcalc -c "$cidr" >/dev/null 2>&1; then
-			count4=$((count4+1))
-		else
-			echo "error: unexpected entry '${cidr:0:60}' in https://www.cloudflare.com/ips-v4/, $CFINCLUDEFILE unchanged"
-			return 1
-		fi
-	done
-	for cidr in $cfv6; do
-		if [[ "$cidr" =~ ^[0-9A-Fa-f:]+/([0-9]{1,3})$ ]] && (( 10#${BASH_REMATCH[1]} >= 16 && 10#${BASH_REMATCH[1]} <= 128 )) && ipcalc -c "$cidr" >/dev/null 2>&1; then
-			count6=$((count6+1))
-		else
-			echo "error: unexpected entry '${cidr:0:60}' in https://www.cloudflare.com/ips-v6/, $CFINCLUDEFILE unchanged"
-			return 1
-		fi
-	done
-	if (( count4 < min4 || count6 < min6 )); then
-		echo "error: got $count4 IPv4 and $count6 IPv6 Cloudflare ranges, expected at least $min4 and $min6, $CFINCLUDEFILE unchanged"
-		return 1
-	fi
+	cf_ranges "$CFINCLUDEFILE" || return 1
 	if [ ! -f "$cfcustom" ]; then
 		touch "$cfcustom"
 		echo -e "# http://nginx.org/en/docs/http/ngx_http_realip_module.html#real_ip_recursive\nreal_ip_recursive off;" >> "$cfcustom"
@@ -400,55 +408,50 @@ nginxsetup() {
 apachesetup() {
 	# mod_remoteip
 	# https://support.cloudflare.com/hc/en-us/articles/360029696071
+	local cfv4 cfv6 count4 count6 tmpinc
 	if [ -d /etc/httpd/conf/extra ]; then
 		echo
-		# echo "create $CFINCLUDEFILE_APACHE include file"
-		if [ -f "$CFINCLUDEFILE_APACHE" ]; then
-			\cp -af "$CFINCLUDEFILE_APACHE" "${CFINCLUDEFILE_APACHE}.bak"
-		fi
-		echo > $CFINCLUDEFILE_APACHE
-		cflista=$(/usr/bin/curl -${ipv_forceopt}s ${CURL_TIMEOUTS} https://www.cloudflare.com/ips-v4/)
-		cflistb=$(/usr/bin/curl -${ipv_forceopt}s ${CURL_TIMEOUTS} https://www.cloudflare.com/ips-v6/)
+		cf_ranges "$CFINCLUDEFILE_APACHE" || return 1
 		if [ ! -f /etc/httpd/conf/extra/cloudflare_customips.conf ]; then
 			touch /etc/httpd/conf/extra/cloudflare_customips.conf
 		fi
-		echo "Include /etc/httpd/conf/extra/cloudflare_customips.conf" >> $CFINCLUDEFILE_APACHE
-		for i in $cflista; do
-      	if [[ "$(ipcalc -c "$i" >/dev/null 2>&1; echo $?)" -eq '0' ]]; then
-        		echo "RemoteIPTrustedProxy $i" >> $CFINCLUDEFILE_APACHE
-      	fi
-		done
-		if [[ -f /etc/sysconfig/network && "$(awk -F "=" '/NETWORKING_IPV6/ {print $2}' /etc/sysconfig/network | grep 'yes' >/dev/null 2>&1; echo $?)" = '0' ]]; then
-			for i in $cflistb; do
-      	if [[ "$(ipcalc -c "$i" >/dev/null 2>&1; echo $?)" -eq '0' ]]; then
-        			echo "RemoteIPTrustedProxy $i" >> $CFINCLUDEFILE_APACHE
-      	fi
-			done
-		else
-			for i in $cflistb; do
-      	if [[ "$(ipcalc -c "$i" >/dev/null 2>&1; echo $?)" -eq '0' ]]; then
-        			echo "#RemoteIPTrustedProxy $i" >> $CFINCLUDEFILE_APACHE
-      	fi
-			done
+		if ! tmpinc=$(mktemp "${CFINCLUDEFILE_APACHE}.XXXXXX") || ! {
+			echo "Include /etc/httpd/conf/extra/cloudflare_customips.conf" &&
+			printf 'RemoteIPTrustedProxy %s\n' $cfv4 $cfv6 &&
+			echo "RemoteIPHeader CF-Connecting-IP"
+			# echo 'LogFormat "%{CF-Connecting-IP}i %l %u %t "%r" %>s %O "%{Referer}i" "%{User-Agent}i"" cfproxy'
+		} > "$tmpinc" || ! chmod 0644 "$tmpinc"; then
+			[ -n "$tmpinc" ] && rm -f "$tmpinc"
+			echo "error: could not write $CFINCLUDEFILE_APACHE, left unchanged"
+			return 1
 		fi
-		echo "RemoteIPHeader CF-Connecting-IP" >> $CFINCLUDEFILE_APACHE
-		# echo 'LogFormat "%{CF-Connecting-IP}i %l %u %t "%r" %>s %O "%{Referer}i" "%{User-Agent}i"" cfproxy'  >> $CFINCLUDEFILE_APACHE
-		if [[ "$(diff -u "${CFINCLUDEFILE_APACHE}.bak" "$CFINCLUDEFILE_APACHE" >/dev/null 2>&1; echo $?)" -ne '0' ]]; then
-			service httpd reload >/dev/null 2>&1
+		if [ -f "$CFINCLUDEFILE_APACHE" ] && cmp -s "$tmpinc" "$CFINCLUDEFILE_APACHE"; then
+			rm -f "$tmpinc"
+			echo "$CFINCLUDEFILE_APACHE is up to date ($count4 IPv4, $count6 IPv6 ranges)"
+			return 0
 		fi
-		rm -rf "${CFINCLUDEFILE_APACHE}.bak"
-		echo "created $CFINCLUDEFILE_APACHE include file"
+		if ! mv -f "$tmpinc" "$CFINCLUDEFILE_APACHE"; then
+			rm -f "$tmpinc"
+			echo "error: could not write $CFINCLUDEFILE_APACHE, left unchanged"
+			return 1
+		fi
+		service httpd reload >/dev/null 2>&1
+		echo "created $CFINCLUDEFILE_APACHE include file ($count4 IPv4, $count6 IPv6 ranges)"
 	fi
 }
 
 haproxy_ips() {
-  if [[ -f /usr/local/src/centminmod/tools/csfcf.sh && -d /etc/haproxy/ ]]; then
-  	echo "populate cloudflare IPs in /etc/haproxy/cfips"
-    echo -n > /etc/haproxy/cfips
-    /usr/local/src/centminmod/tools/csfcf.sh ipv4-only >> /etc/haproxy/cfips
-    /usr/local/src/centminmod/tools/csfcf.sh ipv6-only >> /etc/haproxy/cfips
-    cat /etc/haproxy/cfips
-  fi
+	local cfips='/etc/haproxy/cfips' cfv4 cfv6 count4 count6 tmpips
+	if [ -d /etc/haproxy ]; then
+		echo "populate cloudflare IPs in $cfips"
+		cf_ranges "$cfips" || return 1
+		if ! tmpips=$(mktemp "${cfips}.XXXXXX") || ! printf '%s\n' $cfv4 $cfv6 > "$tmpips" || ! chmod 0644 "$tmpips" || ! mv -f "$tmpips" "$cfips"; then
+			[ -n "$tmpips" ] && rm -f "$tmpips"
+			echo "error: could not write $cfips, left unchanged"
+			return 1
+		fi
+		cat "$cfips"
+	fi
 }
 
 ###############################
