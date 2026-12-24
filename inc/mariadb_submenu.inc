@@ -53,6 +53,37 @@ mariadb_upgrade_check_versionlock() {
   fi
 }
 
+# MARIADB_UPDATEMAINTENANCE='y': take the sites out of 503 maintenance mode after
+# an upgrade, but only if MariaDB runs
+mariadb_upgrade_sites_on() {
+  [[ "$MARIADB_UPDATEMAINTENANCE" = [yY] && -f /usr/bin/sitestatus ]] || return 0
+  if cmservice mysql status >/dev/null 2>&1; then
+    /usr/bin/sitestatus on
+  else
+    echo "Your sites are still in 503 maintenance mode. Once MariaDB runs again: /usr/bin/sitestatus on"
+  fi
+}
+
+# usage at the end of an upgrade to MariaDB 10.6: mariadb_upgrade_result 10.6 || return 1
+mariadb_upgrade_result() {
+  if ! cmservice mysql status >/dev/null 2>&1; then
+    echo
+    if rpm -q MariaDB-server >/dev/null 2>&1; then
+      cecho "Error: MariaDB $1 is installed but is not running." $boldred
+      echo "check: journalctl -u mariadb -n 50"
+    else
+      cecho "Error: MariaDB-server $1 was not installed. See the yum messages above." $boldred
+    fi
+    return 1
+  fi
+  if [[ "$mdb_upgrade_rc" != '0' ]]; then
+    echo
+    cecho "Error: MariaDB $1 is running, but mysql_upgrade failed. See its messages above." $boldred
+    echo "Fix the cause (for example a wrong root password), then run: mysql_upgrade -u root -p"
+    return 1
+  fi
+}
+
 mariadbsubmenu() {
   if [ -f /etc/my.cnf ]; then
     DT=$(date +"%d%m%y-%H%M%S")

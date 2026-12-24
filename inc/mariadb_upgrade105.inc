@@ -1292,15 +1292,24 @@ if [[ "$(echo $?)" != '0' ]]; then
     echo "journalctl -xn"
     journalctl -xn
     echo
-    echo "tail -50 /var/log/mysqld.log"
-    tail -50 /var/log/mysqld.log
+    # MariaDB logs to the systemd journal unless log-error is set in /etc/my.cnf
+    mdb_errlog=$(sed -n 's|^log[-_]error[[:space:]]*=[[:space:]]*||p' /etc/my.cnf | tail -1)
+    if [ -f "$mdb_errlog" ]; then
+        echo "tail -50 $mdb_errlog"
+        mdb_startlog=$(tail -50 "$mdb_errlog")
+    else
+        echo "journalctl -u mariadb -n 50"
+        mdb_startlog=$(journalctl -u mariadb -n 50 --no-pager -o cat)
+    fi
+    echo "$mdb_startlog"
     echo
     echo "possible errors / warnings"
-    tail -50 /var/log/mysqld.log | egrep -v 'Dumping|dump' | egrep --color '\[ERROR\]|\[Warning\]'
+    echo "$mdb_startlog" | grep -E -v 'Dumping|dump' | grep -E --color '\[ERROR\]|\[Warning\]'
     echo
     echo "possible unknown or incompatible /etc/my.cnf set options below"
     echo "maybe need to comment out or remove these in /etc/my.cnf"
-    UNKNOWNOPT=$(tail -50 /var/log/mysqld.log | egrep -v 'Dumping|dump' | egrep --color '\[ERROR\]|\[Warning\]' | grep 'unknown option' | awk '{print $8}' | uniq | sed -e "s|'--||g" -e "s|'||g")
+    # [ERROR] /usr/sbin/mariadbd: unknown option '--name' or unknown variable 'name=value'
+    UNKNOWNOPT=$(echo "$mdb_startlog" | sed -nE "s/.*\[ERROR\].* unknown (option|variable) '(--)?([A-Za-z0-9_-]+).*/\3/p" | sort -u)
     for u in $UNKNOWNOPT; do
         echo "$u"
     done
@@ -1309,7 +1318,7 @@ if [[ "$(echo $?)" != '0' ]]; then
     \cp -af /etc/my.cnf /etc/my.cnf-b4autocommenting
     for u in $UNKNOWNOPT; do
         echo "auto comment out $u in /etc/my.cnf"
-        sed -i "s|^${u}|#${u}|g" /etc/my.cnf
+        sed -i -E "s~^[[:space:]]*${u}[[:space:]]*([=#].*)?\$~#&~" /etc/my.cnf
     done
     cmservice mysql restart
 fi
@@ -1334,6 +1343,7 @@ if [[ "$mysqlrootset" == [yY] ]]; then
     echo "or hit enter to continue"
     echo "mysql_upgrade -u root -p --verbose"
     mysql_upgrade -u root -p --verbose
+    mdb_upgrade_rc=$?
     echo "------------------------------------------------"
     echo "Installing MariaDB 10 plugins"
     echo "------------------------------------------------"
@@ -1365,6 +1375,7 @@ if [[ "$mysqlrootset" == [yY] ]]; then
 else
     echo "mysql_upgrade --verbose"
     mysql_upgrade --verbose
+    mdb_upgrade_rc=$?
     echo "------------------------------------------------"
     echo "Installing MariaDB 10 plugins"
     echo "------------------------------------------------"
@@ -1478,14 +1489,12 @@ echo
     # then whenever you run mariadb upgrade, you put all sites
     # on server into 503 maintenance mode first and once
     # updated, disable 503 maintenance mod after
-    if [[ "$MARIADB_UPDATEMAINTENANCE" = [yY] ]]; then
-        if [ -f /usr/bin/sitestatus ]; then
-            /usr/bin/sitestatus on
-        fi
-    fi
+    mariadb_upgrade_sites_on
 
 # remove mysqlreload cmd shortcut
 rm -rf /usr/bin/mysqlreload
+
+mariadb_upgrade_result 10.5 || return 1
 
 echo "------------------------------------------------"
 echo "MariaDB 10.5.x Upgrade completed"
