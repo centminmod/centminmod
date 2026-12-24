@@ -1265,13 +1265,6 @@ echo ""
     cecho "  for MariaDB 12.3.x my.cnf compatibility " $boldyellow
     echo "*************************************************"
 
-# unalias cp
-if [ -f /etc/my.cnf.rpmsave ]; then
-\cp -f /etc/my.cnf.rpmsave /etc/my.cnf
-elif [ -f /etc/my.cnf.rpmorig ]; then
-\cp -f /etc/my.cnf.rpmorig /etc/my.cnf
-fi
-
     if command -v figlet >/dev/null 2>&1; then
         figlet -ckf standard "MariaDB 12.3.x /etc/my.cnf Adjustments"
     fi
@@ -1280,9 +1273,7 @@ cat >>/etc/my.cnf<<FFF
 
 
 [mariadb-12.3]
-log_slow_query=0
-log_slow_query_time=1
-log_slow_query_file=/var/lib/mysql/slowq.log
+$(mariadb_slowlog_settings)
 
 #innodb_file_format = Barracuda
 innodb_default_row_format = dynamic
@@ -1362,13 +1353,6 @@ sed -i '/^innodb_large_prefix/d' /etc/my.cnf
 # https://mariadb.com/kb/en/changes-improvements-in-mariadb-106/
 # https://jira.mariadb.org/browse/MDEV-8334
 # sed -i '/^character-set-server/d' /etc/my.cnf
-
-# changed variables for 10.11.1
-# https://jira.mariadb.org/browse/MDEV-7567
-sed -i '/^min_examined_row_limit/d' /etc/my.cnf
-sed -i '/^slow_query_log/d' /etc/my.cnf
-sed -i '/^slow_query_log_file/d' /etc/my.cnf
-sed -i '/^long_query_time/d' /etc/my.cnf
 
 # removed in MariaDB 11.1.0 (MDEV-30545)
 sed -i 's|^innodb_defragment|#innodb_defragment|g' /etc/my.cnf
@@ -1654,6 +1638,11 @@ mariadbtotwelvethreeupgrade() {
                 echo "exclude=MariaDB-Galera-server" >> /etc/yum.repos.d/mariadb.repo
             fi
 
+            # an earlier failed upgrade can have left my.cnf moved aside
+            if [[ ! -f /etc/my.cnf && -f /etc/my.cnf.rpmsave ]]; then
+                \cp -af /etc/my.cnf.rpmsave /etc/my.cnf
+            fi
+
             # Restore ib_logfile backups if they exist
             local datadir=$(grep "^datadir" /etc/my.cnf 2>/dev/null | awk -F= '{print $2}' | tr -d ' ')
             datadir="${datadir:-/var/lib/mysql}"
@@ -1759,6 +1748,10 @@ ls -lah $MYSQLDATADIR
 # mv ib_logfile1 ib_logfile1.bak
 echo
 
+if [ -f /etc/my.cnf ]; then
+\cp -af /etc/my.cnf /etc/my.cnf-original_before_mariadb123upgrade
+fi
+
 if [[ "$CENTOS_TEN" -eq '10' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
     remove_mariadb_ten_eleven_native_module
 elif [[ "$CENTOS_EIGHT" -eq '8' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
@@ -1768,6 +1761,10 @@ else
     OLDGALERA=`rpm -qa | grep galera | awk '/galera/'`
     rpm -e $OLDMARIADBSERVER
     rpm -e $OLDGALERA
+fi
+# removing the package that owns my.cnf moves it aside, put it back
+if [[ ! -f /etc/my.cnf && -f /etc/my.cnf-original_before_mariadb123upgrade ]]; then
+\cp -af /etc/my.cnf-original_before_mariadb123upgrade /etc/my.cnf
 fi
 
 # MariaDB 12.3 client package includes mytop
@@ -1801,10 +1798,6 @@ fi # CENTALTREPO_DISABLE
 # exclude MariaDB Galera Server
 if [[ -z "$(grep 'exclude=MariaDB-Galera-server' /etc/yum.repos.d/mariadb.repo)" ]]; then
 echo "exclude=MariaDB-Galera-server" >> /etc/yum.repos.d/mariadb.repo
-fi
-
-if [ -f /etc/my.cnf ]; then
-cp /etc/my.cnf /etc/my.cnf-original_before_mariadb123upgrade
 fi
 
 echo ""
