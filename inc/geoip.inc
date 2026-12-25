@@ -208,7 +208,6 @@ geoipinstall() {
       rpm -ql GeoIP-devel GeoIP
     fi
   fi
-  cd $DIR_TMP
   cecho "GeoLiteCity database download ..." $boldyellow
   if [ -f /usr/share/GeoIP/GeoLiteCity.dat.gz ]; then
     # backup existing database in case maxmind end downloads
