@@ -4454,7 +4454,7 @@ fi
 # an FTP user that this run did not add can be another site's: leave it alone
 wp_uninstall_ftp=''
 if [[ "$INSTALL_FTP" = ok || "$INSTALL_FTP" = nodb ]]; then
-  wp_uninstall_ftp="pure-pw userdel $ftpuser >/dev/null 2>&1"
+  wp_uninstall_ftp="pure-pw userdel $ftpuser >/dev/null 2>&1 && pure-pw mkdb >/dev/null 2>&1"
 fi
 
 cat > "/root/tools/wp_uninstall_${vhostname}.sh" <<END

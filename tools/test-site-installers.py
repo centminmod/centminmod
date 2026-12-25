@@ -388,6 +388,12 @@ class Case(unittest.TestCase):
         self.assertTrue(shown and len(shown.group(1)) >= 8, run.out[-3000:])
         self.assertEqual((self.box.root / "ftp-stdin").read_text(), (shown.group(1) + "\n") * 2)
         self.assertIn("pure-pw useradd ftpuser -u nginx -g nginx -d %s/home/nginx/domains/%s\n" % (self.box.root, HOST), run.calls)
+        # without mkdb Pure-FTPd still accepts the password of a removed user
+        scripts = "".join(p.read_text() for p in (self.box.root / "root/tools").glob("wp_uninstall_*"))
+        removal = [line for line in (run.out + scripts).splitlines() if "pure-pw userdel" in line]
+        self.assertTrue(removal, run.out[-3000:])
+        for line in removal:
+            self.assertRegex(line, r"pure-pw userdel ftpuser( >/dev/null 2>&1)? && pure-pw mkdb( >/dev/null 2>&1)?$")
 
     def ftp_failed(self, run, added):
         """No FTP login is shown as created. Without a new user, no command removes the user of that name."""

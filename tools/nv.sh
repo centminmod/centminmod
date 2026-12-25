@@ -1816,7 +1816,7 @@ cecho " if grep -lE '^[^#]*(/home/nginx/domains/|/usr/local/nginx/conf/(ssl|wpin
 cecho " echo 'Nothing was removed. The nginx config files above still use files of ${vhostname}'" $boldwhite
 cecho " else" $boldwhite
 if [[ "$PUREFTPD_DISABLED" = [nN] && "$INSTALL_FTP" != nouser ]]; then
-cecho " pure-pw userdel $ftpuser" $boldwhite
+cecho " pure-pw userdel $ftpuser && pure-pw mkdb" $boldwhite
 fi
 if [[ "$sslconfig" != 'yd' ]]; then
   cecho " rm -rf /usr/local/nginx/conf/conf.d/$vhostname.conf" $boldwhite
