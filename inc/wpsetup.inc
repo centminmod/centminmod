@@ -838,7 +838,7 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
   read -ep "Do you want to auto generate FTP password (recommended) [y/n]: " autogenpass
 
   if [[ "$autogenpass" = [yY] ]]; then
-    ftppass=$(pwgen -1cnys 27)
+    ftppass=$(pwgen -1cnys 27 2>/dev/null || openssl rand -base64 27 | tr -dc 'a-zA-Z0-9')
   else
     read -ep "Create FTP password for $ftpuser (enter password): " ftppass
   
@@ -3263,7 +3263,7 @@ sed -i "/\/${vhostname}\/wp-cron.php/d" cronjoblist
 sed -i "/$vhostname cacheenabler cron/d" cronjoblist
 crontab cronjoblist
 rm -rf cronjoblist
-pure-pw userdel $ftpuser >/dev/null 2>&1
+pure-pw userdel $ftpuser >/dev/null 2>&1 && pure-pw mkdb >/dev/null 2>&1
 if [ -x /etc/init.d/nginx ]; then
   /etc/init.d/nginx restart
 else

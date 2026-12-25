@@ -1410,6 +1410,8 @@ sed -i '/^innodb_large_prefix/d' /etc/my.cnf
 # https://jira.mariadb.org/browse/MDEV-8334
 # sed -i '/^character-set-server/d' /etc/my.cnf
 
+mariadb_keep_settings
+
 echo ""
 
 cmservice mysql start

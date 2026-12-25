@@ -766,7 +766,7 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
   # echo
 
   if [[ "$autogenpass" = [yY] ]]; then
-    ftppass=$(pwgen -1cnys 21)
+    ftppass=$(pwgen -1cnys 21 2>/dev/null || openssl rand -base64 21 | tr -dc 'a-zA-Z0-9')
   else
     read -ep "Create FTP password for $ftpuser (enter password): " ftppass
   
@@ -1638,7 +1638,7 @@ cecho "-------------------------------------------------------------" $boldyello
 cecho "Commands to remove ${vhostname}" $boldwhite
 echo
 if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
-cecho "pure-pw userdel $ftpuser" $boldwhite
+cecho "pure-pw userdel $ftpuser && pure-pw mkdb" $boldwhite
 fi
 cecho " rm -rf /usr/local/nginx/conf/conf.d/$vhostname.conf" $boldwhite
 # if [[ "$vhostssl" = [yY] ]] || [[ "$vhostssl" = 'le' ]] || [[ "$vhostssl" = 'led' ]] || [[ "$vhostssl" = 'lelive' ]] || [[ "$vhostssl" = 'lelived' ]]; then

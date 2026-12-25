@@ -1105,6 +1105,10 @@ mv ib_logfile0 ib_logfile0.bak
 mv ib_logfile1 ib_logfile1.bak
 echo
 
+if [ -f /etc/my.cnf ]; then
+\cp -af /etc/my.cnf /etc/my.cnf-original_before_mariadb104upgrade
+fi
+
 if [[ "$CENTOS_EIGHT" -eq '8' && "$(rpm -qa | grep mariadb | awk '/mariadb-server-utils/')" ]]; then
     remove_mariadb_ten_three_native_module
 else
@@ -1112,6 +1116,10 @@ else
     OLDGALERA=`rpm -qa | grep galera | awk '/galera/'`
     rpm -e $OLDMARIADBSERVER
     rpm -e $OLDGALERA
+fi
+# removing the package that owns my.cnf moves it aside, put it back
+if [[ ! -f /etc/my.cnf && -f /etc/my.cnf-original_before_mariadb104upgrade ]]; then
+\cp -af /etc/my.cnf-original_before_mariadb104upgrade /etc/my.cnf
 fi
 
 mariadb104install
@@ -1133,10 +1141,6 @@ fi # CENTALTREPO_DISABLE
 # exclude MariaDB Galera Server
 if [[ -z "$(grep 'exclude=MariaDB-Galera-server' /etc/yum.repos.d/mariadb.repo)" ]]; then
 echo "exclude=MariaDB-Galera-server" >> /etc/yum.repos.d/mariadb.repo
-fi
-
-if [ -f /etc/my.cnf ]; then
-cp /etc/my.cnf /etc/my.cnf-original_before_mariadb104upgrade
 fi
 
 echo ""
@@ -1165,11 +1169,6 @@ echo ""
     cecho "* Adjust old MariaDB 10.x /etc/my.cnf " $boldyellow
     cecho "  for MariaDB 10.4.x my.cnf compatibility " $boldyellow
     echo "*************************************************"
-
-# unalias cp
-if [ -f /etc/my.cnf.rpmorig ]; then
-\cp -f /etc/my.cnf.rpmsave /etc/my.cnf
-fi
 
     if [ -f "$(which figlet)" ]; then
         figlet -ckf standard "MariaDB 10.4.x /etc/my.cnf Adjustments"
@@ -1250,6 +1249,8 @@ sed -i 's|^innodb_buffer_pool_load_at_startup|#innodb_buffer_pool_load_at_startu
 sed -i '/^innodb_large_prefix/d' /etc/my.cnf
 sed -i '/^innodb_file_format/d' /etc/my.cnf
 sed -i '/^innodb_support_xa/d' /etc/my.cnf
+
+mariadb_keep_settings
 
 echo ""
 

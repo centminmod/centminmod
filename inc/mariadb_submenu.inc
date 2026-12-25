@@ -86,6 +86,20 @@ mariadb_upgrade_result() {
   fi
 }
 
+# MariaDB only reads the my.cnf section of its own version, so settings added to the last
+# version's section stop working after a major upgrade: copy the ones the new section lacks
+mariadb_keep_settings() {
+  local kept
+  kept=$(awk '/^\[/ { on = /^\[mariadb-[0-9]/; if (on) { old = cur; cur = ""; split("", has) } next }
+    on && /^[ \t]*[A-Za-z]/ { cur = cur $0 "\n"; has[$0] }
+    END { n = split(old, l, "\n"); for (i = 1; i < n; i++) if (!(l[i] in has)) print l[i] }' /etc/my.cnf)
+  if [ -n "$kept" ]; then
+    echo "Settings kept from the previous MariaDB version's /etc/my.cnf section:"
+    echo "$kept"
+    printf '\n# kept from the previous version\n%s\n' "$kept" >> /etc/my.cnf
+  fi
+}
+
 mariadbsubmenu() {
   if [ -f /etc/my.cnf ]; then
     DT=$(date +"%d%m%y-%H%M%S")
