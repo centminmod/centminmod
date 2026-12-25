@@ -1887,7 +1887,7 @@ sed -i "/\/${vhostname}\/wp-cron.php/d" cronjoblist
 sed -i "/$vhostname cacheenabler cron/d" cronjoblist
 crontab cronjoblist
 rm -rf cronjoblist
-pure-pw userdel $ftpuser >/dev/null 2>&1
+pure-pw userdel $ftpuser >/dev/null 2>&1 && pure-pw mkdb >/dev/null 2>&1
 if [ -x /etc/init.d/nginx ]; then
   /etc/init.d/nginx restart
 else
