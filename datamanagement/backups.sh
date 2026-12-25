@@ -222,6 +222,10 @@ files_backup() {
   printf '%s\n' 'Live files are not an application snapshot. Freeze writes before the final backup.' \
     'Redis/KeyDB/PostgreSQL/Elasticsearch data requires a separate native backup.' \
     'Review identity, IP addresses, credentials, PHP and systemd settings before activation.' >> "$BASE_DIR/coverage.tsv"
+  if systemctl is-active --quiet 'postgresql-*' 2>/dev/null; then
+    echo 'WARNING: PostgreSQL is running and its databases are NOT in this backup. To save them run:' >&2
+    echo '  (umask 077; cd / && runuser -u postgres -- pg_dumpall > /root/postgresql-all.sql)' >&2
+  fi
 }
 physical_backup() {
   datam_log_phase physical-preflight

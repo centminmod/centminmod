@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='675'
+SCRIPT_INCREMENTVER='676'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -5150,9 +5150,24 @@ fi
         
         ;;
         postgresqlmenu)
-
-        postgresql_submenu
-
+        if [ -f "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_menu.log" ]; then
+            NEWDT=$(date +"%d%m%y-%H%M%S")
+            mv "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_menu.log" "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${NEWDT}_postgresql_menu.log"
+        fi
+        # set_logdate
+        CM_MENUOPT=8
+        centminlog
+        {
+        if [[ "$POSTGRESQL_MENU" == 'y' ]]; then
+          postgresql_submenu
+        else
+          echo
+          cecho "PostgreSQL Menu is disabled" $boldyellow
+          echo "To enable, add to /etc/centminmod/custom_config.inc:"
+          echo "POSTGRESQL_MENU='y'"
+          echo
+        fi
+        } 2>&1 | tee -i "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_menu.log"
         ;;
         installapc)
         
@@ -5327,6 +5342,7 @@ fi
         echo "$0 phpslot ext 74 add redis"
         echo "$0 phpslot ext 74 remove redis"
         echo "$0 compress-update"
+        echo "$0 postgresqlmenu"
         echo "$0 addwpvhost"
         echo "$0 wpcache migrate example.com --dry-run"
         echo "$0 wpcache migrate example.com"
