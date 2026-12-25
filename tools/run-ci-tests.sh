@@ -104,11 +104,12 @@ if [[ "$PORTABLE" -eq 0 && "$(uname -s)" = "Linux" ]]; then
   run_check "tools/test-nginx-recompile.py" python3 tools/test-nginx-recompile.py
   run_check "tools/test-php-recompile.py" python3 tools/test-php-recompile.py
   run_check "tools/test-php-slots.py" python3 tools/test-php-slots.py "$REPO_ROOT"
+  run_check "tools/test-postgresql.py" python3 tools/test-postgresql.py
   run_check "tools/test-recompile-shared.py" python3 tools/test-recompile-shared.py
   run_check "tools/test-xenforo-search-observer.py" python3 tools/test-xenforo-search-observer.py
 else
   echo "==> Linux/GNU-only suites skipped (OS=$(uname -s), --portable=$PORTABLE)"
-  SKIP=$((SKIP + 6))
+  SKIP=$((SKIP + 7))
 fi
 
 # 5. Optional live runtime check (requires authorized EL test host with nginx/php-fpm installed).

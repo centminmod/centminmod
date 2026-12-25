@@ -1,0 +1,31 @@
+name: PostgreSQL menu 8 tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 141.00beta01
+    paths:
+      - 'inc/postgresql.inc'
+      - 'inc/postgresql_submenu.inc'
+      - 'inc/psqladmin.inc'
+      - 'tools/test-postgresql*'
+      - '.github/workflows/cmm-postgresql.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  menu8:
+    # runs on the public repo only, like the other workflows
+    if: github.repository == 'centminmod/centminmod'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        el: [8, 9, 10]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install, admin and upgrade tests on AlmaLinux ${{ matrix.el }}
+        run: bash tools/test-postgresql-container.sh ${{ matrix.el }}
