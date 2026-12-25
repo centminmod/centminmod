@@ -245,9 +245,8 @@ while getopts ":d:s:u:" opt; do
 	 	if [ ! -f /usr/bin/pure-pw ]; then
       PUREFTPD_INSTALLED=n
       # echo "Error: pure-ftpd not installed"
-    else
-      autogenpass=y
     fi
+    autogenpass=y
 	 fi
 	;;
 	*)
@@ -854,7 +853,7 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
   # echo
 
   if [[ "$autogenpass" = [yY] ]]; then
-    ftppass=$(pwgen -1cnys 21)
+    ftppass=$(pwgen -1cnys 21 2>/dev/null || openssl rand -base64 21 | tr -dc 'a-zA-Z0-9')
     echo "FTP password auto generated: $ftppass"
   fi # autogenpass
 fi
@@ -1888,7 +1887,7 @@ sed -i "/\/${vhostname}\/wp-cron.php/d" cronjoblist
 sed -i "/$vhostname cacheenabler cron/d" cronjoblist
 crontab cronjoblist
 rm -rf cronjoblist
-pure-pw userdel $ftpuser >/dev/null 2>&1
+pure-pw userdel $ftpuser >/dev/null 2>&1 && pure-pw mkdb >/dev/null 2>&1
 if [ -x /etc/init.d/nginx ]; then
   /etc/init.d/nginx restart
 else
