@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='677'
+SCRIPT_INCREMENTVER='678'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -4605,7 +4605,7 @@ fi
           echo "POSTGRESQL_MENU='y'"
           echo
         fi
-        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_menu.log"
+        } 2>&1 | tee -i "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_menu.log"
         ;;
         9|installapc)
         if [ -f "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_apc_install.log" ]; then

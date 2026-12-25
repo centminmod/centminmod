@@ -60,6 +60,7 @@ DMOTD_CSFVERCHECK='y'              # 'n' silences csf_version_checker entirely
 DMOTD_BRANCHCHECK='y'              # 'n' silences check_git_major_branch info notice
                                    # (use when staying on a specific branch intentionally)
 DMOTD_PHPLIBCHECK='y'              # 'n' silences the missing PHP shared library warning
+DMOTD_PGSQLTRUSTCHECK='y'          # 'n' silences the PostgreSQL login without a password warning
 DMOTD_PHPCHECK='y'                 # 'n' silences the new PHP version available notice
 DMOTD_PHPCVE_2026_109618='y'       # 'n' silences the critical PHP CVE-2026-109618/109619 notice
                                    # (independent of DMOTD_PHPCHECK and all compact toggles)
@@ -946,6 +947,20 @@ php_libs_check() {
   fi
 }
 
+# A trust rule lets every local user, PHP sites included, log in as the PostgreSQL superuser
+pgsql_trust_check() {
+  [[ "$DMOTD_PGSQLTRUSTCHECK" = [yY] ]] || return 0
+  grep -qsE '^[[:space:]]*(local|host)[^#]*[[:space:]]trust([[:space:]]|$)' /var/lib/pgsql/*/data/pg_hba.conf || return 0
+  if [[ "$_DMOTD_COMPACT_EFFECTIVE" = [yY] ]]; then
+    _dmotd_push_status crit " ! PostgreSQL has a trust rule, local users need no password — see centmin.sh menu 8 option 3"
+  else
+    echo
+    cecho "===============================================================================" $boldgreen
+    cecho "PostgreSQL has a trust rule in pg_hba.conf, local users need no password. See centmin.sh menu 8 option 3" $boldyellow
+    cecho "===============================================================================" $boldgreen
+  fi
+}
+
 kernel_checks() {
   if [[ "$SSHLOGIN_KERNELCHECK" = [yY] && -f "$CMSCRIPT_GITDIR/tools/kernelcheck.sh" ]]; then
     "$CMSCRIPT_GITDIR/tools/kernelcheck.sh"
@@ -1350,6 +1365,7 @@ if [[ "$(id -u)" -eq 0 ]] || sudo -n true 2>/dev/null; then
   fi
   needrestart_check
   php_libs_check
+  pgsql_trust_check
   if [[ "$(id -u)" -eq 0 || "$SUDO_USER" ]]; then
     check_git_major_branch
     csf_version_checker
