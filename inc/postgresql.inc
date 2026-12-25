@@ -43,6 +43,20 @@ postgresqlinstall() {
     # repair an existing PGDG repo file too (e.g. moved to 42.0-69/70 by dnf update);
     # the install blocks below only run when PostgreSQL is not yet installed
     pgsql_pgdg_releasever_fix
+    # never add a second server next to existing data, PHP uses the version that is already here
+    local pgv
+    if [[ "$POSTGRESQL_BRANCHVER" && ! -f "/var/lib/pgsql/${POSTGRESQL_BRANCHVER}/data/PG_VERSION" ]]; then
+      for pgv in 19 18 17 16 15 14 13 12 11 10 9.6; do
+        [[ -f "/var/lib/pgsql/${pgv}/data/PG_VERSION" ]] || continue
+        echo "PostgreSQL $pgv already has data here, version $POSTGRESQL_BRANCHVER is not installed"
+        # pg_config is in the client package, the libpq headers PHP needs only in the devel packages.
+        # libpq5-devel only without that server, PHP 8.4+ built with a newer libpq does not start next to it
+        [[ -f "/usr/pgsql-${pgv}/include/libpq-fe.h" ]] || $YUMDNFBIN -y install "postgresql${pgv//./}-devel" --disableplugin=priorities${DISABLEREPO_DNF} || [[ -d "/usr/pgsql-${pgv}" ]] || $YUMDNFBIN -y install libpq5-devel --disableplugin=priorities${DISABLEREPO_DNF}
+        POSTGRESQL_BRANCHVER="$pgv"
+        PDOPGSQL_PHPVER="$pgv"
+        return 0
+      done
+    fi
     # Only check versions if POSTGRESQL_BRANCHVER is not already set
     if [[ -z "$POSTGRESQL_BRANCHVER" ]]; then
       if [[ -f /usr/pgsql-18/bin/pg_config ]]; then
