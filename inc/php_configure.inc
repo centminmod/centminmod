@@ -2357,7 +2357,12 @@ if [[ "$CENTOS_SEVEN" = '7' || "$CENTOS_EIGHT" -eq '8' || "$CENTOS_NINE" -eq '9'
     # and add to it the line:
     # POSTGRESQL=y
     postgresqlinstall
-    PDOPGSQL_OPT=" --with-pgsql=/usr/pgsql-${PDOPGSQL_PHPVER} --with-pdo-pgsql=/usr/pgsql-${PDOPGSQL_PHPVER}"
+    local pgsql_prefix="/usr${PDOPGSQL_PHPVER:+/pgsql-$PDOPGSQL_PHPVER}"
+    if [[ ! -x "$pgsql_prefix/bin/pg_config" ]]; then
+      echo "Error: $pgsql_prefix/bin/pg_config is missing, PHP can not be built with POSTGRESQL='y'"
+      return 1
+    fi
+    PDOPGSQL_OPT=" --with-pgsql=$pgsql_prefix --with-pdo-pgsql=$pgsql_prefix"
   else
     PDOPGSQL_OPT=""
   fi

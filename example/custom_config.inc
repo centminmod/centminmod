@@ -45,7 +45,7 @@
 # - Test changes on non-production systems first
 #
 # ==============================================================================
-# TOTAL VARIABLES DOCUMENTED: 578
+# TOTAL VARIABLES DOCUMENTED: 579
 # CATEGORIES: 53
 # BRANCH: 141.00beta01
 # LAST UPDATED: 2025-10-25 (part 5 - fixed typo, added missing variables)
@@ -85,7 +85,7 @@
 # 28. PHP Extensions - Images (5 variables)
 # 29. PHP Extensions - Other (21 variables)
 # 30. MariaDB/MySQL Installation (14 variables)
-# 31. PostgreSQL Settings (1 variable)
+# 31. PostgreSQL Settings (3 variables)
 # 32. Redis Server Settings (2 variables)
 # 33. Memcached Server Settings (7 variables)
 # 34. ImageMagick Settings (5 variables)
@@ -5408,9 +5408,11 @@
 #MONGODB_SASL='n'  
 
 # PDO PostgreSQL Extension Version
-# PostgreSQL version for pdo-pgsql extension
+# Empty builds the pgsql and pdo_pgsql PHP extensions with libpq5-devel in /usr, which
+# works with every PostgreSQL server version. Set a version, i.e. 17, only to build
+# them with that version's files in /usr/pgsql-17
 # Git History: First added 2016-01-12 (903fad47), Last modified 2016-02-15 (7240145c)
-#PDOPGSQL_PHPVER='18'
+#PDOPGSQL_PHPVER=''
 
 ################################################################################
 # 28. PHP EXTENSIONS - IMAGES
@@ -5790,20 +5792,21 @@
 #   - Installs PostgreSQL from official PostgreSQL YUM repository
 #   - Compiles PHP with PostgreSQL support during menu option 5
 #   - Creates pgsql and pdo_pgsql PHP extensions
-#   - Version controlled by PDOPGSQL_PHPVER variable (default: auto-detect latest)
+#   - Creates a server only if this server has no PostgreSQL data yet. PHP slot builds
+#     and unattended updates never create one. See POSTGRESQL_SERVER to never create one
 # OS COMPATIBILITY:
-#   - EL7: PostgreSQL 9.6-15 (15 is max; 16+ not available from PGDG)
-#   - EL8: PostgreSQL 14-18 (18 recommended default)
-#   - EL9: PostgreSQL 14-18 (18 recommended default)
-#   - EL10: PostgreSQL 14-18 (18 recommended default)
+#   - EL8: new servers with PostgreSQL 16, 17 or 18 (18 recommended default)
+#   - EL9: new servers with PostgreSQL 16, 17, 18 or 19 (18 recommended default)
+#   - EL10: new servers with PostgreSQL 16, 17, 18 or 19 (18 recommended default)
+#   - EL7: not supported
 # PACKAGES INSTALLED:
 #   - postgresql{VER}-server: PostgreSQL database server
-#   - postgresql{VER}-devel: Development headers for compilation
-#   - postgresql{VER}-libs: Client libraries
 #   - postgresql{VER}-contrib: Additional PostgreSQL modules
+#   - postgresql{VER}-libs: Client libraries
+#   - libpq5-devel: Development headers for compiling the PHP extensions
 # CONFIGURE FLAGS:
-#   - --with-pgsql=/usr/pgsql-${PDOPGSQL_PHPVER}
-#   - --with-pdo-pgsql=/usr/pgsql-${PDOPGSQL_PHPVER}
+#   - --with-pgsql=/usr
+#   - --with-pdo-pgsql=/usr
 # PHP EXTENSIONS PROVIDED:
 #   - pgsql: Native PostgreSQL extension (pg_connect, pg_query, pg_fetch_*)
 #   - pdo_pgsql: PDO driver for PostgreSQL (PDO::PGSQL)
@@ -5813,7 +5816,7 @@
 #   - PHP 8.x: Fully compatible
 # DEPENDENCIES:
 #   - PostgreSQL official YUM repository
-#   - /usr/pgsql-{VER}/ installation path
+#   - /usr/pgsql-{VER}/ installation path of the server
 # USE CASES:
 #   - Applications requiring PostgreSQL instead of MySQL/MariaDB
 #   - Multi-database environments (PostgreSQL + MariaDB)
@@ -5829,8 +5832,14 @@
 # Git History: First added 2015-09-19 (fac86b32), Last modified 2016-07-01 (90a78784)
 #POSTGRESQL='n'
 
+# PostgreSQL Server Install
+# Set to 'n' together with POSTGRESQL='y' to get the pgsql and pdo_pgsql PHP extensions
+# without a local PostgreSQL server, i.e. when the database is on another server
+#POSTGRESQL_SERVER='y'
+
 # PostgreSQL Branch Version
-# PostgreSQL major version to install
+# PostgreSQL major version for a new server: 16, 17, 18, or 19 on EL9 and EL10. A server
+# that already has data keeps its version, use centmin.sh menu 8 option 4 to upgrade it
 # Reference: https://www.postgresql.org/
 # Git History: Added 2019-02-07 (57108912)
 #POSTGRESQL_BRANCHVER='18'

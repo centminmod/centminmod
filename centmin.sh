@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='676'
+SCRIPT_INCREMENTVER='677'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -962,7 +962,7 @@ MONGODBPHP_EIGHTFOUR_VER='1.21.16'    # MongoDB PHP 8.4+ version
 MONGODBPHP_EIGHTFIVE_VER='1.21.16'    # MongoDB PHP 8.5 version
 MONGODBPHP_EIGHTSIX_VER='2.6.0'       # MongoDB PHP 8.6+ version (2.x: 1.21.x does not build on PHP 8.6)
 MONGODB_SASL='n'            # SASL not working yet leave = n
-PDOPGSQL_PHPVER='18'        # pdo-pgsql PHP extension version for postgresql
+PDOPGSQL_PHPVER=''          # empty = build pdo-pgsql with libpq5-devel in /usr, 17 = with /usr/pgsql-17
 PHP_LIBZIP='n'              # use newer libzip instead of PHP embedded zip
 PHP_ARGON='y'               # alias for PHP_LIBZIP, when PHP_ARGON='y' then PHP_LIBZIP='y'
 LIBZIP_VER='1.11.4'          # required for PHP 7.2 + with libsodium & argon2
@@ -986,7 +986,8 @@ PHP_PIE_SHA256='2ca0dff6868f1b53c095625674deef38ac698588e0a25e4321cd834a5b7553bc
 SHORTCUTS='y'                # shortcuts
 
 POSTGRESQL='n'               # set to =y to install PostgreSQL server, devel packages and pdo-pgsql PHP extension
-POSTGRESQL_BRANCHVER='18'   # PostgresSQL branch version https://www.postgresql.org/ i.e. 18
+POSTGRESQL_SERVER='y'        # set to =n with POSTGRESQL='y' for pdo-pgsql PHP extension only, no local server
+POSTGRESQL_BRANCHVER='18'   # PostgreSQL version for a new server: 16, 17, 18, or 19 on EL9/EL10 https://www.postgresql.org/
 
 IMAGEMAGICK_HEIF='n'           # experimental ImageMagick HEIF image format support
 IMAGEMAGICK_SEVEN='n'          # for EL8/EL9 ImageMagick7 7.x install instead of ImageMagick 6.x
