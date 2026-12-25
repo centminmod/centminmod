@@ -1781,7 +1781,7 @@ cecho "-------------------------------------------------------------" $boldyello
 cecho "Commands to remove ${vhostname}" $boldwhite
 echo
 if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
-cecho " pure-pw userdel $ftpuser" $boldwhite
+cecho " pure-pw userdel $ftpuser && pure-pw mkdb" $boldwhite
 fi
 if [[ "$sslconfig" != 'yd' ]] || [[ "$sslconfig" != 'ydle' ]]; then
   cecho " rm -rf /usr/local/nginx/conf/conf.d/$vhostname.conf" $boldwhite
