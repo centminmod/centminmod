@@ -1,8 +1,8 @@
 #!/bin/bash
 ###########################################################
 # Centmin Mod maintainer tool: compare the source compiled
-# dependency versions pinned in centmin.sh, installer8x.sh
-# and inc/*.inc against the latest upstream releases, and
+# dependency versions pinned in centmin.sh, installer8x.sh,
+# inc/*.inc and addons/anubis.sh against the latest upstream releases, and
 # check that every pinned version still downloads.
 #
 # Not used by centmin.sh itself, safe to run anywhere with
@@ -164,6 +164,7 @@ other|zstd|inc/compress.inc:ZSTD_VER|gh:facebook/zstd:^v1\.[0-9]+\.[0-9]+$|s/^v/
 other|libmodsecurity|MODSECURITY_LIBVER|gh:owasp-modsecurity/ModSecurity:^v3\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|any|NGINX_MODSECURITY=n default
 other|ModSecurity-nginx|MODSECURITY_NGINXVER|gh:owasp-modsecurity/ModSecurity-nginx:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|any|NGINX_MODSECURITY=n default, bump with libmodsecurity
 other|OWASP CRS|MODSECURITY_OWASPVER|gh:coreruleset/coreruleset:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^v//|tag:v{V}|major|NGINX_MODSECURITY=n default
+other|Anubis (addon)|addons/anubis.sh:ANUBIS_VER_DEFAULT|gh:TecharoHQ/anubis:^v[0-9]+\.[0-9]+\.[0-9]+$|s/^v//|url:https://github.com/TecharoHQ/anubis/releases/download/v{V}/anubis-{V}-1.x86_64.rpm|any|optional addon, bump ANUBIS_RPM_SHA256_DEFAULT too and keep the previous version's sha256
 other|checksec|CHECKSEC_VERSION|gh:slimm609/checksec:^[0-9]+\.[0-9]+\.[0-9]+$||tag:{V}|any|3.x is a Go rewrite
 other|wget (EL8)|WGET_VERSION_EIGHT|gnu:wget||url:MIRROR/centminmodparts/wget/wget-{V}.tar.gz|any|new versions need mirror upload
 other|wget (EL9)|WGET_VERSION_NINE|gnu:wget||url:MIRROR/centminmodparts/wget/wget-{V}.tar.gz|any|new versions need mirror upload

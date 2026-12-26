@@ -12,7 +12,7 @@ Practical guides for common Centmin Mod configurations and workflows.
 | [Nginx Docker Reverse Proxy](nginx-docker-reverse-proxy.md) | Nginx & Docker | 2026-01-31 | 2026-01-31 |
 | [Nginx Modules in 141.00beta01](nginx-141-modules.md) | Nginx | 2026-11-09 | 2026-12-24 |
 | [AI Crawler Maps for Nginx](nginx-ai-crawlers.md) | Nginx & Bots | 2026-11-09 | 2026-11-09 |
-| [Anubis Bot Challenge for Nginx](nginx-anubis.md) | Nginx & Bots | 2026-11-09 | 2026-11-18 |
+| [Anubis Bot Challenge for Nginx](nginx-anubis.md) | Nginx & Bots | 2026-11-09 | 2026-12-26 |
 | [MCP / SSE / LLM Reverse Proxy](nginx-mcp-proxy.md) | Nginx & AI | 2026-11-09 | 2026-11-09 |
 | [XenForo Guest Page Cache](xenforo-guest-page-cache.md) | Nginx & XenForo | 2026-11-19 | 2026-11-19 |
 | [Multiple PHP-FPM Versions (PHP-FPM Slots)](php-fpm-multi-version.md) | PHP | 2026-11-29 | 2026-12-01 |
@@ -130,6 +130,7 @@ Protect a site from scrapers with an Anubis proof-of-work challenge, using addon
 **Topics include:**
 - Building nginx with auth_request
 - Installing, checking status and uninstalling Anubis
+- Counting challenges and denies per site from the Anubis log
 - Adding the includes to a vhost, and what each page costs in checks
 - What the default bot policy allows, challenges and denies
 - Editing the bot policy and settings, including redirect domains and optional Go memory tuning

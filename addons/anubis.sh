@@ -21,15 +21,16 @@ export SYSTEMD_PAGER=''
 #                                            chosen locations
 # Existing files are never overwritten, so local edits survive a reinstall,
 # with three exceptions: a policy whose status_codes DENY is 2xx or missing gets
-# DENY: 403, an anubis.conf without the auth_basic password prompt fix gets its
-# lines added (previous files kept as .bak-<date>), and an anubis.conf identical
-# to the shipped one gets the port from BIND in the env file.
+# DENY: 403, an anubis.conf without the auth_basic password prompt fix or the page
+# address fix gets those lines (previous files kept as .bak-<date>), and an
+# anubis.conf identical to the shipped one gets the port from BIND in the env file.
 # nginx needs the auth_request module: NGINX_AUTHREQ='y' in
-# /etc/centminmod/custom_config.inc, then a centmin.sh menu 4 nginx rebuild.
+# /etc/centminmod/custom_config.inc, then a centmin.sh menu 4 nginx rebuild. It also
+# needs the set-misc module, which Centmin Mod builds by default.
 #
 # usage:
 #   addons/anubis.sh install    install or upgrade the RPM, write config once, (re)start
-#   addons/anubis.sh status     package, service, check endpoint, nginx auth_request, vhost includes
+#   addons/anubis.sh status     package, service, check endpoint, nginx modules, vhost includes
 #   addons/anubis.sh uninstall  stop and remove the RPM, refused while a vhost includes anubis*.conf
 ######################################################
 DT=$(date +"%d%m%y-%H%M%S")
@@ -37,9 +38,10 @@ CENTMINLOGDIR='/root/centminlogs'
 DIR_TMP='/svr-setup'
 CONFIGSCANBASE='/etc/centminmod'
 
-ANUBIS_VER_DEFAULT='1.28.2'
-# sha256 of the default version's x86_64 RPM, a different ANUBIS_VER skips the check
-ANUBIS_RPM_SHA256_DEFAULT='62fa6e9d66480b70f24e14655a17589f2a83e81c9015fc698c4d9492777cb52e'
+ANUBIS_VER_DEFAULT='1.29.1'
+# sha256 of the default version's x86_64 RPM, an ANUBIS_VER without a known sha256
+# skips the check
+ANUBIS_RPM_SHA256_DEFAULT='126b2e1d04fbff3bd8ed9d9d9a03cee7e946bfaf5f6819b4b65f2ab98dbc85f5'
 ANUBIS_VER="$ANUBIS_VER_DEFAULT"
 ANUBIS_INSTANCE='centminmod'
 ANUBIS_PORT='8923'
@@ -71,11 +73,12 @@ fi
 
 ANUBIS_RPM="anubis-${ANUBIS_VER}-1.x86_64.rpm"
 ANUBIS_RPM_URL="https://github.com/TecharoHQ/anubis/releases/download/v${ANUBIS_VER}/${ANUBIS_RPM}"
-if [[ "$ANUBIS_VER" = "$ANUBIS_VER_DEFAULT" ]]; then
-  ANUBIS_RPM_SHA256="$ANUBIS_RPM_SHA256_DEFAULT"
-else
-  ANUBIS_RPM_SHA256=''
-fi
+case "$ANUBIS_VER" in
+  "$ANUBIS_VER_DEFAULT" ) ANUBIS_RPM_SHA256="$ANUBIS_RPM_SHA256_DEFAULT" ;;
+  # previous default
+  1.28.2 ) ANUBIS_RPM_SHA256='62fa6e9d66480b70f24e14655a17589f2a83e81c9015fc698c4d9492777cb52e' ;;
+  * ) ANUBIS_RPM_SHA256='' ;;
+esac
 ANUBIS_ENV="/etc/anubis/${ANUBIS_INSTANCE}.env"
 ANUBIS_POLICY="/etc/anubis/${ANUBIS_INSTANCE}.botPolicies.yaml"
 ANUBIS_SERVICE="anubis@${ANUBIS_INSTANCE}"
@@ -104,13 +107,18 @@ anubis_precheck() {
 }
 
 anubis_rpm_ok() {
-  # non-empty RPM file and, for the default version, the expected sha256
+  # non-empty RPM file and, for a version with a known sha256, that sha256
   [[ -s "$1" ]] || return 1
   rpm -qp "$1" >/dev/null 2>&1 || return 1
   if [ -n "$ANUBIS_RPM_SHA256" ]; then
     [[ "$(sha256sum "$1" | awk '{print $1}')" = "$ANUBIS_RPM_SHA256" ]] || return 1
   fi
   return 0
+}
+
+anubis_bind_port() {
+  # port of the env file's BIND line, with or without quotes
+  awk -F ':' '/^BIND=/ { p = $NF } END { gsub(/["\047[:space:]]/, "", p); print p }' "$ANUBIS_ENV" 2>/dev/null
 }
 
 anubis_env_set() {
@@ -184,21 +192,81 @@ anubis_prompt_fix() {
   return 0
 }
 
-anubis_nginx_check() {
-  # 0 when the running nginx binary has the auth_request module
-  if nginx -V 2>&1 | grep -q -- '--with-http_auth_request_module'; then
-    cecho "nginx has the auth_request module" $boldgreen
+# an older anubis.conf passes the page address to Anubis unencoded and without its
+# port, so after the challenge a visitor loses every URL parameter after the first &
+# and a non-standard port. It also sends Anubis no site name on HTTP/3. Same text as
+# config/nginx/anubis.conf, like the prompt fix above
+ANUBIS_HOST_RE='^[[:space:]]*proxy_set_header Host \$http_host;[[:space:]]*$'
+ANUBIS_HOST_FIX='  # $http_host keeps a non-standard port, but is empty on HTTP/3. set_if_empty and\n  # set_escape_uri below need the set-misc module, which Centmin Mod builds by default\n  set $anubis_host $http_host;\n  set_if_empty $anubis_host $host;\n  proxy_set_header Host $anubis_host;'
+ANUBIS_ADDRESS_RE='^[[:space:]]*return 307 /\.within\.website/?redir=\$scheme://\$host\$request_uri;[[:space:]]*$'
+ANUBIS_ADDRESS_FIX='  # encode the address, or Anubis drops everything after its first &\n  set $anubis_host $http_host;\n  set_if_empty $anubis_host $host;\n  set_escape_uri $anubis_redir $scheme://$anubis_host$request_uri;\n  return 307 /.within.website/?redir=$anubis_redir;'
+
+anubis_address_fixed() {
+  ! anubis_redirect_block | grep -qE 'redir=[^;]*\$request_uri'
+}
+
+anubis_setmisc() {
+  # 0 when the running nginx binary has set_if_empty and set_escape_uri
+  nginx -V 2>&1 | grep -q 'set-misc'
+}
+
+anubis_address_fix() {
+  # replace the redirect line of an existing anubis.conf and keep every other edit
+  [ -f "$ANUBIS_NGXCONF" ] || return 0
+  anubis_address_fixed && return 0
+  if ! anubis_setmisc; then
+    # nginx would refuse the new lines
+    cecho "${ANUBIS_NGXCONF}: visitors lose URL parameters after the challenge. The fix needs the nginx" $boldyellow
+    cecho "set-misc module: rebuild nginx as shown below, then run $0 install again" $boldyellow
     return 0
   fi
-  cecho "nginx was built without the auth_request module, which Anubis subrequest mode needs" $boldyellow
-  cecho "rebuild nginx with it:" $boldyellow
-  if grep -qs "^NGINX_AUTHREQ=" "${CONFIGSCANBASE}/custom_config.inc"; then
-    echo "  1. set NGINX_AUTHREQ='y' in ${CONFIGSCANBASE}/custom_config.inc (now: $(grep "^NGINX_AUTHREQ=" "${CONFIGSCANBASE}/custom_config.inc" | tail -1))"
-  else
-    echo "  1. echo \"NGINX_AUTHREQ='y'\" >> ${CONFIGSCANBASE}/custom_config.inc"
+  if [[ "$(grep -c "$ANUBIS_ADDRESS_RE" "$ANUBIS_NGXCONF")" = '1' ]]; then
+    # the prompt fix may already have saved the previous file
+    if [ -f "${ANUBIS_NGXCONF}.bak-${DT}" ] || \cp -pf "$ANUBIS_NGXCONF" "${ANUBIS_NGXCONF}.bak-${DT}"; then
+      sed -i "\\|${ANUBIS_ADDRESS_RE}|c\\${ANUBIS_ADDRESS_FIX}" "$ANUBIS_NGXCONF"
+      if [[ "$(grep -c "$ANUBIS_HOST_RE" "$ANUBIS_NGXCONF")" = '1' ]]; then
+        sed -i "\\|${ANUBIS_HOST_RE}|c\\${ANUBIS_HOST_FIX}" "$ANUBIS_NGXCONF"
+      fi
+    fi
   fi
-  echo "  2. centmin.sh menu option 4 (Nginx Upgrade / Downgrade), the same nginx version rebuilds it"
-  echo "  3. nginx -V 2>&1 | grep -o with-http_auth_request_module"
+  if anubis_address_fixed; then
+    cecho "${ANUBIS_NGXCONF}: visitors now keep URL parameters and the port after the challenge (previous file ${ANUBIS_NGXCONF}.bak-${DT})" $boldgreen
+    cecho "if a vhost already uses it, apply the fix with: nginx -t && nprestart" $boldyellow
+  else
+    cecho "${ANUBIS_NGXCONF}: visitors lose URL parameters after the challenge. In its location @redirectToAnubis" $boldyellow
+    cecho "block, replace the 'return 307' line with these lines, then: nginx -t && nprestart" $boldyellow
+    echo -e "$ANUBIS_ADDRESS_FIX"
+  fi
+  return 0
+}
+
+anubis_nginx_check() {
+  # 0 when the running nginx binary has the modules anubis.conf and
+  # anubis_check.conf need
+  local missing='' var
+  if nginx -V 2>&1 | grep -q -- '--with-http_auth_request_module'; then
+    cecho "nginx has the auth_request module" $boldgreen
+  else
+    cecho "nginx was built without the auth_request module, which Anubis subrequest mode needs" $boldyellow
+    missing='NGINX_AUTHREQ'
+  fi
+  if anubis_setmisc; then
+    cecho "nginx has the set-misc module" $boldgreen
+  else
+    cecho "nginx was built without the set-misc module, which anubis.conf needs" $boldyellow
+    missing="$missing ORESTY_SETMISC"
+  fi
+  [ -z "$missing" ] && return 0
+  cecho "rebuild nginx:" $boldyellow
+  for var in $missing; do
+    if grep -qs "^${var}=" "${CONFIGSCANBASE}/custom_config.inc"; then
+      echo "  - set ${var}='y' in ${CONFIGSCANBASE}/custom_config.inc (now: $(grep "^${var}=" "${CONFIGSCANBASE}/custom_config.inc" | tail -1))"
+    else
+      echo "  - echo \"${var}='y'\" >> ${CONFIGSCANBASE}/custom_config.inc"
+    fi
+  done
+  echo "  - centmin.sh menu option 4 (Nginx Upgrade / Downgrade), the same nginx version rebuilds it"
+  echo "  - nginx -V 2>&1 | grep -oE 'with-http_auth_request_module|set-misc'"
   return 1
 }
 
@@ -218,8 +286,9 @@ anubis_vhost_includes() {
 anubis_install() {
   anubis_precheck || return 1
   echo
-  # before the RPM steps, so a failed download can't skip it
+  # before the RPM steps, so a failed download can't skip them
   anubis_prompt_fix
+  anubis_address_fix
   cecho "Install Anubis ${ANUBIS_VER} (${ANUBIS_RPM})" $boldyellow
   mkdir -p "${DIR_TMP}/anubis"
   local rpmfile="${DIR_TMP}/anubis/${ANUBIS_RPM}"
@@ -236,7 +305,7 @@ anubis_install() {
     fi
   fi
   if [ -z "$ANUBIS_RPM_SHA256" ]; then
-    cecho "ANUBIS_VER='${ANUBIS_VER}' is not the default ${ANUBIS_VER_DEFAULT}, RPM sha256 not checked" $boldyellow
+    cecho "no known sha256 for ANUBIS_VER='${ANUBIS_VER}' (default ${ANUBIS_VER_DEFAULT}), RPM sha256 not checked" $boldyellow
   fi
   # installs, or upgrades an older installed version
   dnf -y install "$rpmfile" || return 1
@@ -265,7 +334,7 @@ anubis_install() {
     cecho "${ANUBIS_ENV} exists, left unchanged" $boldgreen
     # the running Anubis keeps the existing BIND port, so a later ANUBIS_PORT
     # change must not move anubis.conf away from it
-    env_port=$(awk -F ':' '/^BIND=/ { p = $NF } END { gsub(/["\047[:space:]]/, "", p); print p }' "$ANUBIS_ENV")
+    env_port=$(anubis_bind_port)
     if [[ "$env_port" =~ ^[0-9]+$ && "$env_port" != "$ANUBIS_PORT" ]]; then
       cecho "ANUBIS_PORT='${ANUBIS_PORT}' differs from BIND port ${env_port} in ${ANUBIS_ENV}, keeping ${env_port}" $boldyellow
       cecho "  to change the port, edit BIND there and the port in /usr/local/nginx/conf/anubis.conf, then restart ${ANUBIS_SERVICE} and reload nginx" $boldyellow
@@ -322,7 +391,7 @@ anubis_install() {
   echo "  include /usr/local/nginx/conf/anubis.conf;"
   echo "  include /usr/local/nginx/conf/anubis_check.conf;"
   echo "then: nginx -t && nprestart"
-  if [ -f "${ANUBIS_NGXCONF}.bak-${DT}" ] && anubis_prompt_fixed; then
+  if [ -f "${ANUBIS_NGXCONF}.bak-${DT}" ] && ! cmp -s "${ANUBIS_NGXCONF}.bak-${DT}" "$ANUBIS_NGXCONF"; then
     cecho "${ANUBIS_NGXCONF} was changed: if a vhost already uses it, run nginx -t && nprestart" $boldyellow
   fi
   echo "HTTPS vhosts only unless COOKIE_SECURE=false and COOKIE_PARTITIONED=false are set in ${ANUBIS_ENV}, see /usr/local/nginx/conf/anubis.conf"
@@ -351,10 +420,21 @@ anubis_status() {
     echo "${ANUBIS_POLICY} status_codes:"
     grep -A2 '^status_codes:' "$ANUBIS_POLICY" | sed -e 's|^|  |'
   fi
-  local check_port check_code
-  check_port=$(awk -F ':' '/^BIND=/ {print $NF}' "$ANUBIS_ENV" 2>/dev/null)
-  check_code=$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Real-IP: 127.0.0.1' "http://127.0.0.1:${check_port:-$ANUBIS_PORT}/.within.website/x/cmd/anubis/api/check")
-  echo "check endpoint http://127.0.0.1:${check_port:-$ANUBIS_PORT}/.within.website/x/cmd/anubis/api/check (curl, no cookie): HTTP ${check_code}"
+  local check_port check_url check_code
+  check_port=$(anubis_bind_port)
+  check_url="http://127.0.0.1:${check_port:-$ANUBIS_PORT}/.within.website/x/cmd/anubis/api/check"
+  check_code=$(curl -s --noproxy '*' -m 5 -o /dev/null -w '%{http_code}' -H 'X-Real-IP: 127.0.0.1' "$check_url")
+  echo "check endpoint ${check_url} (curl, no cookie): HTTP ${check_code}"
+  # the default policy lets curl in, so ask again as a visitor's browser would. The
+  # address is a documentation one, a policy may allow 127.0.0.1
+  check_code=$(curl -s --noproxy '*' -m 5 -o /dev/null -w '%{http_code}' -H 'X-Real-IP: 203.0.113.1' -H 'X-Original-URI: /' -A 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0' "$check_url")
+  case "$check_code" in
+    401 ) cecho "browser check: challenged (HTTP 401)" $boldgreen ;;
+    200 ) cecho "browser check: not challenged (HTTP 200), a rule in ${ANUBIS_POLICY} lets browsers in" $boldyellow ;;
+    403 ) cecho "browser check: denied (HTTP 403), a rule in ${ANUBIS_POLICY} blocks browsers" $boldyellow ;;
+    000 ) cecho "browser check: no answer from Anubis" $boldyellow ;;
+    * ) cecho "browser check: HTTP ${check_code}, expected 401 (challenged)" $boldyellow ;;
+  esac
   echo
   anubis_nginx_check
   echo
@@ -370,6 +450,11 @@ anubis_status() {
     echo
     cecho "${ANUBIS_NGXCONF} lacks the password prompt fix: auth_basic pages behind Anubis" $boldyellow
     cecho "redirect instead of asking for the password. To add it: $0 install" $boldyellow
+  fi
+  if [ -f "$ANUBIS_NGXCONF" ] && ! anubis_address_fixed; then
+    echo
+    cecho "${ANUBIS_NGXCONF} lacks the page address fix: visitors lose URL parameters after the" $boldyellow
+    cecho "first & when they pass the challenge. To add it: $0 install" $boldyellow
   fi
   return 0
 }

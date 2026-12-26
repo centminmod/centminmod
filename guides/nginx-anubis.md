@@ -24,7 +24,7 @@ Browser → nginx ──auth_request──→ Anubis (127.0.0.1:8923)
               └─ serves your site as usual
 ```
 
-The addon is optional and never runs by itself. It installs the upstream Anubis RPM (x86_64, version 1.28.2 by default, checksum checked) and runs one service, `anubis@centminmod`, listening on 127.0.0.1 only.
+The addon is optional and never runs by itself. It installs the upstream Anubis RPM (x86_64, version 1.29.1 by default, checksum checked) and runs one service, `anubis@centminmod`, listening on 127.0.0.1 only.
 
 **Things to know before you start:**
 - **JavaScript:** browsers need it turned on to pass.
@@ -46,6 +46,7 @@ The addon is optional and never runs by itself. It installs the upstream Anubis 
    cd /usr/local/src/centminmod
    ./centmin.sh   # menu option 4, enter the same nginx version (or angie on an Angie server)
    ```
+   `anubis.conf` also needs the set-misc module. Centmin Mod builds it unless `ORESTY_SETMISC='n'` is set.
 
 3. **An HTTPS vhost** to protect, for example one created with centmin.sh menu option 2 and a Let's Encrypt certificate.
 
@@ -59,14 +60,14 @@ This installs or upgrades the RPM, writes the config files below, enables and st
 
 | File | Purpose |
 |------|---------|
-| `/etc/anubis/centminmod.env` | Service settings: listen addresses, subrequest mode, policy file, and a persistent signing key (mode 0600). Because the key persists, passed challenges survive restarts and upgrades |
+| `/etc/anubis/centminmod.env` | Service settings: listen addresses, subrequest mode, policy file, and a persistent signing key (mode 0600). Because the key persists, visitors who passed the challenge stay passed after a restart or upgrade. A visitor who is solving one during the restart gets an error page and has to open the site again |
 | `/etc/anubis/centminmod.botPolicies.yaml` | The upstream default bot policy, with the deny status changed to 403 |
 | `/usr/local/nginx/conf/anubis.conf` | nginx helper locations: the challenge pages and the redirect |
 | `/usr/local/nginx/conf/anubis_check.conf` | The `auth_request` check lines |
 
 Existing files are left unchanged, so your edits survive a reinstall or upgrade, with three exceptions:
 - A policy file whose `status_codes` `DENY` is a 2xx code, or missing, gets `DENY: 403`. The previous file is kept as `centminmod.botPolicies.yaml.bak-<date>`.
-- An `anubis.conf` from before the [password prompt fix](#password-protected-pages-redirect-instead-of-asking-for-the-password) gets its lines added. Your other edits stay, and the previous file is kept as `anubis.conf.bak-<date>`. Run `nginx -t && nprestart` afterwards.
+- An older `anubis.conf` gets the lines of the [password prompt fix](#password-protected-pages-redirect-instead-of-asking-for-the-password) and the [page address fix](#url-parameters-or-the-port-are-missing-after-the-challenge). Your other edits stay, and the previous file is kept as `anubis.conf.bak-<date>`. Run `nginx -t && nprestart` afterwards.
 - An `anubis.conf` still identical to the shipped copy is rewritten with Anubis's port when that is not the default 8923.
 
 The deny status is changed because nginx's `auth_request` treats any 2xx answer as a pass. The upstream default policy answers denied requests with 200, which nginx would let through.
@@ -166,7 +167,7 @@ Don't add `auth_request off;` to `location /` to save the second check. `locatio
 curl -sI -A 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0' https://example.com/ | grep -iE '^(HTTP|location)'
 ```
 
-Expect status `307` and a `location: https://example.com/.within.website/?redir=https://example.com/` header. Then open the site in a browser: you should see the challenge briefly, then your page. User agents the policy denies get `403`.
+Expect status `307` and a `location: https://example.com/.within.website/?redir=https%3A%2F%2Fexample.com%2F` header. Then open the site in a browser: you should see the challenge briefly, then your page. User agents the policy denies get `403`.
 
 Check everything at once:
 
@@ -177,9 +178,56 @@ Check everything at once:
 `status` shows:
 - the package and the service
 - that the check endpoint answers
-- whether nginx has auth_request
+- whether a browser without the cookie gets the challenge. Anything other than `challenged (HTTP 401)` means a policy rule lets browsers in or blocks them
+- whether nginx has the auth_request and set-misc modules
 - which nginx config files include the Anubis files
-- a warning when `anubis.conf` lacks the password prompt fix
+- a warning when `anubis.conf` lacks the password prompt fix or the page address fix
+
+## See What Anubis Does
+
+Anubis logs every challenge it shows, every challenge passed and every request a `DENY` rule stops. These commands read that log with `jq`, which Centmin Mod installs.
+
+### Counts per site
+
+```bash
+journalctl -u anubis@centminmod --since -24h -o cat | jq -aRnc '
+ reduce (inputs | fromjson? | objects | select(.host | type == "string")) as $l ({};
+   if   $l.msg == "new challenge issued" then .[$l.host].issued += 1
+   elif $l.msg == "challenge accepted"   then .[$l.host].solved += 1
+   elif $l.msg == "explicit deny"        then .[$l.host].denied += 1 else . end)
+ | to_entries[] | [.key, .value.issued // 0, .value.solved // 0, .value.denied // 0]'
+```
+
+Each line is a site, then its challenges shown, challenges passed and requests denied in the last 24 hours. For example:
+
+```
+["example.com",412,371,58]
+```
+
+- These are events, not visitors. Reloads and bots add to them, and one page can cause several denies.
+- A visitor who passed isn't counted again while the cookie is valid, 7 days by default. So a busy site can show few challenges.
+- A bot that ignores the redirect to the challenge page isn't in the log.
+- Challenges shown but none passed, on a site with real visitors, means something is wrong. Check [`REDIRECT_DOMAINS`](#visitors-see-redirect-domain-not-allowed-after-the-challenge) first.
+- The system log may not go back 24 hours on a busy server, or after a reboot if it is kept in memory only.
+
+### One visitor who says they are blocked
+
+Replace `203.0.113.9` with the visitor's IP address:
+
+```bash
+journalctl -u anubis@centminmod --since -2h -o cat | jq -aRc --arg ip 203.0.113.9 '
+ fromjson? | objects | select(."x-real-ip" == $ip)
+ | [.time, .host, .msg, .check_result.name? // "-", .err // .reason // "-"]'
+```
+
+Each line shows the time in UTC, the site, what happened, the policy rule that decided, and an error if there was one. A new challenge has no rule, so it shows `-`:
+
+```
+["2026-12-26T02:19:40.473546347Z","example.com","new challenge issued","-","-"]
+["2026-12-26T02:19:41.120418802Z","example.com","challenge accepted","threshold/moderate-suspicion","-"]
+```
+
+Behind Cloudflare, the address is the visitor's only after the change in [Sites behind Cloudflare](#sites-behind-cloudflare).
 
 ## Changing the Policy
 
@@ -200,6 +248,8 @@ Two mistakes here can open the site or lock visitors out:
 - **Start `path_regex` with `^`.** Anubis compares the pattern with the page's path and also with its own check address, `/.within.website/x/cmd/anubis/api/check`. A pattern of `/api/` matches that address on every request. As an `ALLOW` rule it lets every page through without a challenge, and as a `DENY` rule it blocks the whole site.
 - **Use only `ALLOW` and `DENY` for a path.** With a `CHALLENGE` rule, or a `WEIGH` rule that moves the path to another threshold, visitors solve the challenge and then get a "too many redirects" error. The challenge page has its own address, so passing it never counts for the path's rule.
 
+`anubis.sh status` shows the first mistake: its browser check then reports HTTP 200 or 403.
+
 This rule lets `/api/` skip the challenge:
 
 ```yaml
@@ -218,7 +268,7 @@ Set these in `/etc/centminmod/custom_config.inc` before running `install`:
 
 | Setting | Default | Purpose |
 |---------|---------|---------|
-| `ANUBIS_VER` | `1.28.2` | Anubis version. Other versions skip the checksum check |
+| `ANUBIS_VER` | `1.29.1` | Anubis version. The checksum of 1.28.2 is known too. Other versions skip the checksum check |
 | `ANUBIS_PORT` | `8923` | Anubis listen port on 127.0.0.1. Set it before the first `install`, which writes it into `centminmod.env` (`BIND`) and `anubis.conf`. To change it later, edit `BIND` in `/etc/anubis/centminmod.env` and the port in `anubis.conf` together, then restart Anubis and reload nginx. Changing `ANUBIS_PORT` and re-running `install` does not move an existing install: it keeps the `BIND` port, uses it for an unedited `anubis.conf`, and prints a warning |
 | `ANUBIS_METRICS_PORT` | `8924` | Metrics port on 127.0.0.1. The upstream default, 9090, is also Cockpit's port |
 
@@ -326,6 +376,26 @@ nginx -t && nprestart
 
 With the fix in place, a first visit to `wp-login.php` can still get a single 503 if the password is sent within about two seconds, for example from a `https://user:password@` link. The challenge adds a request, and menu 22 vhosts limit how fast `wp-login.php` can be requested. Reload the page.
 
+### URL parameters or the port are missing after the challenge
+
+A visitor opens `/search/?q=a&page=2` and lands on `/search/?q=a`. This breaks password reset links, searches and filters on a visitor's first visit. An older `anubis.conf` sent the page address to Anubis unencoded, and without a non-standard port. Add the fix and apply it:
+
+```bash
+cmupdate
+/usr/local/src/centminmod/addons/anubis.sh install
+nginx -t && nprestart
+```
+
+`install` also upgrades Anubis to the default version and restarts it. To change only the nginx file, replace the `return 307` line in the `location @redirectToAnubis` block of `/usr/local/nginx/conf/anubis.conf` with these lines instead:
+
+```nginx
+  # encode the address, or Anubis drops everything after its first &
+  set $anubis_host $http_host;
+  set_if_empty $anubis_host $host;
+  set_escape_uri $anubis_redir $scheme://$anubis_host$request_uri;
+  return 307 /.within.website/?redir=$anubis_redir;
+```
+
 ### Feeds or APIs get the challenge behind Cloudflare
 
 Cloudflare's request headers raise every request's score. See [Sites behind Cloudflare](#sites-behind-cloudflare).
@@ -336,7 +406,7 @@ Cloudflare's request headers raise every request's score. See [Sites behind Clou
 
 ### `nginx -t` fails with `unknown directive "auth_request"`
 
-nginx was built without the module. See [Prerequisites](#prerequisites).
+nginx was built without the module. See [Prerequisites](#prerequisites). `unknown directive "set_if_empty"` means the set-misc module is missing, which is covered there too.
 
 ### A path still shows the challenge after `auth_request off;`
 
