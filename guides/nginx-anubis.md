@@ -374,7 +374,11 @@ nginx -t && nprestart
   if ($sent_http_www_authenticate) { return 401; }
 ```
 
-With the fix in place, a first visit to `wp-login.php` can still get a single 503 if the password is sent within about two seconds, for example from a `https://user:password@` link. The challenge adds a request, and menu 22 vhosts limit how fast `wp-login.php` can be requested. Reload the page.
+With the fix in place, a first visit to `wp-login.php` can still get a 503 "Site Maintenance" page. The challenge adds a request, and menu 22 vhosts limit how fast `wp-login.php` can be requested. It happens in two cases:
+- The password is sent within about two seconds, for example from a `https://user:password@` link.
+- The visitor opens a WordPress password reset link, however slowly they type the password, because WordPress loads `wp-login.php` twice for it.
+
+Wait a few seconds, then reload the page. The reset link still works.
 
 ### URL parameters or the port are missing after the challenge
 
