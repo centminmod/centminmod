@@ -28,7 +28,7 @@ postgresql_submenu() {
         centminlog
         {
           postgresqlinstall || cecho "PostgreSQL was not installed, see the error above" "$boldred"
-        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_install.log"
+        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_$(date +%d%m%y-%H%M%S)_postgresql_install.log"
         ;;
       2)
         pgsql_admin_menu
@@ -106,7 +106,7 @@ postgresql_upgrade_menu() {
         centminlog
         {
           pgsql_remove_old
-        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_remove_old.log"
+        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_$(date +%d%m%y-%H%M%S)_postgresql_remove_old.log"
         ;;
       4) break ;;
       *) echo "Invalid option, please try again." ;;

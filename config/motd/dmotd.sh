@@ -951,12 +951,14 @@ php_libs_check() {
 pgsql_trust_check() {
   [[ "$DMOTD_PGSQLTRUSTCHECK" = [yY] ]] || return 0
   grep -qsE '^[[:space:]]*(local|host)[^#]*[[:space:]]trust([[:space:]]|$)' /var/lib/pgsql/*/data/pg_hba.conf || return 0
+  local _fix='see centmin.sh menu 8 option 3'
+  [[ "$POSTGRESQL_MENU" = y ]] || _fix="set POSTGRESQL_MENU='y' in /etc/centminmod/custom_config.inc, then $_fix"
   if [[ "$_DMOTD_COMPACT_EFFECTIVE" = [yY] ]]; then
-    _dmotd_push_status crit " ! PostgreSQL has a trust rule, local users need no password — see centmin.sh menu 8 option 3"
+    _dmotd_push_status crit " ! PostgreSQL has a trust rule, local users need no password — $_fix"
   else
     echo
     cecho "===============================================================================" $boldgreen
-    cecho "PostgreSQL has a trust rule in pg_hba.conf, local users need no password. See centmin.sh menu 8 option 3" $boldyellow
+    cecho "PostgreSQL has a trust rule in pg_hba.conf, local users need no password: $_fix" $boldyellow
     cecho "===============================================================================" $boldgreen
   fi
 }

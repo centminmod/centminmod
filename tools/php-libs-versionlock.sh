@@ -524,7 +524,7 @@ print(",".join(base.conf.pluginconfpath))
 
 do_update() {
   (
-    local names vendor locked gone repos paths foreign overlay lock_status blocked pending status=0
+    local names vendor pgsql locked gone repos paths foreign overlay lock_status blocked pending status=0
     adopt_stranded || exit $?
     names=$(block_names) || exit $?
     [[ -z "$names" ]] && exit 0
@@ -532,9 +532,12 @@ do_update() {
     # this script locked are unlocked and left to yum update.
     vendor=$(base_origin $names) || exit $?
     # a database server must keep getting security updates, never lock it
-    vendor=$(printf '%s\n' $vendor $(awk '/^postgresql[0-9]/' <<< "$names"))
+    pgsql=$(awk '/^postgresql[0-9]/' <<< "$names")
+    vendor=$(awk '!/^postgresql[0-9]/' <<< "$vendor")
+    [[ -n "$vendor" ]] && echo "php-libs-versionlock: unlocking OS vendor or local rpm packages: $(echo $vendor)"
+    [[ -n "$pgsql" ]] && echo "php-libs-versionlock: unlocking PostgreSQL packages so they get updates: $(echo $pgsql)"
+    vendor=$(printf '%s\n' $vendor $pgsql)
     if [[ -n "$vendor" ]]; then
-      echo "php-libs-versionlock: unlocking OS vendor or local rpm packages: $(echo $vendor)"
       names=$(awk 'FILENAME == ARGV[1] {if (NF) v[$0] = 1; next} NF && !($0 in v)' <(printf '%s\n' $vendor) <(printf '%s\n' $names)) || exit $?
     fi
     names=$(with_siblings $names) || exit $?

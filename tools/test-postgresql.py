@@ -137,6 +137,12 @@ update = function(LOCK, 'do_update')
 rc, out = bash('''adopt_stranded() { :; }; base_origin() { :; }; block_names() { printf '%s\\n' libzip postgresql18-libs postgresql18-server; }
 ''' + update[:update.index('    names=$(with_siblings')] + 'echo "left: $names"\n)\n}\ndo_update')
 check('update releases PostgreSQL locks of older versions', ('left: libzip' in out, 'postgresql18-libs postgresql18-server' in out), (True, True))
+rc, out = bash('''adopt_stranded() { :; }; base_origin() { printf '%s\\n' python3-libselinux postgresql18-libs; }; block_names() { printf '%s\\n' libzip python3-libselinux postgresql18-libs postgresql18-server; }
+''' + update[:update.index('    names=$(with_siblings')] + 'echo "left: $names"\n)\n}\ndo_update')
+check('update names PostgreSQL and OS vendor locks apart', out.splitlines(), [
+    'php-libs-versionlock: unlocking OS vendor or local rpm packages: python3-libselinux',
+    'php-libs-versionlock: unlocking PostgreSQL packages so they get updates: postgresql18-libs postgresql18-server',
+    'left: libzip'])
 check('nothing to release prints nothing', bash('adopt_stranded() { :; }; base_origin() { :; }; block_names() { echo libzip; }\n' + update[:update.index('    names=$(with_siblings')] + ')\n}\ndo_update'), (0, ''))
 
 # one version list, no exported connection settings, SQL never built from input
@@ -158,6 +164,29 @@ for line, want in {
     'local all all scram-sha-256': 1,
 }.items():
     check(f'trust rule: {line.strip()}', subprocess.run(['grep', '-qsE', pattern[0]], input=line, text=True).returncode, want)
+
+# the login warning says how to turn menu 8 on when it is off
+notice = 'grep() { return 0; }; cecho() { echo "$1"; }; _dmotd_push_status() { echo "$2"; }; DMOTD_PGSQLTRUSTCHECK=y\n' + function(DMOTD, 'pgsql_trust_check')
+for menu, want in (("POSTGRESQL_MENU='y'", False), ("POSTGRESQL_MENU='n'", True), ('unset POSTGRESQL_MENU', True)):
+    for compact in 'yn':
+        rc, out = bash(f'{notice}{menu}; _DMOTD_COMPACT_EFFECTIVE={compact}; pgsql_trust_check')
+        check(f'login warning, compact {compact}, {menu}', ('menu 8 option 3' in out, "set POSTGRESQL_MENU='y' in" in out), (True, want))
+
+# an action run twice in one centmin.sh session keeps both logs
+for name, text, keys, log in (
+    ('postgresql_submenu', SUBMENU, '1 1 5', 'install'),
+    ('postgresql_upgrade_menu', SUBMENU, '3 3 4', 'remove_old'),
+    ('pgsql_admin_menu', ADMIN, '1 1 2 2 3 3 4 4 5 5 6 6 7 7 8', 'create_role_db add_db change_password delete_role list_grants list_all delete_db'),
+):
+    with tempfile.TemporaryDirectory(prefix='cmm-pgsql-test-') as root:
+        rc, out = bash(f'''CENTMINLOGDIR={root}/logs SCRIPT_VERSION=1 DT=start; mkdir {root}/logs
+clear() {{ :; }}; cecho() {{ :; }}; centminlog() {{ :; }}; pgsql_running() {{ :; }}
+date() {{ echo x >> {root}/n; awk 'END {{print NR}}' {root}/n; }}
+postgresqlinstall() {{ echo ran; }}; pgsql_remove_old() {{ echo ran; }}; pgsql_confirm_and_execute() {{ echo ran; }}
+{function(text, name)}
+{name} <<< $'{keys.replace(' ', chr(92) + 'n')}' ''')
+        logs = [re.sub(r'^centminmod_1_\d+_postgresql_|\.log$', '', f.name) for f in Path(root, 'logs').iterdir() if f.read_text() == 'ran\n']
+        check(f'{name}: each action has its own log', sorted(logs), sorted(log.split() * 2))
 
 # settings and menu switch exist in both scripts and in the example file
 for name in ('POSTGRESQL', 'POSTGRESQL_SERVER', 'POSTGRESQL_BRANCHVER', 'PDOPGSQL_PHPVER'):

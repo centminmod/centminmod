@@ -50,43 +50,43 @@ pgsql_admin_menu() {
         centminlog
         {
           pgsql_confirm_and_execute pgsqlperm create_pgsql_role_and_db
-        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_create_role_db.log"
+        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_$(date +%d%m%y-%H%M%S)_postgresql_create_role_db.log"
         ;;
       2)
         centminlog
         {
           pgsql_confirm_and_execute pgsqlperm add_db_to_existing_role
-        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_add_db.log"
+        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_$(date +%d%m%y-%H%M%S)_postgresql_add_db.log"
         ;;
       3)
         centminlog
         {
           pgsql_confirm_and_execute pgsqlperm change_role_password
-        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_change_password.log"
+        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_$(date +%d%m%y-%H%M%S)_postgresql_change_password.log"
         ;;
       4)
         centminlog
         {
           pgsql_confirm_and_execute pgsqlperm delete_role
-        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_delete_role.log"
+        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_$(date +%d%m%y-%H%M%S)_postgresql_delete_role.log"
         ;;
       5)
         centminlog
         {
           pgsql_confirm_and_execute pgsqlperm list_role_grants
-        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_list_grants.log"
+        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_$(date +%d%m%y-%H%M%S)_postgresql_list_grants.log"
         ;;
       6)
         centminlog
         {
           pgsql_confirm_and_execute pgsqlperm list_databases_and_roles
-        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_list_all.log"
+        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_$(date +%d%m%y-%H%M%S)_postgresql_list_all.log"
         ;;
       7)
         centminlog
         {
           pgsql_confirm_and_execute pgsqlperm delete_database
-        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_postgresql_delete_db.log"
+        } 2>&1 | tee "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_$(date +%d%m%y-%H%M%S)_postgresql_delete_db.log"
         ;;
       8) return ;;
       *) echo "Invalid option, please try again." ;;
