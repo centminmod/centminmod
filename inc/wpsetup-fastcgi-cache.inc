@@ -440,12 +440,6 @@ PUREGROUP=nginx
         CNIP=$(curl -${ipv_forceopt}s${CURL_TIMEOUTS} -A "$CURL_AGENT Nginx Wordpress Vhost IP CHECK $SCRIPT_VERSION $CURL_CPUMODEL $CURL_CPUSPEED $VPS_VIRTWHAT" https://geoip.centminmod.com/v4 | jq -r '.ip')
       fi
     fi
-# skip pure-ftpd install/enable when pure-ftpd is disabled so adding a vhost
-# does not silently re-enable the service (FTP user creation is gated below)
-if [[ "$PUREFTPD_DISABLED" != [yY] ]]; then
-  pureftpinstall
-fi
-
 # Support secondary dedicated IP configuration for centmin mod
 # nginx vhost generator, so out of the box, new nginx vhosts 
 # generated will use the defined SECOND_IP=111.222.333.444 where
@@ -562,12 +556,13 @@ if [ -f /usr/local/nginx/conf/conf.d/virtual.conf ]; then
   fi
 fi
 
-TESTVHOST=$(echo $vhostname | grep '\/')
+# nginx reads _ as any other name, and a vhost for 127.0.0.1 takes the requests that the server sends to itself
+TESTVHOST=$(echo $vhostname | grep -E '/|^_$|^127([.][0-9]+)+$')
 while [[ "$TESTVHOST" ]]; do
   echo "!! only domain.com or subdomain.domain.com supported !!"
   echo "   subdirectory is not supported right now"
   read -ep "re-enter vhost domain name you want to add (without www. prefix): " vhostname
-  TESTVHOST=$(echo $vhostname | grep '\/')
+  TESTVHOST=$(echo $vhostname | grep -E '/|^_$|^127([.][0-9]+)+$')
   echo
 done
 
@@ -858,6 +853,12 @@ fi
 echo ""
 
 if [ ! -d /home/nginx/domains/$vhostname ]; then
+
+# skip pure-ftpd install/enable when pure-ftpd is disabled so adding a vhost
+# does not silently re-enable the service (FTP user creation is gated below)
+if [[ "$PUREFTPD_DISABLED" != [yY] ]]; then
+  pureftpinstall
+fi
 
 fc_dbsetup
 
@@ -3287,8 +3288,12 @@ rm -rf readme.html
 
 if [[ "$wpscache" = 'fastcgicache' ]]; then
   cecho "------------------------------------------------------------" $boldgreen
-  \wp plugin install nginx-helper --activate --allow-root
-  \wp option update rt_wp_nginx_helper_options '{"enable_purge":1,"cache_method":"enable_fastcgi","enable_map":0,"enable_log":0,"enable_stamp":1,"purge_homepage_on_edit":1,"purge_homepage_on_del":1,"purge_archive_on_edit":1,"purge_archive_on_del":1,"purge_archive_on_new_comment":1,"purge_archive_on_deleted_comment":1,"purge_page_on_mod":1,"purge_page_on_new_comment":1,"purge_page_on_deleted_comment":1,"purge_method":"unlink_files","purge_url":"","redis_hostname":"127.0.0.1","redis_port":"6379","redis_prefix":"nginx-cache:"}' --format=json --allow-root
+  wp_purge_options='{"enable_purge":1,"cache_method":"enable_fastcgi","enable_map":0,"enable_log":0,"enable_stamp":1,"purge_homepage_on_edit":1,"purge_homepage_on_del":1,"purge_archive_on_edit":1,"purge_archive_on_del":1,"purge_archive_on_new_comment":1,"purge_archive_on_deleted_comment":1,"purge_page_on_mod":1,"purge_page_on_new_comment":1,"purge_page_on_deleted_comment":1,"purge_method":"unlink_files","purge_url":"","redis_hostname":"127.0.0.1","redis_port":"6379","redis_prefix":"nginx-cache:"}'
+  if ! \wp plugin install nginx-helper --activate --allow-root ||
+    ! \wp option update rt_wp_nginx_helper_options "$wp_purge_options" --format=json --allow-root; then
+    # the cache works, but nothing empties it when a post changes
+    wp_purge_missing=y
+  fi
   \wp option get rt_wp_nginx_helper_options --format=json --allow-root
   cecho "------------------------------------------------------------" $boldgreen
   #\wp plugin install snipe-nginx-cache --activate --allow-root
@@ -3420,7 +3425,10 @@ fi
 # redis nginx cache
 if [[ "$wpscache" = 'redis' ]]; then
   cecho "------------------------------------------------------------" $boldgreen
-  \wp plugin install nginx-helper --activate --allow-root
+  if ! \wp plugin install nginx-helper --activate --allow-root; then
+    # the cache works, but nothing empties it when a post changes
+    wp_purge_missing=y
+  fi
   cecho "------------------------------------------------------------" $boldgreen
   touch "/home/nginx/domains/${vhostname}/public/wp-content/uploads/nginx-helper/nginx.log"
   chmod 0660 "/home/nginx/domains/${vhostname}/public/wp-content/uploads/nginx-helper/nginx.log"
@@ -4104,6 +4112,7 @@ if [[ "$vhostssl_opt" -eq '2' || "$vhostssl_opt" -eq '4' ]] && [[ "$ISCF_ACHECK"
 fi
 
 echo
+wp_purge_notice
 cecho "------------------------------------------------------------" $boldgreen
 cecho "To complete setup:" $boldyellow
 if [[ "$wpscache" = 'fastcgicache' ]]; then
@@ -4252,6 +4261,7 @@ cecho "wpinfo.sh script saved at:" $boldwhite
 cecho "/usr/local/nginx/conf/wpincludes/${vhostname}/wpinfo.sh" $boldwhite
 cecho "-------------------------------------------------------------" $boldyellow
 echo ""
+wp_purge_notice
 if [[ -f "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost.log" ]]; then
   # populate plain text logs for QR Code generation
   touch "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost_${vhostname}-logins.log"  
