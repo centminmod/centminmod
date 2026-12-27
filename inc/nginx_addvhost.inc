@@ -567,11 +567,6 @@ PUREGROUP=nginx
     fi
 # CURRENTIP=$(echo $SSH_CLIENT | awk '{print $1}')
 # CURRENTCOUNTRY=$(curl -${ipv_forceopt}s https://ipinfo.io/$CURRENTIP/country)
-# skip pure-ftpd install/enable when pure-ftpd is disabled so adding a vhost
-# does not silently re-enable the service (FTP user creation is gated below)
-if [[ "$PUREFTPD_DISABLED" != [yY] ]]; then
-  pureftpinstall
-fi
 
 # Support secondary dedicated IP configuration for centmin mod
 # nginx vhost generator, so out of the box, new nginx vhosts 
@@ -654,6 +649,16 @@ read -ep "Enter vhost domain name to add (without www. prefix): " vhostname
    if [[ "$checkidn_vhost" = '0' ]]; then
      vhostname=$(echo $vhostname | idn)
    fi
+
+# nginx reads _ as any other name, and a vhost for 127.0.0.1 takes the requests that the server sends to itself
+if [[ "$vhostname" = _ || "$vhostname" =~ ^127([.][0-9]+)+$ ]]; then
+  echo
+  echo " Error: $vhostname is not a domain name"
+  echo
+  echo " Aborting nginx vhost creation..."
+  echo
+  exit 1
+fi
 
 if [ -d "/home/nginx/domains/$vhostname" ]; then
   echo ""
@@ -797,6 +802,12 @@ fi
 echo ""
 
 if [ ! -d "/home/nginx/domains/$vhostname" ]; then
+
+# skip pure-ftpd install/enable when pure-ftpd is disabled so adding a vhost
+# does not silently re-enable the service (FTP user creation is gated below)
+if [[ "$PUREFTPD_DISABLED" != [yY] ]]; then
+  pureftpinstall
+fi
 
 # Checking Permissions, making directories, example index.html
 umask 027

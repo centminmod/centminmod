@@ -254,6 +254,18 @@ while getopts ":d:s:u:" opt; do
 	;;
      esac
 done
+shift $((OPTIND - 1))
+# getopts stops at the first word without an option, so options after it would be lost. Empty words, for
+# example of an empty variable, hide nothing
+if [[ "$*" = *[![:space:]]* ]]; then
+  echo "Error: nvwp does not know what to do with: $*"
+  usage
+fi
+# nginx reads _ as any other name, and a vhost for 127.0.0.1 takes the requests that the server sends to itself
+if [[ "$vhostname" = _ || "$vhostname" =~ ^127([.][0-9]+)+$ ]]; then
+  echo "Error: -d '$vhostname' is not a domain name"
+  usage
+fi
 
 if [[ "$vhostssl" && "$sslconfig" ]]; then
   RUN=y
