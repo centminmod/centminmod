@@ -191,8 +191,11 @@ site_install_recover() {
       cecho "FAILED: nginx can not start with the vhost files of $vhostname. They were moved aside:" $boldyellow
       for (( n = 1; n < ${#moved[@]}; n += 2 )); do echo " ${moved[n]}"; done
       if [[ "$rc" = 0 ]]; then
-        service nginx reload >/dev/null 2>&1
-        cecho "nginx -t passes again and nginx runs without $vhostname. The other sites are not affected" $boldyellow
+        if service nginx reload >/dev/null 2>&1; then
+          cecho "nginx -t passes again and nginx runs without $vhostname" $boldyellow
+        else
+          cecho "nginx -t passes again without $vhostname, but nginx could not be reloaded. Check it with: service nginx status" $boldyellow
+        fi
       else
         cecho "nginx -t still fails because of another file. No site works after the next restart until this is fixed:" $boldyellow
         site_install_emerg "$after"
@@ -257,6 +260,9 @@ site_install_name() {
   # without idn and python an internationalized name stays as it is: letters outside ASCII count as x
   [[ ${#name} -le 253 && "$name" != *$'\n'* ]] || return 1
   printf '%s\n' "$name" | LC_ALL=C tr '\200-\377' x | LC_ALL=C grep -Eqx "$label([.]$label)*" || return 1
+  # nginx reads _ as any other name, and a vhost for 127.0.0.1 takes the requests that the server sends to
+  # itself, for example to check nginx after an update. Another IP address can be a server in a local network
+  [[ "$name" != _ && ! "$name" =~ ^127([.][0-9]+)+$ ]] || return 1
   vhostname=$name
 }
 

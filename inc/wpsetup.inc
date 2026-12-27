@@ -611,8 +611,11 @@ wpcache_rollback() {
 wpcache_undo() {
   trap - INT TERM HUP
   wpcache_fail "$1"
-  wpcache_rollback "$wpc_bak"
-  wpcache_fail "nothing was migrated: $wpc_domain is back on its previous Cache Enabler setup"
+  if wpcache_rollback "$wpc_bak"; then
+    wpcache_fail "nothing was migrated: $wpc_domain is back on its previous Cache Enabler setup"
+  else
+    wpcache_fail "$wpc_domain was not migrated, and it is not fully back on its previous setup. Fix the errors above, then run: centmin-cli.sh wpcache restore $wpc_domain $wpc_bak"
+  fi
   return 1
 }
 
@@ -1258,12 +1261,6 @@ PUREGROUP=nginx
         CNIP=$(curl -${ipv_forceopt}s${CURL_TIMEOUTS} -A "$CURL_AGENT Nginx Wordpress Vhost IP CHECK $SCRIPT_VERSION $CURL_CPUMODEL $CURL_CPUSPEED $VPS_VIRTWHAT" https://geoip.centminmod.com/v4 | jq -r '.ip')
       fi
     fi
-# skip pure-ftpd install/enable when pure-ftpd is disabled so adding a vhost
-# does not silently re-enable the service (FTP user creation is gated below)
-if [[ "$PUREFTPD_DISABLED" != [yY] ]]; then
-  pureftpinstall
-fi
-
 # Support secondary dedicated IP configuration for centmin mod
 # nginx vhost generator, so out of the box, new nginx vhosts 
 # generated will use the defined SECOND_IP=111.222.333.444 where
@@ -1684,6 +1681,13 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
 fi
 
 echo ""
+
+# skip pure-ftpd install/enable when pure-ftpd is disabled so adding a vhost
+# does not silently re-enable the service (FTP user creation is gated below)
+if [[ "$PUREFTPD_DISABLED" != [yY] ]]; then
+  site_install_refuse
+  pureftpinstall
+fi
 
 site_install_begin
 if [ "$INSTALL_BUILT" = y ]; then
@@ -4177,7 +4181,11 @@ fi
 # redis nginx cache
 if [[ "$wpscache" = 'redis' ]]; then
   cecho "------------------------------------------------------------" $boldgreen
-  \wp plugin install nginx-helper --activate --allow-root
+  if ! \wp plugin install nginx-helper --activate --allow-root; then
+    # the cache works, but nothing empties it when a post changes
+    INSTALL_PART=failed
+    wp_missing+=', the purge of the page cache (Nginx Helper)'
+  fi
   cecho "------------------------------------------------------------" $boldgreen
   touch "/home/nginx/domains/${vhostname}/public/wp-content/uploads/nginx-helper/nginx.log"
   chmod 0660 "/home/nginx/domains/${vhostname}/public/wp-content/uploads/nginx-helper/nginx.log"
@@ -4204,8 +4212,12 @@ fi
 # fastcgi_cache: Nginx Helper purges the cache files when posts change
 if [[ "$wpscache" = 'fastcgicache' ]]; then
   cecho "------------------------------------------------------------" $boldgreen
-  \wp plugin install nginx-helper --activate --allow-root
-  \wp option update rt_wp_nginx_helper_options '{"enable_purge":1,"cache_method":"enable_fastcgi","enable_map":0,"enable_log":0,"enable_stamp":1,"purge_homepage_on_edit":1,"purge_homepage_on_del":1,"purge_archive_on_edit":1,"purge_archive_on_del":1,"purge_archive_on_new_comment":1,"purge_archive_on_deleted_comment":1,"purge_page_on_mod":1,"purge_page_on_new_comment":1,"purge_page_on_deleted_comment":1,"purge_method":"unlink_files","purge_url":"","redis_hostname":"127.0.0.1","redis_port":"6379","redis_prefix":"nginx-cache:"}' --format=json --allow-root
+  if ! \wp plugin install nginx-helper --activate --allow-root ||
+    ! \wp option update rt_wp_nginx_helper_options '{"enable_purge":1,"cache_method":"enable_fastcgi","enable_map":0,"enable_log":0,"enable_stamp":1,"purge_homepage_on_edit":1,"purge_homepage_on_del":1,"purge_archive_on_edit":1,"purge_archive_on_del":1,"purge_archive_on_new_comment":1,"purge_archive_on_deleted_comment":1,"purge_page_on_mod":1,"purge_page_on_new_comment":1,"purge_page_on_deleted_comment":1,"purge_method":"unlink_files","purge_url":"","redis_hostname":"127.0.0.1","redis_port":"6379","redis_prefix":"nginx-cache:"}' --format=json --allow-root; then
+    # the cache works, but nothing empties it when a post changes
+    INSTALL_PART=failed
+    wp_missing+=', the purge of the page cache (Nginx Helper)'
+  fi
   \wp option get rt_wp_nginx_helper_options --format=json --allow-root
   cecho "------------------------------------------------------------" $boldgreen
   \wp plugin install autoptimize --activate --allow-root

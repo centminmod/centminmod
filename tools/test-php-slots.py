@@ -923,7 +923,8 @@ def check_extensions():
         (scan / "memcache.ini").unlink()
         r, calls = run("CMM_PHP_SLOT=86; php_slot_extensions", CMM_PHP_SLOT_EXTS="memcache", VER="8.6.0", VERNUM="80600")
         assert "rc=0" in r.stdout and "memcache is not built" not in r.stdout + r.stderr and [c.split()[0] for c in calls] == ["memcached-installer"] and " mc=y/" in calls[0], (calls, r.stdout)
-        (scan / "memcache.ini").unlink(missing_ok=True)
+        if (scan / "memcache.ini").exists():
+            (scan / "memcache.ini").unlink()
         # at/above PHPMEMCACHE_MAXVERNUM: best effort (a new slot: no memcache.ini yet) says so and
         # builds memcached alone, a list refuses it
         r, calls = run("CMM_PHP_SLOT=86; unset CMM_PHP_SLOT_EXTS; PHP_MEMCACHE=y; PHPMEMCACHE_MAXVERNUM=80600; php_slot_extensions", VER="8.6.0", VERNUM="80600")

@@ -2225,7 +2225,7 @@ update_nginxconf() {
 update_nginx_sslbuffer() {
   [[ "$NGINX_ALLOWOVERRIDE" = [yY] && -d /usr/local/nginx/conf/conf.d ]] || return 0
   command -v nginx >/dev/null 2>&1 || return 0
-  local re='^[[:space:]]*ssl_buffer_size[[:space:]]+(1369|4k);' v bak files=()
+  local re='^[[:space:]]*ssl_buffer_size[[:space:]]+(1369|4k);' v bak left='' files=()
   for v in /usr/local/nginx/conf/conf.d/*.conf; do
     [[ -f "$v" && ! -L "$v" ]] && grep -qE "$re" "$v" && files+=("$v")
   done
@@ -2234,7 +2234,7 @@ update_nginx_sslbuffer() {
     echo "nginx -t fails before any change: ssl_buffer_size 1369/4k -> 16k update skipped"
     return 0
   fi
-  bak="${CENTMINLOGDIR:-/root/centminlogs}/sslbuffer-update-$(date +%d%m%y-%H%M%S)"
+  bak="${CENTMINLOGDIR:-/root/centminlogs}/sslbuffer-update-$(date +%d%m%y-%H%M%S)-$BASHPID"
   mkdir -p "$bak" && cp -a "${files[@]}" "$bak/" || return 0
   for v in "${files[@]}"; do
     sed -i -E 's/^([[:space:]]*)ssl_buffer_size[[:space:]]+(1369|4k);/\1ssl_buffer_size 16k;/' "$v" \
@@ -2244,8 +2244,17 @@ update_nginx_sslbuffer() {
     rm -rf "$bak"
     echo "ssl_buffer_size 16k applies at the next nginx reload (ngxreload) or restart"
   else
-    cp -a "$bak"/*.conf /usr/local/nginx/conf/conf.d/
-    echo "WARNING: nginx -t failed after the ssl_buffer_size update; vhosts restored (copies in $bak)"
+    for v in "${files[@]}"; do
+      ! cmp -s "$bak/${v##*/}" "$v" || continue
+      # only a file that is still as this update left it. Another program can have changed it since
+      if sed -E 's/^([[:space:]]*)ssl_buffer_size[[:space:]]+(1369|4k);/\1ssl_buffer_size 16k;/' "$bak/${v##*/}" | cmp -s - "$v"; then
+        cp -a "$bak/${v##*/}" "$v"
+      else
+        echo "not restored, because it was changed meanwhile: $v"
+        left=' except those named above'
+      fi
+    done
+    echo "WARNING: nginx -t failed after the ssl_buffer_size update; vhosts restored${left} (copies in $bak)"
   fi
   return 0
 }

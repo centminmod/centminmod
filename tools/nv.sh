@@ -322,6 +322,13 @@ while getopts ":d:s:u:" opt; do
 	;;
      esac
 done
+shift $((OPTIND - 1))
+# getopts stops at the first word without an option, so options after it would be lost. Empty words, for
+# example of an empty variable, hide nothing
+if [[ "$*" = *[![:space:]]* ]]; then
+  echo "Error: nv does not know what to do with: $*"
+  usage
+fi
 
 if [[ "$vhostssl" && "$sslconfig" ]]; then
   RUN=y
@@ -549,10 +556,10 @@ run_letsdebug() {
     if [ ! -f /usr/bin/jq ]; then
         yum -q -y install jq
     fi
-    letsdebug_id=$(curl -s --data "{\"method\":\"http-01\",\"domain\":\"$letsdebug_domain\"}" -H 'content-type: application/json' https://letsdebug.net | jq -r '.ID')
+    letsdebug_id=$(curl -s ${CURL_TIMEOUTS} --data "{\"method\":\"http-01\",\"domain\":\"$letsdebug_domain\"}" -H 'content-type: application/json' https://letsdebug.net | jq -r '.ID')
     sleep 6
     echo
-    curl -s -H 'accept: application/json' "https://letsdebug.net/$letsdebug_domain/${letsdebug_id}" | jq | tee "${CENTMINLOGDIR}/letsdebug-${letsdebug_domain}-${DT}.log"
+    curl -s ${CURL_TIMEOUTS} -H 'accept: application/json' "https://letsdebug.net/$letsdebug_domain/${letsdebug_id}" | jq | tee "${CENTMINLOGDIR}/letsdebug-${letsdebug_domain}-${DT}.log"
     echo
 }
 

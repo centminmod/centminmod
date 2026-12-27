@@ -566,12 +566,6 @@ PUREGROUP=nginx
     fi
 # CURRENTIP=$(echo $SSH_CLIENT | awk '{print $1}')
 # CURRENTCOUNTRY=$(curl -${ipv_forceopt}s https://ipinfo.io/$CURRENTIP/country)
-# skip pure-ftpd install/enable when pure-ftpd is disabled so adding a vhost
-# does not silently re-enable the service (FTP user creation is gated below)
-if [[ "$PUREFTPD_DISABLED" != [yY] ]]; then
-  pureftpinstall
-fi
-
 # Support secondary dedicated IP configuration for centmin mod
 # nginx vhost generator, so out of the box, new nginx vhosts 
 # generated will use the defined SECOND_IP=111.222.333.444 where
@@ -796,6 +790,13 @@ if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
 fi
 
 echo ""
+
+# skip pure-ftpd install/enable when pure-ftpd is disabled so adding a vhost
+# does not silently re-enable the service (FTP user creation is gated below)
+if [[ "$PUREFTPD_DISABLED" != [yY] ]]; then
+  site_install_refuse
+  pureftpinstall
+fi
 
 site_install_begin
 if [ "$INSTALL_BUILT" = y ]; then

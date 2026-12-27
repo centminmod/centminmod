@@ -395,6 +395,10 @@ class Case(unittest.TestCase):
         for line in removal:
             self.assertRegex(line, r"pure-pw userdel ftpuser( >/dev/null 2>&1)? && pure-pw mkdb( >/dev/null 2>&1)?$")
 
+    def ftp_setup(self, run):
+        """Menus 2 and 22 set up Pure-FTPd once, before they add its user."""
+        self.assertEqual(re.findall(r"(?m)^(pureftpinstall|pure-pw useradd)\b", run.calls), ["pureftpinstall", "pure-pw useradd"])
+
     def ftp_failed(self, run, added):
         """No FTP login is shown as created. Without a new user, no command removes the user of that name."""
         self.assertIn("FTP username for %s FAILED" % HOST, run.out)
@@ -460,11 +464,13 @@ class Status(unittest.TestCase):
     def test_names(self):
         long = "a" * 63
         good = {"Shop.Test": "shop.test", "a.b-c.example": "a.b-c.example", "xn--mller-kva.test": "xn--mller-kva.test", "test": "test",
-                "a_b.test": "a_b.test", long + ".test": long + ".test"}
+                "a_b.test": "a_b.test", long + ".test": long + ".test", "1.example.org": "1.example.org", "10.0.0.1.example.org": "10.0.0.1.example.org",
+                "_dmarc.example.org": "_dmarc.example.org", "123": "123", "4u.test": "4u.test", "a.1": "a.1", "192.168.1.10": "192.168.1.10",
+                "0.0.0.0": "0.0.0.0", "1.2": "1.2", "127.example.org": "127.example.org", "127.0.0.1.example.org": "127.0.0.1.example.org", "127": "127"}
         for name, expected in good.items():
             self.assertEqual(self.shell("vhostname=$NAME; site_install_name; echo \"$? $vhostname\"", NAME=name).stdout, "0 %s\n" % expected)
         for name in ("", "-s", "a b", "a/b", "a;b.test", "*.wild.test", "*", ".", "..", ".test", "test.", "a..b", "a.-b.test", "a-.test", "$(id).test",
-                     "a'b.test", "a\nb.test", "a" * 64 + ".test", ".".join(["a" * 49] * 6)):
+                     "a'b.test", "a\nb.test", "a" * 64 + ".test", ".".join(["a" * 49] * 6), "_", "127.0.0.1", "127.1", "127.0.0.53"):
             self.assertEqual(self.shell("vhostname=$NAME; site_install_name; echo \"$? $vhostname\"", NAME=name).stdout, "1 %s\n" % name, name)
         # with idn, with python3 only, and with neither
         idn = "idn() { [[ $CHARSET = UTF-8 ]] && sed 's/m\u00fcller/xn--mller-kva/'; }\n"
@@ -524,6 +530,11 @@ class Source(unittest.TestCase):
                 self.assertRegex(code, r"timeout [0-9]+ nginx -t", line)
         for name in ("tools/nv.sh", "inc/nginx_addvhost.inc"):
             self.assertEqual([line for line in read(name).splitlines() if re.search(r"^[^#]*\bnginx -t\b", line) and "cecho" not in line], [], name)
+        # each question to letsdebug.net has one too
+        for name, count in (("tools/nv.sh", 2), ("inc/letsdebug.inc", 6)):
+            self.assertEqual([line.count("curl -s ${CURL_TIMEOUTS} ") for line in read(name).splitlines() if "https://letsdebug.net" in line], [1] * count, name)
+        for name in ("tools/nv.sh", "centmin.sh", "centmin-cli.sh"):
+            self.assertRegex(read(name), r"(?m)^CURL_TIMEOUTS=' --max-time [0-9]+ ", name)
 
     def test_files_before_the_vhost_that_includes_them(self):
         for name in ("tools/nv.sh", "inc/nginx_addvhost.inc", "inc/wpsetup.inc"):
@@ -542,6 +553,60 @@ class Source(unittest.TestCase):
     def test_temporary_log_is_gone(self):
         uses = [line.strip() for line in read("inc/wpsetup.inc").splitlines() if "/tmp/setupwp.log" in line]
         self.assertEqual(uses, ["if [ -f /tmp/setupwp.log ]; then", "rm -rf /tmp/setupwp.log"])
+
+    def test_wpcache_way_back(self):
+        # wpcache migrate failed, and putting the old state back worked or failed too
+        source = read("inc/wpsetup.inc")
+        script = "\n".join([re.search(r"(?m)^wpcache_fail\(\) .*$", source).group(), function(source, "wpcache_undo"),
+                            "wpcache_rollback() { echo \"rollback $1\"; return $RC; }", "wpc_domain=%s wpc_bak=/backup" % HOST,
+                            "wpcache_undo 'the update failed'; echo \"code $?\""])
+        for rc, told in ((0, "nothing was migrated: %s is back on its previous Cache Enabler setup" % HOST),
+                         (1, "%s was not migrated, and it is not fully back on its previous setup. Fix the errors above, then run: "
+                             "centmin-cli.sh wpcache restore %s /backup" % (HOST, HOST))):
+            out = subprocess.run([BASH, "-c", script], env=dict(os.environ, RC=str(rc)), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 encoding="utf-8", timeout=20).stdout
+            self.assertEqual(out, "wpcache error: the update failed\nrollback /backup\nwpcache error: %s\ncode 1\n" % told)
+
+
+class Startup(Case):
+    """update_nginx_sslbuffer of inc/cpcheck.inc, which centmin.sh runs each time it starts."""
+
+    def update(self, second):
+        """Two vhosts with an old value. The second nginx -t runs the given commands first."""
+        self.fresh()
+        for name in "ab":
+            self.box.put("usr/local/nginx/conf/conf.d/%s.conf" % name, "server {\n  ssl_buffer_size 4k;\n}\n")
+        root = str(self.box.root)
+        (self.box.root / "usr/bin/cmp").symlink_to(shutil.which("cmp"))
+        self.box.script("usr/local/sbin/nginx", "#!%s\necho >> %s/tests\n[ $(wc -l < %s/tests) != 2 ] || { cd %s/usr/local/nginx/conf/conf.d; %s; }\n"
+                        % (BASH, root, root, root, second))
+        self.box.put(CMM[1:] + "/update.sh", "NGINX_ALLOWOVERRIDE=y CENTMINLOGDIR=%s%s\n" % (root, LOGS)
+                     + self.box.moved(function(read("inc/cpcheck.inc"), "update_nginx_sslbuffer")) + "update_nginx_sslbuffer\n")
+        run = self.box.run("update.sh")
+        self.assertEqual((run.code, (self.box.root / "tests").read_text().count("\n")), (0, 2), run.out)
+        return run, ["".join((self.box.root / "usr/local/nginx/conf/conf.d" / (name + ".conf")).read_text().split()) for name in "ab"]
+
+    def test_ssl_buffer_size(self):
+        old, new = "server{ssl_buffer_size4k;}", "server{ssl_buffer_size16k;}"
+        self.assertEqual(self.update("true")[1], [new, new])
+        run, files = self.update("false")
+        self.assertEqual(files, [old, old], run.out)
+        self.assertNotIn("changed meanwhile", run.out)
+        self.assertIn("vhosts restored (copies in ", run.out)
+        # another command wrote to one of the files in between
+        run, files = self.update("echo '# mine' >> a.conf; false")
+        self.assertEqual(files, [new + "#mine", old], run.out)
+        self.assertRegex(run.out, r"(?m)^not restored, because it was changed meanwhile: \S+/a\.conf$")
+        self.assertNotRegex(run.out, r"changed meanwhile: \S+/b\.conf")
+        self.assertIn("vhosts restored except those named above (copies in ", run.out)
+
+    def test_ssl_buffer_size_at_the_same_second(self):
+        # two starts of centmin.sh: each has its own copies. The date of this server stands still
+        self.update("false")
+        (self.box.root / "tests").unlink()
+        self.assertEqual(self.box.run("update.sh").code, 0)
+        folders = list((self.box.root / LOGS[1:]).glob("sslbuffer-update-*"))
+        self.assertEqual([sorted(path.name for path in folder.iterdir()) for folder in folders], [["a.conf", "b.conf"]] * 2)
 
 
 class ControlC(Case):
@@ -720,12 +785,30 @@ class Nv(Case):
         for args, host in (((), "none"), (("-s", "y"), "none"), (("-d",), "none"), (("-d", ""), "none"), (("-d", "a b", "-s", "y"), "a_b"),
                            (("-d", "a/b", "-s", "y"), "a_b"), (("-d", HOST, "-s", "bogus"), HOST), (("-d", HOST, "-s", "live"), HOST),
                            (("-d", HOST, "-s", "Lelive"), HOST), (("-d", HOST, "-x"), HOST), (("-u", "ftpuser"), "none"),
-                           (("-d", "-s", "y"), "-s"), (("-d", "*.wild.test", "-s", "y"), "_.wild.test"), (("-d", "a;b.test", "-s", "n"), "a_b.test")):
+                           (("-d", "-s", "y"), "-s"), (("-d", "*.wild.test", "-s", "y"), "_.wild.test"), (("-d", "a;b.test", "-s", "n"), "a_b.test"),
+                           (("-d", "_", "-s", "n"), "_"), (("-d", "127.0.0.1", "-s", "n"), "127.0.0.1"), (("help",), "none")):
             with self.subTest(args=args):
                 run = self.expect(self.box.nv(*args), 2, site="failed", host=host)
                 self.assertIn("Usage:", run.out)
                 self.assertNotRegex(run.calls, r"(?m)^(acmetool|pure-pw|pwgen|service|openssl)")
                 self.assertEqual(self.box.tree(), before)
+
+    def test_word_without_an_option(self):
+        # what follows such a word was never read: nv -d domain extra -s y made a site without HTTPS
+        before = self.box.tree()
+        for args, left in ((("extra", "-s", "y"), "extra -s y"), (("-s", "y", "extra"), "extra"), (("", "-s", "y"), " -s y"), (("--", "-s", "y"), "-s y")):
+            with self.subTest(args=args):
+                run = self.expect(self.box.nv("-d", HOST, *args), 2, site="failed")
+                self.assertIn("Error: nv does not know what to do with: %s\n" % left, run.out)
+                self.assertEqual(self.box.tree(), before)
+        # empty words at the end hide nothing, for example "$user" "$password" in a script
+        for words in (("",), ("", ""), (" ",), ("\t", "")):
+            with self.subTest(words=words):
+                self.fresh()
+                self.expect(self.box.nv("-d", HOST, "-s", "y", *words), 0, tls="ok")
+
+    def test_site_of_a_local_network(self):
+        self.expect(self.box.nv("-d", "192.168.1.10", "-s", "n"), 0, host="192.168.1.10")
 
     def test_broken_before(self):
         # another site's vhost breaks nginx -t: nothing is built
@@ -751,6 +834,16 @@ class Nv(Case):
                 self.assertEqual(older.read_text(), "older\n")
                 self.assertIn("nginx -t passes again and nginx runs without " + HOST, run.out)
                 self.assertIn(" pure-pw userdel ftpuser && pure-pw mkdb\n", run.out)
+
+    def test_reload_failure(self):
+        # the new vhost is moved aside, and nginx can not be reloaded, for example because it does not run
+        run = self.box.nv("-d", HOST, "-s", "n", STUB_BAD=HOST + "*.conf", STUB_FAIL="service nginx reload")
+        self.expect(run, 1, site="failed")
+        self.assertIn("service nginx reload\n", run.calls)
+        self.assertIn("nginx -t passes again without %s, but nginx could not be reloaded" % HOST, run.out)
+        for text in ("nginx runs without", "not affected"):
+            self.assertNotIn(text, run.out)
+        self.set_aside(run, [".conf.failed"])
 
     def test_neighbour_half_written(self):
         # another run is writing its vhost: nginx -t fails for a moment, before the build or after it
@@ -1094,8 +1187,9 @@ class Menu2(Case):
         def check(run):
             self.expect(run, run.code, site="failed")
             self.assertIn("vhost for %s already exists" % HOST, run.out)
+            self.assertNotIn("pureftpinstall", run.calls)
 
-        self.each("", 1, check, existing=True)
+        self.each("", 1, check, existing=True, config=dict(PUREFTPD_DISABLED="n"))
 
     def test_nginx_failure(self):
         def check(run):
@@ -1120,15 +1214,18 @@ class Menu2(Case):
         def check(run):
             self.assertEqual((run.results[0][1:], run.out.count("LEFT=")), (("failed", "none", "none"), 0), run.out[-2500:])
             self.assertNotRegex(run.out, "FTP (user|pass)[^:]*(entered|generated): ")
-            self.assertNotRegex(run.calls, r"(?m)^(acmetool|pure-pw|openssl req|systemctl reload|service)")
+            # with FTP enabled, Pure-FTPd is not set up either
+            self.assertNotRegex(run.calls, r"(?m)^(acmetool|pure|openssl req|systemctl reload|service)")
             self.assertEqual(self.box.tree(), self.before)
 
         for host, there, env, code, text in (
                 (HOST, "usr/local/nginx/conf/conf.d/%s.conf" % HOST, {}, 1, "%s.conf already exists" % HOST),
                 (HOST.title(), "home/nginx/domains/%s/x" % HOST.title(), {}, 1, "already exists"), ("a;b.test", None, {}, 2, "is not a domain name"),
+                ("_", None, {}, 2, "is not a domain name"), ("127.0.0.1", None, {}, 2, "is not a domain name"),
                 (HOST, None, dict(STUB_FAIL="nginx -t"), 1, "nginx -t fails already")):
             for entry in self.ENTRIES[:2]:
-                for pure, answers in (("y", ""), ("n", "ftpuser\ny\n")):
+                # anything but y and n sets up Pure-FTPd too, without the questions about its user
+                for pure, answers in (("y", ""), ("n", "ftpuser\ny\n"), ("yes", ""), ("", "")):
                     with self.subTest(host=host, there=there, entry=entry, pure=pure):
                         self.fresh(PUREFTPD_DISABLED=pure)
                         if there:
@@ -1143,7 +1240,7 @@ class Menu2(Case):
 
     def test_ftp(self):
         ftp = dict(PUREFTPD_DISABLED="n")
-        self.each(MENU2["n"] + "ftpuser\ny\n", 0, lambda run: self.ftp_created(self.expect(run, run.code)), self.ENTRIES[:2], config=ftp)
+        self.each(MENU2["n"] + "ftpuser\ny\n", 0, lambda run: (self.ftp_created(self.expect(run, run.code)), self.ftp_setup(run)), self.ENTRIES[:2], config=ftp)
         self.each(MENU2["n"] + "ftpuser\nn\n" + SECRETS[1] + "\n", 0, lambda run: self.ftp_created(self.expect(run, run.code)),
                   self.ENTRIES[1:2], config=ftp)
         self.each(MENU2["n"] + "ftpuser\ny\n", 0, lambda run: self.ftp_created(self.expect(run, run.code)), self.ENTRIES[1:2],
@@ -1294,6 +1391,17 @@ class WordPress(Case):
                 else:
                     self.assertNotIn("but without", run.out)
 
+    def test_page_cache_purge(self):
+        # without its plugin the cache of nginx keeps old pages until they expire
+        for cache, fail in (("redis", "wp plugin install nginx-helper *"), ("fastcgicache", "wp plugin install nginx-helper *"),
+                            ("fastcgicache", "wp option update rt_wp_nginx_helper_options *")):
+            with self.subTest(cache=cache, fail=fail):
+                self.fresh(WP_FASTCGI_CACHE="y")
+                run = self.box.nvwp("-d", HOST, "-e", "admin@example.org", "-c", cache, STUB_FAIL=fail,
+                                    STUB_MODULES="ngx_cache_purge set-misc-nginx-module redis2-nginx-module ngx_http_redis")
+                self.expect(run, 75, app="partial", tls="ok")
+                self.partial(run, "the purge of the page cache (Nginx Helper)")
+
     def partial(self, run, text):
         text = "Wordpress for %s works, but without: %s\n" % (HOST, text)
         mail = (self.box.root / "mail").read_text()
@@ -1311,6 +1419,7 @@ class WordPress(Case):
                     (self.box.root / "usr/bin" / without).unlink()
                 run = self.expect(self.box.nvwp(*good, **env), 0, app="ok", tls="ok")
                 self.ftp_created(run)
+                self.ftp_setup(run)
                 logins = next((self.box.root / LOGS[1:]).glob("*-logins-ftp.log")).read_text()
                 self.assertIn("FTP password: " + (self.box.root / "ftp-stdin").read_text().splitlines()[0], logins)
         for fail in ("pure-pw useradd*", "pure-pw mkdb"):
@@ -1487,7 +1596,7 @@ class WordPress(Case):
                 (HOST.upper(), "usr/local/nginx/conf/conf.d/%s.ssl.conf" % HOST, {}, 1, "already exists"),
                 ("*.wild.test", None, {}, 2, "is not a domain name"), (HOST, None, dict(STUB_FAIL="nginx -t"), 1, "nginx -t fails already")):
             for entry in (("centmin.sh", "menu", "22"), ("centmin-cli.sh", "addwpvhost")):
-                for pure, ftp in (("y", ""), ("n", "ftpuser\ny\n")):
+                for pure, ftp in (("y", ""), ("n", "ftpuser\ny\n"), ("yes", ""), ("", "")):
                     with self.subTest(host=host, entry=entry, pure=pure):
                         self.fresh(PUREFTPD_DISABLED=pure)
                         if there:
@@ -1500,7 +1609,7 @@ class WordPress(Case):
                         self.assertIn(text, run.out)
                         self.assertEqual((run.results[0][1:], run.out.count("LEFT=")), (("failed", "none", "none"), 0))
                         self.assertNotRegex(run.out, "FTP (user|pass)[^:]*(entered|generated): ")
-                        self.assertNotRegex(run.calls, r"(?m)^(acmetool|mysqladmin create|crontab|pure-pw|wp |openssl req)")
+                        self.assertNotRegex(run.calls, r"(?m)^(acmetool|mysqladmin create|crontab|pure|wp |openssl req)")
                         self.assertEqual(self.box.tree(), before)
 
 
