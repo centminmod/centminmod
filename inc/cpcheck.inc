@@ -384,6 +384,8 @@ fix_wordpress_accept_encoding() {
 }
 
 normalize_accept_encoding() {
+  # without nginx.conf a restart would only stop a running nginx
+  [ -f /usr/local/nginx/conf/nginx.conf ] || return 0
   # https://community.centminmod.com/posts/98553/
   if [ ! -f /usr/local/nginx/conf/normalize_encoding.conf ]; then
 cat > /usr/local/nginx/conf/normalize_encoding.conf <<EOF
@@ -1066,6 +1068,8 @@ initial_pip_updates() {
 }
 
 update_webp_inc() {
+  # without nginx.conf a restart would only stop a running nginx
+  [ -f /usr/local/nginx/conf/nginx.conf ] || return 0
   if [[ -f /usr/local/nginx/conf/webp.conf && "$(grep -q 'webpok' /usr/local/nginx/conf/webp.conf; echo $?)" -ne '0' ]] && [[ -f /usr/local/src/centminmod/config/nginx/webp.conf && "$(grep -q 'webpok' /usr/local/src/centminmod/config/nginx/webp.conf; echo $?)" -eq '0' ]]; then
     \cp -af /usr/local/src/centminmod/config/nginx/webp.conf /usr/local/nginx/conf/webp.conf
     chown nginx:nginx /usr/local/nginx/conf/webp.conf
@@ -1221,7 +1225,8 @@ opt_sslcache() {
     # create new nginx shared ssl cache name SSLv2 so not to conflict with any existing
     # shared ssl cache from existing ssl cache name = SSL
     sed -i "s|shared:SSL:.*|shared:SSLv2:${sslcachesize}m;|" /usr/local/nginx/conf/ssl_include.conf
-    if [[ "$opt_sslcache_silent" != 'silent' ]]; then
+    # without nginx.conf a restart would only stop a running nginx
+    if [[ "$opt_sslcache_silent" != 'silent' && -f /usr/local/nginx/conf/nginx.conf ]]; then
       cmservice_if_enabled nginx restart >/dev/null 2>&1
     fi
   fi
@@ -1268,6 +1273,8 @@ disable_avahi() {
 }
 
 dft_phpupstream() {
+  # without nginx.conf a restart would only stop a running nginx
+  [ -f /usr/local/nginx/conf/nginx.conf ] || return 0
   if [ ! -f /usr/local/nginx/conf/default_phpupstream.conf ]; then
 cat > "/usr/local/nginx/conf/default_phpupstream.conf"<<EOF
 upstream dft_php {
@@ -1478,6 +1485,8 @@ check_memcachedflush() {
 
 ngxmaster_openfiles() {
   # raise nginx process' open files limit from 1024
+  # without nginx.conf a restart would only stop a running nginx
+  [ -f /usr/local/nginx/conf/nginx.conf ] || return 0
   if [[ "$CENTOS_SEVEN" -eq '7' && -f /etc/init.d/nginx && ! "$(grep -w 'ulimit -n 524288' /etc/init.d/nginx)" ]]; then
     sed -i 's/#!\/bin\/sh/#!\/bin\/sh\nulimit -n 524288\n/' /etc/init.d/nginx
     if [[ "$CENTOS_SEVEN" -eq '7' || "$CENTOS_EIGHT" -eq '8' ]]; then
@@ -1499,6 +1508,8 @@ ngx_gzipbuffersfix() {
 ngx_brotlibuffersfix() {
   # raising default brotli_buffers setting to accommodate very very
   # large javascript js file libraries that can be as large as 5+ MB
+  # without nginx.conf a restart would only stop a running nginx
+  [ -f /usr/local/nginx/conf/nginx.conf ] || return 0
   if [[ -f /usr/local/nginx/conf/brotli_inc.conf && "$(grep -w 'brotli_buffers 32 8k;' /usr/local/nginx/conf/brotli_inc.conf)" ]]; then
     sed -i 's|brotli_buffers .*|brotli_buffers 1024 8k;|' /usr/local/nginx/conf/brotli_inc.conf
     cmservice_if_enabled nginx restart >/dev/null 2>&1
@@ -2482,7 +2493,8 @@ fixphpfpm_includes() {
 fixphpfpm_httpproxy() {
   # CVE-2016-5385
   # https://www.nginx.com/blog/mitigating-the-httpoxy-vulnerability-with-nginx/
-  if [ -d /usr/local/nginx/conf ]; then
+  # without nginx.conf a restart would only stop a running nginx
+  if [ -f /usr/local/nginx/conf/nginx.conf ]; then
   {
   DT=$(date +"%d%m%y-%H%M%S")
   for pif in $(find /usr/local/nginx/conf -type f -name "*.conf" -o -name "fastcgi_params" | egrep 'php|fastcgi_params'); do

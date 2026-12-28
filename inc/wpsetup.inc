@@ -185,7 +185,7 @@ dbsetup() {
 # after a failed setup of the Nginx Helper plugin (wp_purge_missing=y). In the summary, which is mailed and saved
 # too, and again at the end of the run. inc/wpsetup-fastcgi-cache.inc uses it as well
 wp_purge_notice() {
-  [[ "$wp_purge_missing" = [yY] ]] || return 0
+  [[ "$wp_purge_missing" = [yY] && "$wp_absent" != y ]] || return 0
   cecho "------------------------------------------------------------" $boldgreen
   cecho "WARNING: Wordpress for $vhostname works, but nothing empties its page cache when a" $boldyellow
   cecho "post changes, because the Nginx Helper plugin could not be installed or set up." $boldyellow
@@ -2814,11 +2814,11 @@ if [[ -d "/home/nginx/domains/${vhostname}/public" ]]; then
     fi
   fi
 
-cd /home/nginx/domains/${vhostname}/public${WPSUBDIR}
- 
-\wp core download --allow-root
- 
-\wp core config --dbname=$DB --dbuser=$DBUSER --dbpass=$DBPASS --allow-root
+# wp_absent=y: there is no WordPress. The end of this run says so
+wp_absent=n
+cd /home/nginx/domains/${vhostname}/public${WPSUBDIR} && \wp core download --allow-root || wp_absent=y
+
+\wp core config --dbname=$DB --dbuser=$DBUSER --dbpass=$DBPASS --allow-root || wp_absent=y
  
 NEWPREFIX=$(echo $RANDOM)
 sed -i "s/'wp_';/'${NEWPREFIX}_';/g" wp-config.php
@@ -2835,7 +2835,7 @@ if [[ -z "$(crontab -l 2>&1 | grep '\/${vhostname}/wp-cron.php')" ]]; then
     mkdir -p /home/nginx/domains/${vhostname}/cronjobs
     cp cronjoblist /home/nginx/domains/${vhostname}/cronjobs/cronjoblist-before-wp-cron.txt
     # only insert cronjob if one doesn't already exist
-    if [[ -z $(grep "${vhostname}\/wp-cron.php" cronjoblist) ]]; then
+    if [[ -z $(grep -F "/${vhostname}/wp-cron.php" cronjoblist) ]]; then
       if [[ "$wpcli_ssldefault" = '1' ]] || [[ "$vhostssl" = [yY] ]] || [[ "$vhostssl" = 'le' ]] || [[ "$vhostssl" = 'led' ]] || [[ "$vhostssl" = 'lelive' ]] || [[ "$vhostssl" = 'lelived' ]]; then
         echo "#*/15 * * * * sleep ${DELAY}s > /dev/null 2>&1; curl -skD - -H \"Cookie: wordpress_logged_in\" \"https://${vhostname}/wp-cron.php?doing_wp_cron\" -o /dev/null 2>&1" >> cronjoblist
       else
@@ -2848,7 +2848,7 @@ if [[ -z "$(crontab -l 2>&1 | grep '\/${vhostname}/wp-cron.php')" ]]; then
     crontab -l
 fi
 
-\wp core install --url=http://${vhostname}${WPSUBDIR} --title=${vhostname} --admin_email=${WPADMINEMAIL} --admin_password=${WPADMINPASS} --admin_name=${WPADMINUSER} --allow-root
+\wp core install --url=http://${vhostname}${WPSUBDIR} --title=${vhostname} --admin_email=${WPADMINEMAIL} --admin_password=${WPADMINPASS} --admin_name=${WPADMINUSER} --allow-root || wp_absent=y
 
 # change admin userid from 1 to a random 6 digit number
 # WP_PREFIX=$(wp eval 'echo $GLOBALS["table_prefix"];')
@@ -3218,7 +3218,7 @@ if [[ "$wpscache" = [nN] ]]; then
     mkdir -p /home/nginx/domains/${vhostname}/cronjobs
     cp cronjoblist /home/nginx/domains/${vhostname}/cronjobs/cronjoblist-before-wp-cacheenabler.txt
     # only insert cronjob if one doesn't already exist
-    if [[ -z $(grep "$vhostname cacheenabler cron" cronjoblist) ]]; then
+    if [[ -z $(grep -F "\"$vhostname cacheenabler cron\"" cronjoblist) ]]; then
       echo "16 23 * * * echo \"$vhostname cacheenabler cron\" > /dev/null 2>&1; sleep ${DELAY}s > /dev/null 2>&1; rm -rf /home/nginx/domains/${vhostname}/public${WPSUBDIR}/wp-content/cache/cache-enabler/* > /dev/null 2>&1" >> cronjoblist
     fi
     cp cronjoblist /home/nginx/domains/${vhostname}/cronjobs/cronjoblist-after-wp-cacheenabler.txt
@@ -3249,6 +3249,8 @@ fi
   cecho "/root/tools/wp_uninstall_${vhostname}.sh" $boldyellow
   cecho "------------------------------------------------------------" $boldgreen
 
+# for sed: the cron lines of shop.example.com are not those of example.com
+wp_host_re=${vhostname//./[.]}
 cat > "/root/tools/wp_uninstall_${vhostname}.sh" <<END
 #!/bin/bash
 echo "-------------------------------------------------------------------------"
@@ -3282,12 +3284,14 @@ rm -rf /root/.acme.sh/${vhostname}
 rm -rf /root/.acme.sh/${vhostname}_ecc
 rm -rf /usr/local/nginx/conf/acmevhostbackup/${vhostname}.ssl.conf-acmebackup-*
 rm -rf /usr/local/nginx/conf/acmevhostbackup/${vhostname}.conf-backup-removal-https-default-*
-crontab -l > cronjoblist
-sed -i "/wp_updater_${vhostname}.sh/d" cronjoblist
-sed -i "/\/${vhostname}\/wp-cron.php/d" cronjoblist
-sed -i "/$vhostname cacheenabler cron/d" cronjoblist
-crontab cronjoblist
-rm -rf cronjoblist
+# not in a file: the current folder can be one that was deleted above. Only a complete list is loaded, as
+# the cron jobs of everything else on this server are in it too
+if cronjobs=\$(crontab -l); then
+  cronjobs=\$(printf '%s\n' "\$cronjobs" | sed -r -e '/wp_updater_${wp_host_re}[.]sh([^[:alnum:].-]|\$)/d' -e '/\/${wp_host_re}\/wp-cron[.]php/d' -e '/"${wp_host_re} cacheenabler cron"/d') &&
+    printf '%s\n' "\$cronjobs" | crontab -
+else
+  crontab -l 2>&1 | grep -q '^no crontab for '
+fi || echo "FAILED: the cron jobs of ${vhostname} are still there. Delete their lines with: crontab -e"
 pure-pw userdel $ftpuser >/dev/null 2>&1 && pure-pw mkdb >/dev/null 2>&1
 if [ -x /etc/init.d/nginx ]; then
   /etc/init.d/nginx restart
@@ -3416,7 +3420,7 @@ ENDA
 
 chmod 0700 /root/tools/wp_updater_${vhostname}.sh
 
-if [[ -z "$(crontab -l 2>&1 | grep wp_updater_${vhostname}.sh)" ]]; then
+if [[ -z "$(crontab -l 2>&1 | grep -F "/wp_updater_${vhostname}.sh ")" ]]; then
     # generate random number of seconds to delay cron start
     # making sure wp_updater for several wordpress nginx installs
     # do not run at very same time during cron scheduling
@@ -3560,6 +3564,7 @@ chmod +x /usr/local/nginx/conf/wpincludes/${vhostname}/wpinfo.sh
 fi
 
 {
+[[ "$wp_absent" != y ]] || echo "WordPress was NOT installed on $vhostname: ignore the WordPress steps below. Fix the cause, uninstall this unfinished site, then run the install again"
 echo 
 if [[ "$PUREFTPD_DISABLED" = [nN] ]]; then
 cecho "-------------------------------------------------------------" $boldyellow
@@ -3759,17 +3764,19 @@ elif [[ "$wpscache" = 'redis' ]]; then
   cecho "------------------------------------------------------------" $boldgreen
 fi
 } 2>&1 | tee /tmp/setupwp.log
+wp_mail_subject="${vhostname} Wordpress Installed"
+[[ "$wp_absent" != y ]] || wp_mail_subject="${vhostname} Wordpress Install FAILED"
 if [ -f /usr/sbin/sendmail ]; then
 sendmail -i $WPADMINEMAIL <<END
 From: $WPADMINEMAIL_FROM
 To: $WPADMINEMAIL
-Subject: ${vhostname} Wordpress Installed $(date)
+Subject: ${wp_mail_subject} $(date)
 
 $(cat /tmp/setupwp.log)
 
 END
 else
-cat -v /tmp/setupwp.log | /usr/bin/tr -cd '\11\12\15\40-\176' | perl -pe 's/\x1b.*?[mGKH]//g' | dos2unix | mail -r $WPADMINEMAIL_FROM -s "${vhostname} Wordpress Installed `date`" $WPADMINEMAIL
+cat -v /tmp/setupwp.log | /usr/bin/tr -cd '\11\12\15\40-\176' | perl -pe 's/\x1b.*?[mGKH]//g' | dos2unix | mail -r $WPADMINEMAIL_FROM -s "${wp_mail_subject} `date`" $WPADMINEMAIL
 fi
 cp -a /tmp/setupwp.log "${CENTMINLOGDIR}/setupwp-$(date +"%d%m%y-%H%M%S").log"
 rm -rf /tmp/setupwp.log
@@ -3801,7 +3808,11 @@ chown -R nginx:nginx /home/nginx/domains/${vhostname}/public
 
 echo
 cecho "-------------------------------------------------------------" $boldyellow
-cecho "vhost for $vhostname wordpress setup successfully" $boldwhite
+if [[ "$wp_absent" = y ]]; then
+  cecho "vhost for $vhostname wordpress setup FAILED" $boldyellow
+else
+  cecho "vhost for $vhostname wordpress setup successfully" $boldwhite
+fi
 cecho "$vhostname setup info log saved at: " $boldwhite
 cecho "${CENTMINLOGDIR}/centminmod_${SCRIPT_VERSION}_${DT}_wordpress_addvhost.log" $boldwhite
 cecho "-------------------------------------------------------------" $boldyellow
@@ -3883,6 +3894,13 @@ fi
     fi
     echo
   fi
+fi
+if [[ "$wp_absent" = y ]]; then
+  cecho "Error: WordPress was not installed on $vhostname, see the messages above" $boldyellow
+  cecho "fix the cause, then delete this unfinished site and run the install again:" $boldyellow
+  echo " /root/tools/wp_uninstall_${vhostname}.sh"
+  cecho "this script does not delete the database $DB, to delete it too:" $boldyellow
+  echo " ${ALIAS_MYSQLADMIN} drop $DB"
 fi
 
 else
