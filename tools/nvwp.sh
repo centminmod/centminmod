@@ -1821,7 +1821,7 @@ sed -i "/define('DB_COLLATE', '');/ a\
 /** Enable core updates for minor releases (default) **/\ndefine('DISABLE_WP_CRON', true);\ndefine('WP_AUTO_UPDATE_CORE', 'minor' );\ndefine('WP_POST_REVISIONS', 10 );\ndefine('EMPTY_TRASH_DAYS', 10 );\ndefine('WP_CRON_LOCK_TIMEOUT', 60 );\
 " wp-config.php
 
-if [[ -z "$(crontab -l 2>&1 | grep '\/${vhostname}/wp-cron.php')" ]]; then
+if [[ -z "$(crontab -l 2>&1 | grep -F "/${vhostname}/wp-cron.php")" ]]; then
     # generate random number of seconds to delay cron start
     # making sure they do not run at very same time during cron scheduling
     DELAY=$(echo ${RANDOM:0:3})
@@ -1864,6 +1864,8 @@ fi # wp install if web root exists
   cecho "/root/tools/wp_uninstall_${vhostname}.sh" $boldyellow
   cecho "------------------------------------------------------------" $boldgreen
 
+# for sed: the cron lines of shop.example.com are not those of example.com
+wp_host_re=${vhostname//./[.]}
 cat > "/root/tools/wp_uninstall_${vhostname}.sh" <<END
 #!/bin/bash
 echo "-------------------------------------------------------------------------"
@@ -1893,12 +1895,14 @@ rm -rf /usr/local/nginx/conf/ssl/${vhostname}
 rm -rf /usr/local/nginx/conf/wpincludes/${vhostname}/rediscache_${vhostname}.conf
 rm -rf /usr/local/nginx/conf/wpincludes/${vhostname}/wpcacheenabler_${vhostname}.conf
 rm -rf /root/.acme.sh/${vhostname}
-crontab -l > cronjoblist
-sed -i "/wp_updater_${vhostname}.sh/d" cronjoblist
-sed -i "/\/${vhostname}\/wp-cron.php/d" cronjoblist
-sed -i "/$vhostname cacheenabler cron/d" cronjoblist
-crontab cronjoblist
-rm -rf cronjoblist
+# not in a file: the current folder can be one that was deleted above. Only a complete list is loaded, as
+# the cron jobs of everything else on this server are in it too
+if cronjobs=\$(crontab -l); then
+  cronjobs=\$(printf '%s\n' "\$cronjobs" | sed -r -e '/wp_updater_${wp_host_re}[.]sh([^[:alnum:].-]|\$)/d' -e '/\/${wp_host_re}\/wp-cron[.]php/d' -e '/"${wp_host_re} cacheenabler cron"/d') &&
+    printf '%s\n' "\$cronjobs" | crontab -
+else
+  crontab -l 2>&1 | grep -q '^no crontab for '
+fi || echo "FAILED: the cron jobs of ${vhostname} are still there. Delete their lines with: crontab -e"
 pure-pw userdel $ftpuser >/dev/null 2>&1 && pure-pw mkdb >/dev/null 2>&1
 if [ -x /etc/init.d/nginx ]; then
   /etc/init.d/nginx restart

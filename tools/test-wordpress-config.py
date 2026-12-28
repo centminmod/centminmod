@@ -260,6 +260,240 @@ def installer_cache_vhost(source, vhost, prefix, cache="redis"):
     return installer_sed(branch, vhost, 7 if cache == "fastcgicache" else 6, WPSUBDIR=prefix)
 
 
+def check_site_setup():
+    # Parts of menu 22 and of a Centmin Mod start, cut out of the source and run with stub programs. All
+    # their paths point into a temporary directory.
+    def part(text, start, end):
+        at = text.index(start)
+        return text[at:text.index(end, at) + len(end)]
+
+    def try_files(vhost):
+        # number of active try_files directives for each location
+        blocks, found = [""], {}
+        for line in vhost.splitlines():
+            line = line.split("#")[0].strip()
+            if line.startswith("location "):
+                found[line] = 0
+            if line.startswith("try_files "):
+                found[next(b for b in reversed(blocks) if b.startswith("location "))] += 1
+            if line.endswith("{"):
+                blocks.append(line)
+            elif line.startswith("}"):
+                blocks.pop()
+        assert blocks == [""], blocks
+        return found
+
+    host = "site.example.org"
+    line = {"wp-cron": "1 1 * * * curl http://%s/wp-cron.php?doing_wp_cron\n", "cache": '1 1 * * * echo "%s cacheenabler cron" > /dev/null\n',
+            "updater": "1 1 * * * /root/tools/wp_updater_%s.sh >/dev/null 2>&1\n"}
+    others = "MAILTO=root\n" + "".join(text % name for text in line.values() for name in (
+        "shop." + host, "my-" + host, host + ".sh", host + ".shop", host.replace(".", "-")))
+    for name in (*GENERATORS[:2], "tools/nvwp.sh"):
+        with tempfile.TemporaryDirectory(prefix="cmm-wp-site-") as directory:
+            base = Path(directory).resolve()
+            local = [("/usr/local/nginx", str(base / "nginx")), ("/home/nginx", str(base / "home")), ("/root/tools", str(base / "tools")),
+                     ("/home/fastcgicache_wp", str(base / "zones"))]
+            source = (ROOT / name).read_text(encoding="utf-8")
+            for old, new in local:
+                source = source.replace(old, new)
+            for folder in ("nginx/conf/conf.d", "tools"):
+                (base / folder).mkdir(parents=True)
+            executable(base / "bin/crontab", 'if [[ "$1" != -l ]]; then cat "$1" > "$CRON.new" && mv "$CRON.new" "$CRON"\n'
+                       'elif [[ -n "$CRON_CLOSED" ]]; then echo "crontab: closed" >&2; exit 1\n'
+                       'elif [[ -f "$CRON" ]]; then cat "$CRON"\nelse echo "no crontab for root" >&2; exit 1; fi')
+            executable(base / "bin/wp", 'echo "wp $1 $2" >> "$CALLS"; [[ "$2" != "$WP_FAILS" ]]')
+            if sys.platform == "darwin":
+                executable(base / "bin/sed", '[[ "$1" != -i ]] || { shift; set -- -i "" "$@"; }\nexec /usr/bin/sed "$@"')
+            cron, calls = base / "cron", base / "calls"
+
+            def run(code, **env):
+                return shell('cecho() { echo "$1"; }\n' + code, **{
+                    "PATH": str(base / "bin") + os.pathsep + ENV["PATH"], "CRON": str(cron), "CALLS": str(calls), "vhostname": host,
+                    "WPSUBDIR": "", "DB": "wpdb1", "ALIAS_MYSQLADMIN": "mysqladmin", "CENTMINLOGDIR": str(base), "wpscache": "n", **env})
+
+            # each cache choice leaves one active try_files in the location of the site, and never two in a location
+            for prefix in ("", "/blog") if name in GENERATORS[:2] else ():
+                for tag, vhost_file in (("ENSS", host + ".conf"), ("END", host + ".conf"), ("ESS", host + ".ssl.conf")):
+                    template = render(heredoc(source, "conf.d/${vhostname}.ssl.conf" if tag == "ESS" else "conf.d/$vhostname.conf", tag),
+                                      prefix, vhostname=host, wpsubdir_value=prefix.lstrip("/"))
+                    for cache in ("y", "n", "redis", "fastcgicache") if "fastcgi" in name else ("y", "n", "redis"):
+                        path = base / "nginx/conf/conf.d" / vhost_file
+                        path.write_text(template, encoding="utf-8")
+                        for choice in ("fastcgicache", "[nN]", "redis"):
+                            start = 'if [[ "$wpscache" = ' + (choice if choice == "[nN]" else "'" + choice + "'") + " ]]; then\n    if [ -f "
+                            if start in source:
+                                assert run(part(source, start, "\nfi\n"), wpscache=cache, WPSUBDIR=prefix).returncode == 0
+                        found = try_files(path.read_text(encoding="utf-8"))
+                        assert found["location " + (prefix or "/") + " {"] == 1 and max(found.values()) == 1, (name, tag, prefix, cache, found)
+                        path.unlink()
+
+            # the uninstall script removes the cron lines of its own site only, also from a folder that it deleted
+            zone_name = part(source, "fastcgicache_name=$(echo ", "\n") if "fastcgi" in name else ""
+            write = part(source, 'cecho "Created uninstall script"', "\nEND\n")
+            uninstall = run(zone_name + write, ftpuser="ftpu", wpscache="fastcgicache" if zone_name else "n")
+            assert uninstall.returncode == 0, uninstall.stderr
+            script = (base / "tools" / ("wp_uninstall_" + host + ".sh")).read_text(encoding="utf-8")
+            assert subprocess.run(["bash", "-n"], input=script, encoding="utf-8").returncode == 0
+            if zone_name:
+                # a site with another cache choice has no zone and no folder, also if this shell still knows the name of another site.
+                # Without a name a rm would delete the folders of all sites
+                folders = base / "zones"
+                for cache, known in (("y", ""), ("n", ""), ("redis", ""), ("redis", zone_name), ("fastcgicache", "")):
+                    assert run(known + "vhostname=other.example\n" + write, ftpuser="ftpu", wpscache=cache).returncode == 0
+                    other = (base / "tools/wp_uninstall_other.example.sh").read_text(encoding="utf-8")
+                    assert "pure-pw userdel ftpu" in other and not re.search("keys_zone|wpfastcgi_cache_path|" + re.escape(str(folders)), other), (cache, known, other)
+
+                # its own FastCGI cache zone and folder go, and no other: without the zone of another site Nginx does not start,
+                # and with the folder the next site of this name would show old pages
+                sites = (host, "shop." + host, host + ".shop")
+                for site in sites:
+                    added = run(zone_name + part(source, "fastcgicache_zonesetup() {", "\n}\n") + "fastcgicache_zonesetup\n", vhostname=site)
+                    assert added.returncode == 0, added.stderr
+                    (folders / site.replace(".", "") / "a/bc").mkdir(parents=True)
+                    (folders / site.replace(".", "") / "a/bc/page").write_text("302", encoding="utf-8")
+                zones = base / "nginx/conf/wpfastcgi_cache_path_includes.conf"
+                before = zones.read_text(encoding="utf-8").splitlines()
+                assert len(before) == 3, before
+                nginx_ran = shutil.which("nginx") is not None
+
+                def nginx_test():
+                    if nginx_ran:
+                        built = subprocess.run(["nginx", "-V"], encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+                        (base / "nginx.conf").write_text(
+                            "pid %s/pid;\nerror_log stderr;\nevents {}\nhttp {\naccess_log off;\ninclude %s;\n" % (base, zones)
+                            + "".join("%s_temp_path %s/%s;\n" % (kind.replace("-", "_"), base, kind) for kind in re.findall(r"--http-([a-z-]+)-temp-path=", built))
+                            + "server {\nlisten 127.0.0.1:8099;\n"
+                            + "".join("location /%s/ { fastcgi_cache %s; fastcgi_cache_key $uri; fastcgi_pass 127.0.0.1:9000; }\n" % (site, site.replace(".", ""))
+                                      for site in sites[1:]) + "}\n}\n", encoding="utf-8")
+                        tested = subprocess.run(["nginx", "-t", "-p", str(base), "-c", str(base / "nginx.conf")], encoding="utf-8",
+                                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        assert tested.returncode == 0, tested.stderr
+                nginx_test()
+                result = run(part(script, "if [ -f " + str(zones), "\n# not in a file"))
+                assert result.returncode == 0, result.stderr
+                nginx_test()
+                assert zones.read_text(encoding="utf-8").splitlines() == before[1:], (name, zones.read_text(encoding="utf-8"))
+                left = sorted(str(page.relative_to(folders)) for page in folders.rglob("page"))
+                assert left == sorted(site.replace(".", "") + "/a/bc/page" for site in sites[1:]), left
+            block = script[script.rindex("\n", 0, script.index("crontab -l")) + 1:script.index("pure-pw userdel")]
+            block = 'mkdir "$CRON.dir" && cd "$CRON.dir" && rmdir "$CRON.dir"\n' + block
+            own = "".join(text % host for text in line.values())
+            for before, after, closed in ((others + own, others, ""), (own, "\n", ""), (None, None, ""), (others + own, others + own, "y")):
+                if before is None:
+                    cron.unlink()
+                else:
+                    cron.write_text(before, encoding="utf-8")
+                result = run(block, CRON_CLOSED=closed)
+                assert (cron.read_text(encoding="utf-8") if cron.exists() else None) == after, (name, before, cron.read_text(encoding="utf-8"))
+                assert ("FAILED: the cron jobs of " + host + " are still there" in result.stdout) == bool(closed), result.stdout
+
+            if name == "tools/nvwp.sh":
+                # it adds one cron line, once
+                cron.write_text(others, encoding="utf-8")
+                add = source[source.rindex("\nif [[", 0, source.index('echo "*/15 * * * * sleep')) + 1:]
+                for attempt in range(2):
+                    assert run("cd " + str(base) + "\n" + add[:add.index("\nfi\n") + 4]).returncode == 0
+                    new = cron.read_text(encoding="utf-8")[len(others):].splitlines()
+                    assert len(new) == 1 and "/" + host + "/wp-cron.php" in new[0], (name, attempt, new)
+                continue
+
+            # a new site gets its three cron lines, once, beside sites with a similar name
+            at = source.index("\\wp core download")
+            install = source[source.rindex("\n  fi\n", 0, at) + 6:source.index("\n", source.index("\\wp core install")) + 1]
+            (base / "home/domains" / host / "public").mkdir(parents=True)
+            cron.write_text(others, encoding="utf-8")
+            updater = source[source.rindex("\nif [[", 0, source.index("# making sure wp_updater for several")) + 1:]
+            expiry = part(source, 'if [[ "$wpscache" = [nN] ]]; then\n  # cache enabler expiry', "\nfi\n")
+            for attempt in range(2):
+                assert run(install + expiry + updater[:updater.index("\nfi\n") + 4]).returncode == 0
+                now = cron.read_text(encoding="utf-8")
+                new = now[len(others):].splitlines()
+                assert now.startswith(others) and len(new) == 3, (name, attempt, new)
+                for item, words in zip(new, ("/" + host + "/wp-cron.php", '"' + host + ' cacheenabler cron"', "/wp_updater_" + host + ".sh ")):
+                    assert words in item, item
+
+            # without WordPress the run says so at its end, and how to go on
+            at = source.index('cecho "vhost for $vhostname wordpress setup successfully"')
+            ending = source[source.rindex("\nif ", 0, at) + 1:source.index("\nfi\n", at) + 4]
+            tail = source[source.rindex("\n  fi\nfi\n", 0, source.index('cecho "vhost for $vhostname already exists"')) + 9:]
+            for fails in ("", "download", "config", "install"):
+                calls.write_text("", encoding="utf-8")
+                result = run(shell_function((ROOT / GENERATORS[0]).read_text(encoding="utf-8"), "wp_purge_notice") + install + ending
+                             + "wp_purge_missing=y\nwp_purge_notice\n" + tail[:tail.index("\nelse\n") + 1] + 'echo "code $?"\n', WP_FAILS=fails)
+                assert calls.read_text(encoding="utf-8") == "wp core download\nwp core config\nwp core install\n"
+                for words in ("wordpress setup successfully", "works, but nothing empties its page cache"):
+                    assert (words in result.stdout) == (not fails), (name, fails, result.stdout)
+                expected = "code 0\n"
+                if fails:
+                    expected = ("Error: WordPress was not installed on " + host + ", see the messages above\n"
+                                "fix the cause, then delete this unfinished site and run the install again:\n"
+                                " " + str(base) + "/tools/wp_uninstall_" + host + ".sh\n"
+                                "this script does not delete the database wpdb1, to delete it too:\n mysqladmin drop wpdb1\n") + expected
+                    assert "wordpress setup FAILED" in result.stdout, result.stdout
+                assert result.stdout.endswith(expected), (name, fails, result.stdout)
+
+            # the mail about the site says it too: in its subject and in its first line
+            start, end = source.index("\n{\n", source.index("/wpincludes/${vhostname}/wpinfo.sh\nfi\n")) + 1, source.index("\ncp -a /tmp/setupwp.log ")
+            executable(base / "bin/sendmail", 'cat > "$MAIL"')
+            executable(base / "bin/mail", '{ echo "Subject: $4"; cat; } > "$MAIL"')
+            executable(base / "bin/dos2unix", "cat")
+            for program in ("sendmail", "mail"):
+                mail = source[start:end + 1].replace("/tmp/setupwp.log", str(base / "setupwp.log")).replace(
+                    "/usr/sbin/sendmail", str(base / "bin/sendmail" if program == "sendmail" else base / "none"))
+                for fails in ("", "download", "config", "install"):
+                    result = run("nginx_auditd_sync() { :; }\nwp_purge_notice() { :; }\n" + install + mail, WP_FAILS=fails, MAIL=str(base / "mail"),
+                                 WPADMINEMAIL="admin@example.org", WPADMINEMAIL_FROM="root@example.org")
+                    text = (base / "mail").read_text(encoding="utf-8")
+                    subject, first = [line for line in text[text.index("Subject: "):].splitlines() if line.strip()][:2]
+                    assert subject.startswith("Subject: " + host + " Wordpress Install" + (" FAILED " if fails else "ed ")), (name, program, fails, subject)
+                    assert first.startswith("WordPress was NOT installed on " + host + ": ") == bool(fails), (name, program, fails, first)
+
+    # a start without nginx.conf restarts nothing. With it, each correction is made once
+    source = (ROOT / "inc/cpcheck.inc").read_text(encoding="utf-8")
+    https = "fastcgi_param  HTTPS              $https if_not_empty;\n"
+    functions = {  # its files before and after a start with nginx.conf
+        "update_webp_inc": ({}, {"webp.conf": None}),
+        "dft_phpupstream": ({}, {"default_phpupstream.conf": None}),
+        "normalize_accept_encoding": ({}, {"normalize_encoding.conf": None}),
+        "ngx_brotlibuffersfix": ({"brotli_inc.conf": "brotli_buffers 32 8k;\n"}, {"brotli_inc.conf": "brotli_buffers 1024 8k;\n"}),
+        "ngxmaster_openfiles": ({"init": "#!/bin/sh\n"}, {"init": "#!/bin/sh\nulimit -n 524288\n\n"}),
+        "fixphpfpm_httpproxy": ({"php.conf": https}, {"php.conf": https + 'fastcgi_param  HTTP_PROXY         "";\n'}),
+        "opt_sslcache": ({"ssl_include.conf": "shared:SSL:10m;\n"}, {"ssl_include.conf": None}),
+    }
+    for function, (before, after) in functions.items():
+        with tempfile.TemporaryDirectory(prefix="cmm-wp-start-") as directory:
+            base = Path(directory).resolve()
+            conf = base / "conf"
+            conf.mkdir()
+            for name, text in before.items():
+                (conf / name).write_text(text, encoding="utf-8")
+            body = source[source.index("\n" + function + "() {") + 1:]
+            code = (body[:body.index("\n}\n", body.index("cmservice_if_enabled")) + 3]).replace(
+                "/usr/local/nginx/conf", str(conf)).replace(r"\/usr\/local\/nginx\/conf", str(conf).replace("/", r"\/")).replace(
+                "/usr/local/src/centminmod", str(ROOT)).replace("/etc/init.d/nginx", str(conf / "init")).replace(
+                "/root/centminlogs", str(base)).replace("/tmp/phprestart-check", str(base / "phprestart-check"))
+            shim = 'sed() { shift; command sed -i "" "${@//\\\\n/\\\\$\'\\n\'}"; }\n' if sys.platform == "darwin" else ""
+            code = shim + 'chown() { :; }\nservice() { :; }\nsystemctl() { :; }\ncmservice_if_enabled() { echo "$*" >> "$CALLS"; }\n' + code + function + "\n"
+            calls = base / "calls"
+            env = {"CALLS": str(calls), "CENTOS_SEVEN": "7", "NGINX_SSLCACHE_ALLOWOVERRIDE": "y"}
+            assert shell(code, **env).returncode == 0
+            assert not calls.exists(), (function, "without nginx.conf")
+            if function != "opt_sslcache":
+                # nothing is changed either: the restart that belongs to the change comes with the next start
+                assert {p.name: p.read_text(encoding="utf-8") for p in conf.iterdir()} == before, (function, "without nginx.conf")
+            (conf / "nginx.conf").write_text("include %s/geoip.conf;\ninclude %s/fastcgi_param_https_map.conf;\n" % (conf, conf), encoding="utf-8")
+            for attempt in range(2):
+                shell(code, **env)
+                restarts = "nginx restart\n" + ("php-fpm restart\n" if function == "fixphpfpm_httpproxy" else "")
+                # opt_sslcache restarts Nginx at each start, that is not new
+                assert calls.read_text(encoding="utf-8") == restarts * (1 + (attempt and function == "opt_sslcache")), function
+                assert sorted(p.name for p in conf.iterdir()) == sorted(["nginx.conf", *after]), function
+                for name, text in after.items():
+                    assert text in (None, (conf / name).read_text(encoding="utf-8")), (function, (conf / name).read_text(encoding="utf-8"))
+    print("PASS: menu 22: one try_files for each cache choice, cron lines and cache zones beside similar names (nginx -t " + ("passed" if nginx_ran else "NOT RUN")
+          + "), the end of a run without WordPress; a start without nginx.conf")
+
+
 def check_migration():
     source = (ROOT / "inc/cpcheck.inc").read_text(encoding="utf-8")
     assert "wp_config_update || true" in source
@@ -986,4 +1220,5 @@ if __name__ == "__main__":
     check_launcher()
     check_templates()
     check_php_preflight()
+    check_site_setup()
     check_migration()
