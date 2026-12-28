@@ -569,7 +569,7 @@ class Source(unittest.TestCase):
 
 
 class Startup(Case):
-    """update_nginx_sslbuffer of inc/cpcheck.inc, which centmin.sh runs each time it starts."""
+    """Functions of inc/cpcheck.inc, which centmin.sh runs each time it starts."""
 
     def update(self, second):
         """Two vhosts with an old value. The second nginx -t runs the given commands first."""
@@ -607,6 +607,107 @@ class Startup(Case):
         self.assertEqual(self.box.run("update.sh").code, 0)
         folders = list((self.box.root / LOGS[1:]).glob("sslbuffer-update-*"))
         self.assertEqual([sorted(path.name for path in folder.iterdir()) for folder in folders], [["a.conf", "b.conf"]] * 2)
+
+    def start(self, *names, **env):
+        """Run these functions as one start does, and return the services that it restarted."""
+        # up to the empty line: two of them write a file with a } of its own
+        source = "".join(re.search(r"^%s\(\) \{.*?^\}\n(?=\n)" % name, read("inc/cpcheck.inc"), re.M | re.S).group() for name in names)
+        root = str(self.box.root)
+        for path in ("/usr/local/nginx/", "/usr/local/src/", "/etc/crontab", "/etc/profile", "/etc/init.d/", LOGS + "/", "/tmp/phprestart-check"):
+            source = source.replace(path, root + path).replace(path.replace("/", r"\/"), (root + path).replace("/", r"\/"))
+        self.box.put("restarts", "")
+        self.box.put(CMM[1:] + "/start.sh", "cmservice() { echo \"$*\" >> %s/restarts; }\ncmservice_if_enabled() { cmservice \"$@\"; }\n%s%s\n"
+                     % (root, source, "\n".join(names)))
+        return self.box.run("start.sh", **env), (self.box.root / "restarts").read_text().splitlines()
+
+    def test_path_in_crontab(self):
+        # added once to /etc/crontab, and a line that has it already stays as it is
+        self.box.put("etc/profile", "\n")
+        stock, one, job = "PATH=/sbin:/bin:/usr/sbin:/usr/bin", ":/usr/local/bin", "MAILTO=root\n1 1 29 2 * root /usr/local/bin/my-job\n"
+        for before, after in ((stock, stock + one), (stock + one, stock + one), (stock + one * 3, stock + one * 3), (" " + stock, " " + stock + one),
+                              (stock + ":/opt/x", stock + one + ":/opt/x"), (stock + one + "\n" + stock, stock + one + "\n" + stock + one),
+                              ("PATH=/usr/bin:/bin", "PATH=/usr/bin:/bin"), ("# " + stock, "# " + stock)):
+            for rest in ("MAILTO=root\n", job):
+                with self.subTest(before=before, rest=rest):
+                    self.box.put("etc/crontab", before + "\n" + rest)
+                    done = [self.start("cronpathadjust") for _ in range(3)]
+                    self.assertEqual("".join(run.out for run, _ in done), "")
+                    self.assertEqual((self.box.root / "etc/crontab").read_text(), after + "\n" + rest)
+                    # crond restarts only for a changed line
+                    self.assertEqual(sum((services for _, services in done), []), ["crond restart"] * (before != after))
+
+    def test_flush(self):
+        # both scripts flush the files that a start changed, after the last step that changes one and before the first command
+        for name in ("centmin.sh", "centmin-cli.sh"):
+            lines = read(name).splitlines()
+            at = lines.index("flush_start_changes")
+            self.assertEqual(lines.count("flush_start_changes"), 1)
+            self.assertGreater(at, max(n for n, line in enumerate(lines) if re.match(r"  (cpcheck|dos2unix|  dos2unix|checkipvsix)\b", line) and n < lines.index("# FUNCTIONS")))
+            self.assertLess(at, lines.index("# FUNCTIONS"))
+        root = self.box.root
+        script = "INITIALINSTALL=%s\n" + function(read("inc/cpcheck.inc"), "flush_start_changes") + "flush_start_changes\necho \"code $?\"\nwait\n"
+        warning = "Warning: this server is still writing changed files to its disk. Do not power it off now\n"
+        # a disk that hangs: sync ignores signals, and does not end before this test directory is gone
+        hang = "trap '' TERM INT HUP PIPE; while [ -d %s/proc ]; do /bin/sleep .1; done" % root
+        for install, body, out, calls, limit in (("n", "", "code 0\n", 1, 5), ("y", "", "code 0\n", 0, 5), ("n", hang, warning + "code 0\n", 1, 14)):
+            with self.subTest(install=install, body=body):
+                self.box.put("synced", "")
+                self.box.script("usr/bin/sync", "#!%s\necho sync >> %s/synced\n%s\n" % (BASH, root, body))
+                self.box.put(CMM[1:] + "/start.sh", script % install)
+                begin = time.time()
+                run = self.box.run("start.sh")
+                self.assertEqual((run.code, run.out), (0, out))
+                self.assertEqual((root / "synced").read_text(), "sync\n" * calls)
+                self.assertLess(time.time() - begin, limit)
+
+    def test_missing_nginx_conf(self):
+        # a rollback that was cut off leaves no nginx.conf: a restart would stop the nginx that still runs
+        conf, names = self.box.root / "usr/local/nginx/conf", ("dft_phpupstream", "update_webp_inc", "normalize_accept_encoding")
+        self.box.put("usr/local/src/centminmod/config/nginx/webp.conf", "# webpok\n")
+        for webp in (None, "# old\n", "# webpok\n"):
+            with self.subTest(webp=webp):
+                shutil.rmtree(str(conf))
+                conf.mkdir()
+                if webp:
+                    self.box.put("usr/local/nginx/conf/webp.conf", webp)
+                run, services = self.start(*names)
+                self.assertEqual((run.code, run.out, services), (0, "", []))
+                self.assertFalse((conf / "nginx.conf").exists())
+                # with nginx.conf each include is added once
+                self.box.put("usr/local/nginx/conf/nginx.conf", "include %s/fastcgi_param_https_map.conf;\ninclude %s/geoip.conf;\n" % (conf, conf))
+                run, services = self.start(*names)
+                self.assertEqual((run.code, services), (0, ["nginx restart"] * (4 if webp == "# old\n" else 3)), run.out)
+                text = (conf / "nginx.conf").read_text()
+                self.assertEqual([text.count("include %s/%s;" % (conf, name)) for name in ("default_phpupstream.conf", "webp.conf", "normalize_encoding.conf")], [1, 1, 1], text)
+                self.assertEqual((conf / "webp.conf").read_text(), "# webpok\n")
+                self.assertTrue((conf / "default_phpupstream.conf").is_file())
+                self.assertEqual(self.start(*names)[1], [])
+                self.assertEqual((conf / "nginx.conf").read_text(), text)
+
+    def test_missing_nginx_conf_other_files(self):
+        # these change another file than nginx.conf, and restart nginx for it. The change waits for nginx.conf too
+        nginx, https = ["nginx restart"], "fastcgi_param  HTTPS              $https if_not_empty;\n"
+        for name, path, before, after, restarts, again in (
+                ("ngx_brotlibuffersfix", "usr/local/nginx/conf/brotli_inc.conf", "brotli_buffers 32 8k;\n", "brotli_buffers 1024 8k;\n", nginx, []),
+                ("ngxmaster_openfiles", "etc/init.d/nginx", "#!/bin/sh\n", "#!/bin/sh\nulimit -n 524288\n\n", nginx, []),
+                ("fixphpfpm_httpproxy", "usr/local/nginx/conf/php.conf", https, https + 'fastcgi_param  HTTP_PROXY         "";\n', nginx + ["php-fpm restart"], []),
+                # restarts nginx at each start, that is not new. Its change does not wait
+                ("opt_sslcache", "usr/local/nginx/conf/ssl_include.conf", "shared:SSL:10m;\n", None, nginx, nginx)):
+            with self.subTest(name=name):
+                env = dict(CENTOS_SEVEN="7", NGINX_SSLCACHE_ALLOWOVERRIDE="y")
+                conf, file = self.box.root / "usr/local/nginx/conf/nginx.conf", self.box.root / path
+                conf.unlink()
+                self.box.put(path, before)
+                run, services = self.start(name, **env)
+                self.assertEqual((run.code, services), (0, []), run.out)
+                if after:
+                    self.assertEqual(file.read_text(), before)
+                self.box.put("usr/local/nginx/conf/nginx.conf", "http {\n}\n")
+                for expected in (restarts, again):
+                    run, services = self.start(name, **env)
+                    self.assertEqual((run.code, services), (0, expected), run.out)
+                    if after:
+                        self.assertEqual(file.read_text(), after)
 
 
 class ControlC(Case):
@@ -1326,6 +1427,76 @@ class WordPress(Case):
                 self.assertTrue((self.box.root / "root/tools" / ("wp_uninstall_%s.sh" % HOST)).is_file())
         self.fresh()
         run = self.expect(self.box.nvwp(ssl="y", STUB_FAIL="systemctl restart php-fpm.service"), 1, app="failed", tls="ok")
+        self.assertNotIn("WordPress was not installed", run.out)
+
+    def test_way_back_without_wordpress(self):
+        # a page cache can not be repaired without WordPress: the steps shown lead to a new install
+        for step in ("download", "config", "install"):
+            with self.subTest(step=step):
+                self.fresh()
+                run = self.expect(self.box.nvwp(STUB_FAIL="wp core %s*\nwp plugin install cache-enabler *" % step), 1, app="failed", tls="ok")
+                self.assertNotIn("wpcache migrate", run.out)
+                name = re.search(r"^Wordpress DB Name: (\S+)$", run.out, re.M).group(1)
+                self.assertIn("WordPress was not installed on %s, see the messages above\n" % HOST, run.out)
+                self.assertIn("delete this unfinished site and run the install again:\n %s/root/tools/wp_uninstall_%s.sh\n"
+                              "this script does not delete the database %s, to delete it too:\n mysqladmin drop %s\n" % (self.box.root, HOST, name, name), run.out)
+                self.expect(self.box.nvwp(), 1, site="failed")
+                self.assertEqual(self.uninstall()[0], 0)
+                self.expect(self.box.nvwp(), 0, app="ok", tls="ok")
+        # WordPress is there, and only its cache or PHP-FPM failed
+        for fail, code, app in (("wp plugin install cache-enabler *", 75, "partial"),
+                                ("wp plugin install cache-enabler *\nsystemctl restart php-fpm.service", 1, "failed")):
+            with self.subTest(fail=fail):
+                self.fresh()
+                run = self.expect(self.box.nvwp(STUB_FAIL=fail), code, app=app, tls="ok")
+                self.assertEqual(run.out.count("fix the cause, then run: centmin-cli.sh wpcache migrate %s\n" % HOST), 2)
+                self.assertNotIn("WordPress was not installed", run.out)
+
+    def uninstall(self, folder="home/nginx/domains/%s/public" % HOST, **env):
+        """Run the uninstall script of the site, from inside its folder."""
+        run = subprocess.run([BASH, str(self.box.root / "root/tools" / ("wp_uninstall_%s.sh" % HOST))], input="y\n", cwd=str(self.box.root / folder),
+                             env={"PATH": str(self.box.root / "usr/bin"), "LC_ALL": "C", **env}, encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertFalse((self.box.root / "home/nginx/domains" / HOST).exists(), run.stdout)
+        return run.returncode, run.stdout, (self.box.root / "cron").read_text()
+
+    def other_sites(self):
+        """The cron lines of sites with a longer name, and of one that differs only in the dots."""
+        return "".join("1 1 * * * curl http://%s/wp-cron.php?doing_wp_cron\n1 1 * * * echo \"%s cacheenabler cron\" > /dev/null 2>&1\n"
+                       "1 1 * * * /root/tools/wp_updater_%s.sh >/dev/null 2>&1\n" % (name, name, name)
+                       for name in ("shop." + HOST, "my-" + HOST, HOST + ".sh", HOST + ".shop", HOST.replace(".", "-")))
+
+    def test_cron_lines_beside_other_sites(self):
+        # a new site gets its own three lines when sites with a similar name have theirs, and only once
+        self.box.put("cron", self.other_sites())
+        self.expect(self.box.nvwp(), 0, app="ok", tls="ok")
+        lines = (self.box.root / "cron").read_text()
+        self.assertTrue(lines.startswith(self.other_sites()), lines)
+        own = lines[len(self.other_sites()):]
+        self.assertEqual([len(re.findall(pattern % re.escape(HOST), own)) for pattern in ("//%s/wp-cron[.]php", '"%s cacheenabler cron"', "/wp_updater_%s[.]sh ")],
+                         [1, 1, 1], own)
+        self.assertEqual(len(own.splitlines()), 3)
+
+    def test_uninstall_cron(self):
+        other = "1 1 * * * /root/first.sh\n" + self.other_sites()
+        half = "#!%s\nIFS= read -r line; printf '%%s\\n' \"$line\"; exit 1\n" % BASH
+        none = "#!%s\necho 'no crontab for root' >&2; exit 1\n" % BASH
+        for case, env, code, kept in (("inside", {}, 0, other), ("outside", {}, 0, other), ("only this site", {}, 0, "\n"),
+                                      ("nginx", dict(STUB_FAIL="systemctl restart nginx"), 1, other), ("no crontab", {}, 0, None),
+                                      ("not read", dict(STUB_FAIL="crontab -l"), 1, None), ("not loaded", dict(STUB_FAIL="crontab -"), 1, None),
+                                      ("half", {}, 1, None)):
+            with self.subTest(case=case):
+                self.fresh()
+                self.expect(self.box.nvwp(), 0, app="ok", tls="ok")
+                lines = (self.box.root / "cron").read_text()
+                self.assertEqual(len(lines.splitlines()), 3, lines)
+                if case != "only this site":
+                    lines = other + lines
+                self.box.put("cron", lines)
+                if case in ("half", "no crontab"):
+                    self.box.script("usr/bin/" + ("sed" if case == "half" else "crontab"), half if case == "half" else none)
+                got, out, cron = self.uninstall("root" if case == "outside" else "home/nginx/domains/%s/public" % HOST, **env)
+                self.assertEqual((got, cron), (code, lines if kept is None else kept), out)
+                self.assertEqual("FAILED: the cron jobs of %s are still there" % HOST in out, case in ("not read", "not loaded", "half"), out)
 
     def test_nginx_failure(self):
         for env in (dict(STUB_BAD=HOST + "*.conf"), dict(STUB_FAIL="systemctl reload nginx.service")):
@@ -1549,8 +1720,7 @@ class WordPress(Case):
 
     def test_interrupted_cron(self):
         # the steps remove the cron lines of this site and of no other
-        other = "".join("1 1 * * * %s\n" % line for line in ("curl http://www.%s/wp-cron.php" % HOST, 'echo "www.%s cacheenabler cron"' % HOST,
-                                                              "/root/tools/wp_updater_www.%s.sh" % HOST))
+        other = self.other_sites()
         for when, count in (("wp core install*", 1), ("systemctl restart php-fpm*", 3)):
             with self.subTest(when=when):
                 self.fresh()

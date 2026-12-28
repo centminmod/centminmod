@@ -159,7 +159,17 @@ datam_log_phase preserve-original
 original="${DATADIR}-copy-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 [[ ! -e $original ]] || fail 'Recovery directory already exists.'
 if [[ -e $DATADIR ]]; then mv -- "$DATADIR" "$original"; else original=none; fi
-mkdir -- "$DATADIR"
+# MariaDB's socket is in this directory: with 700 from the umask, PHP and all other users are locked out.
+# Keep the mode and ACL of the original; 755 is what the MariaDB packages set.
+if [[ $original == none ]]; then mkdir -m 755 -- "$DATADIR"
+else
+  mkdir -- "$DATADIR"
+  chmod --reference="$original" -- "$DATADIR"
+  # A lost ACL is a smaller problem than a stopped database.
+  if command -v setfacl >/dev/null && ! getfacl -cnp -- "$original" | setfacl --set-file=- -- "$DATADIR"; then
+    datam_log_event WARN "$DATADIR has the mode of $original, but its ACL could not be copied. Compare both with getfacl."
+  fi
+fi
 restore_started=y
 datam_log_phase physical-copy "action=$action"
 "$tool" "--$action" --target-dir="$TARGET_DIR" --datadir="$DATADIR"
@@ -178,3 +188,9 @@ fi
 datam_log_phase complete "service=$service final_state=active"
 echo 'The source database accounts are now active. Use matching source credentials and validate application queries before enabling traffic.'
 printf 'Restore completed. Previous datadir retained at %s\n' "$original"
+# A closed mode can be intended, so it was kept. An ACL entry of a user or group with x opens the datadir too.
+mode=$(stat -c %a -- "$DATADIR"); acl=$(getfacl -cnp -- "$DATADIR" 2>/dev/null || :)
+if (( ! (8#$mode & 1) )) && ! grep -Eq '^(user|group):[0-9]+:..x([[:space:]]+#effective:..x)?$' <<< "$acl"; then
+  printf -v closed '%q has mode %s, as before the restore, so it is closed for other users: websites probably cannot connect to the database. To open it: chmod 755 %q' "$DATADIR" "$mode" "$DATADIR"
+  datam_log_event WARN "$closed"
+fi

@@ -245,7 +245,7 @@ physical_backup() {
 }
 logical_backup() {
   datam_log_phase logical-preflight
-  local dump db hex datadir
+  local dump db hex datadir content
   local -a databases=()
   dump=$(client mariadb-dump mysqldump) || fail 'MariaDB dump client missing.'
   datadir=$("${SQL[@]}" -NBe 'SELECT @@datadir')
@@ -255,6 +255,14 @@ logical_backup() {
   "${SQL[@]}" -NBe 'SELECT @@lower_case_table_names' > "$BASE_DIR/mysql/lower_case_table_names"
   grep -qxE '[012]' "$BASE_DIR/mysql/lower_case_table_names" || fail 'Invalid source lower_case_table_names.'
   "${SQL[@]}" -NBe "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('information_schema','performance_schema','sys','mysql') ORDER BY SCHEMA_NAME" > "$BASE_DIR/mysql/databases.txt"
+  # MariaDB creates an empty database test on each new server, and restore.sh refuses a database that exists.
+  if grep -qx test "$BASE_DIR/mysql/databases.txt"; then
+    content=$("${SQL[@]}" -NBe "SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='test') + (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='test') + (SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA='test')")
+    if [[ $content == 0 ]]; then
+      sed -i '/^test$/d' "$BASE_DIR/mysql/databases.txt"
+      datam_log_event INFO 'The database test is empty and is left out of this backup.'
+    fi
+  fi
   # Default locks cover nontransactional tables too. Each database is a separate snapshot.
   # Native SQL installs triggers after their table data, unlike --tab + mysqlimport.
   while IFS= read -r db; do

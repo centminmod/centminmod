@@ -1161,6 +1161,8 @@ initial_pip_updates() {
 }
 
 update_webp_inc() {
+  # without nginx.conf a restart would only stop a running nginx
+  [ -f /usr/local/nginx/conf/nginx.conf ] || return 0
   if [[ -f /usr/local/nginx/conf/webp.conf && "$(grep -q 'webpok' /usr/local/nginx/conf/webp.conf; echo $?)" -ne '0' ]] && [[ -f /usr/local/src/centminmod/config/nginx/webp.conf && "$(grep -q 'webpok' /usr/local/src/centminmod/config/nginx/webp.conf; echo $?)" -eq '0' ]]; then
     \cp -af /usr/local/src/centminmod/config/nginx/webp.conf /usr/local/nginx/conf/webp.conf
     chown nginx:nginx /usr/local/nginx/conf/webp.conf
@@ -1346,7 +1348,8 @@ opt_sslcache() {
     # create new nginx shared ssl cache name SSLv2 so not to conflict with any existing
     # shared ssl cache from existing ssl cache name = SSL
     sed -i "s|shared:SSL:.*|shared:SSLv2:${sslcachesize}m;|" /usr/local/nginx/conf/ssl_include.conf
-    if [[ "$opt_sslcache_silent" != 'silent' ]]; then
+    # without nginx.conf a restart would only stop a running nginx
+    if [[ "$opt_sslcache_silent" != 'silent' && -f /usr/local/nginx/conf/nginx.conf ]]; then
       cmservice_if_enabled nginx restart >/dev/null 2>&1
     fi
   fi
@@ -1393,6 +1396,8 @@ disable_avahi() {
 }
 
 dft_phpupstream() {
+  # without nginx.conf a restart would only stop a running nginx
+  [ -f /usr/local/nginx/conf/nginx.conf ] || return 0
   if [ ! -f /usr/local/nginx/conf/default_phpupstream.conf ]; then
 cat > "/usr/local/nginx/conf/default_phpupstream.conf"<<EOF
 upstream dft_php {
@@ -1603,6 +1608,8 @@ check_memcachedflush() {
 
 ngxmaster_openfiles() {
   # raise nginx process' open files limit from 1024
+  # without nginx.conf a restart would only stop a running nginx
+  [ -f /usr/local/nginx/conf/nginx.conf ] || return 0
   if [[ "$CENTOS_SEVEN" -eq '7' && -f /etc/init.d/nginx && ! "$(grep -w 'ulimit -n 524288' /etc/init.d/nginx)" ]]; then
     sed -i 's/#!\/bin\/sh/#!\/bin\/sh\nulimit -n 524288\n/' /etc/init.d/nginx
     if [[ "$CENTOS_SEVEN" -eq '7' || "$CENTOS_EIGHT" -eq '8' ]]; then
@@ -1624,6 +1631,8 @@ ngx_gzipbuffersfix() {
 ngx_brotlibuffersfix() {
   # raising default brotli_buffers setting to accommodate very very
   # large javascript js file libraries that can be as large as 5+ MB
+  # without nginx.conf a restart would only stop a running nginx
+  [ -f /usr/local/nginx/conf/nginx.conf ] || return 0
   if [[ -f /usr/local/nginx/conf/brotli_inc.conf && "$(grep -w 'brotli_buffers 32 8k;' /usr/local/nginx/conf/brotli_inc.conf)" ]]; then
     sed -i 's|brotli_buffers .*|brotli_buffers 1024 8k;|' /usr/local/nginx/conf/brotli_inc.conf
     cmservice_if_enabled nginx restart >/dev/null 2>&1
@@ -2697,7 +2706,8 @@ fixphpfpm_includes() {
 fixphpfpm_httpproxy() {
   # CVE-2016-5385
   # https://www.nginx.com/blog/mitigating-the-httpoxy-vulnerability-with-nginx/
-  if [ -d /usr/local/nginx/conf ]; then
+  # without nginx.conf a restart would only stop a running nginx
+  if [ -f /usr/local/nginx/conf/nginx.conf ]; then
   {
   DT=$(date +"%d%m%y-%H%M%S")
   for pif in $(find /usr/local/nginx/conf -type f -name "*.conf" -o -name "fastcgi_params" | grep -E 'php|fastcgi_params'); do
@@ -4107,10 +4117,11 @@ cronpathadjust() {
   # if [[ "$INITIALINSTALL" = [yY] ]]; then
     # append /usr/local/bin to /etc/crontab PATH variable for /usr/local/bin/php to work
     if [ -f /etc/crontab ]; then
-      if [[ -z "$(grep '/usr/local/bin/dmotd' /etc/profile)" ]]; then
+      # only a PATH line counts: a job line can name a program in /usr/local/bin too
+      if grep '^[[:space:]]*PATH=/sbin:/bin:/usr/sbin:/usr/bin' /etc/crontab | grep -qv '/usr/local/bin'; then
         # echo "adjust /etc/crontab \$PATH for /usr/local/bin support"
-        sed -i 's|PATH=\/sbin:\/bin:\/usr\/sbin:\/usr\/bin|PATH=\/sbin:\/bin:\/usr\/sbin:\/usr\/bin:\/usr\/local\/bin|' /etc/crontab
-        cmservice crond restart >/dev/null 2>&1
+        sed -i '\|/usr/local/bin|! s|^\([[:space:]]*PATH=/sbin:/bin:/usr/sbin:/usr/bin\)|\1:/usr/local/bin|' /etc/crontab &&
+          cmservice crond restart >/dev/null 2>&1
       fi
     fi
   # fi
@@ -5685,6 +5696,14 @@ if [[ "$INITIALINSTALL" != [yY] ]]; then
 fi
   return 0
 
+}
+
+flush_start_changes() {
+  # each start rewrites config files (nginx.conf, sshd_config, csf.conf, custom_config.inc): a power loss
+  # within about 30 seconds could leave them empty. A disk that hangs holds up the start for 10 seconds only
+  [[ "$INITIALINSTALL" != [yY] ]] || return 0
+  read -r -t 10 _ < <({ sync; echo; } 2>/dev/null &) ||
+    echo "Warning: this server is still writing changed files to its disk. Do not power it off now"
 }
 
 histformat() {

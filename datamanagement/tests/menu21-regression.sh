@@ -526,6 +526,37 @@ grep -q 'not using the restored datadir' "$work/offline.log"
 ! systemctl is-active --quiet "$test_service" || exit 1
 ! grep -q '^Restore completed' "$work/offline.log" || exit 1
 echo 'PASS offline service/datadir mismatch stopped and reported as failure'
+# By default the socket is in the datadir. A user other than root and mysql, like PHP, must reach it as before.
+sed -i "s#--socket=$work/run/#--socket=$work/copied/#" "/run/systemd/system/$test_service.service"
+systemctl daemon-reload
+admin=$(command -v mariadb-admin || command -v mysqladmin)
+access_after_restore() {
+  local got log hint
+  MARIADB_SERVICE="$test_service" DATADIR="$work/copied" bash "$ROOT/mariabackup-restore.sh" copy-back "$physical" > "$work/access.log" 2>&1 || { cat "$work/access.log"; exit 1; }
+  got=$(stat -c '%a %U:%G' "$work/copied")
+  if runuser -u nobody -- "$admin" --no-defaults --socket="$work/copied/mysql.sock" ping >/dev/null 2>&1; then got+=' open'; else got+=' closed'; fi
+  [[ $got == "$1" ]] || { echo "FAIL restored datadir: expected $1, got $got"; exit 1; }
+  # Only a closed datadir is named after the success line, in the output and in the log, with the command that opens it.
+  for log in "$work/access.log" "$(sed -n 's/^Log: //p' "$work/access.log")"; do
+    hint=$(sed '1,/^Restore completed/d' "$log" | grep 'closed for other users' || :)
+    if [[ $1 == *' closed' ]]; then [[ $hint == *WARN*"chmod 755 $work/copied" ]]; else [[ -z $hint ]]; fi || { echo "FAIL restored datadir $1: wrong hint in $log: $hint"; exit 1; }
+  done
+  rm -rf -- "$work/copied-copy-"*
+}
+chmod 755 "$work/copied"; access_after_restore '755 mysql:mysql open'
+chmod 700 "$work/copied"; access_after_restore '700 mysql:mysql closed'
+if chmod 750 "$work/copied" && setfacl -m u:nobody:rx "$work/copied" 2>/dev/null; then
+  acl=$(getfacl -cnp "$work/copied"); access_after_restore '750 mysql:mysql open'
+  [[ $(getfacl -cnp "$work/copied") == "$acl" ]]
+else echo 'SKIP datadir ACL: setfacl unavailable'; fi
+systemctl stop "$test_service"; rm -rf -- "$work/copied"; access_after_restore '755 mysql:mysql open'
+printf '#!/bin/bash\nexit 1\n' > "$work/bin/setfacl"; chmod +x "$work/bin/setfacl"
+chmod 751 "$work/copied"; PATH="$work/bin:$PATH" access_after_restore '751 mysql:mysql open'
+grep -q "WARN.*$work/copied has the mode of .*ACL could not be copied" "$work/access.log"
+rm "$work/bin/setfacl"
+echo 'PASS restored datadir keeps its mode and ACL, is 755 without an original, and another user reaches the socket'
+echo 'PASS failed ACL copy is a warning, and the restore goes on'
+echo 'PASS only a datadir that is closed for other users is named after a restore, in the output and in the log'
 
 source "$ROOT/../inc/datamanager.inc"
 printf '[one]\na=1\n[two]\nb=2\n[default]\nc=3\n' > "$work/ini"

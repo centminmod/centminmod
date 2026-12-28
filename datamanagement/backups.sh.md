@@ -49,7 +49,7 @@ Backup-root ancestors must already exist, be root-owned and exclude group/other 
 
 `comp` creates a tar.zst for file/physical commands; those commands reject `pigz` and `none`. Archive prerequisites are checked before staging. For native SQL and closed binlogs, `comp`, `pigz` and `none` select encoding. The generated logical restore requires manifest entries for its index and selected dumps and verifies their checksums even when global `CHECKSUMS=n` because corrupt SQL must be detected before creating databases. Global file checksums, when enabled, use relative paths so media can move between servers.
 
-Logical backups include a checksummed schema-only `all-schema.sql` with the selected encoding. Restore `all` bootstraps cross-database dependencies before the ordinary per-database imports; selective restores keep their existing scope. See the menu guide for partial-bootstrap recovery and legacy media limitations.
+Logical backups include a checksummed schema-only `all-schema.sql` with the selected encoding. Restore `all` bootstraps cross-database dependencies before the ordinary per-database imports; selective restores keep their existing scope. MariaDB creates an empty database `test` on each new server; it is left out while it holds no table, view, routine or event, and the log says so. See the menu guide for partial-bootstrap recovery and legacy media limitations.
 
 Metadata:
 

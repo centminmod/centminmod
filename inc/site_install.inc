@@ -228,7 +228,7 @@ site_install_nginx_start() {
 
 # what an unfinished site leaves behind
 site_install_leftovers() {
-  local conf=/usr/local/nginx/conf f cron=(-e "/$vhostname/wp-cron.php" -e "\"$vhostname cacheenabler cron" -e "/wp_updater_$vhostname.sh")
+  local conf=/usr/local/nginx/conf f cron=(-e "/$vhostname/wp-cron.php" -e "\"$vhostname cacheenabler cron" -e "/wp_updater_$vhostname.sh ")
   INSTALL_KEEP=y
   echo
   cecho "Commands to remove what is left of $vhostname, before you add it again" $boldwhite

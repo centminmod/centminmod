@@ -107,4 +107,41 @@ if restore all > "$work/schema-failure.log" 2>&1; then echo 'FAIL invalid bootst
 grep -q 'Schema creation started across the selected databases' "$work/schema-failure.log"
 [[ $("${SQL[@]}" -NBe "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME='a_view'") == 1 ]]
 echo 'PASS partial schema failure retains media and explains recovery scope'
+# MariaDB creates an empty database test on each new server, so on the target of a restore too
+backup() {
+  BACKUP_CONFIG="$work/config" bash "$ROOT/backups.sh" backup-mysql none > "$work/$1.log" 2>&1 || { cat "$work/$1.log"; exit 1; }
+  result=$(awk -F '\t' '$1=="BACKUP_RESULT" {print $2}' "$work/$1.log")
+  media="$result/mysql"
+  [[ -f $result/COMPLETE ]] || { echo "FAIL $1: backup not complete"; exit 1; }
+  (cd "$media" && sha256sum --quiet -c SHA256SUMS)
+}
+left_out='The database test is empty and is left out of this backup.'
+drop_apps
+"${SQL[@]}" -e 'CREATE DATABASE test; CREATE DATABASE Test; CREATE DATABASE solo; CREATE TABLE solo.items(id INT PRIMARY KEY); INSERT INTO solo.items VALUES(7)'
+backup test-empty
+grep -qF "$left_out" "$work/test-empty.log"
+[[ $(< "$media/databases.txt") == $'solo\nTest' && $(cut -f1 "$media/index.tsv") == $'solo\nTest' ]] || { echo 'FAIL empty database test is in the backup'; exit 1; }
+"${SQL[@]}" -e 'DROP DATABASE solo; DROP DATABASE Test'
+restore all > "$work/test-restore.log" 2>&1 || { cat "$work/test-restore.log"; exit 1; }
+[[ $("${SQL[@]}" -NBe 'SELECT id FROM solo.items') == 7 ]]
+"${SQL[@]}" -e 'DROP DATABASE solo; DROP DATABASE Test'
+echo 'PASS empty database test is left out, and a server with its own can restore all'
+backup test-only
+grep -qF "$left_out" "$work/test-only.log"
+[[ -f $media/index.tsv && ! -s $media/index.tsv && ! -s $media/databases.txt && ! -e $media/all-schema.sql && -s $media/system-reference.sql ]]
+if restore all > "$work/test-only-restore.log" 2>&1; then echo 'FAIL restore of a backup without databases'; exit 1; fi
+grep -q 'No matching application databases' "$work/test-only-restore.log"
+echo 'PASS a server with only the empty database test has a complete backup without databases'
+for object in 'TABLE test.x(id INT)' 'VIEW test.x AS SELECT 1 AS id' 'PROCEDURE test.x() SELECT 1' 'FUNCTION test.x() RETURNS INT DETERMINISTIC RETURN 1' \
+  'EVENT test.x ON SCHEDULE EVERY 1 DAY DISABLE DO SELECT 1'; do
+  "${SQL[@]}" -e "DROP DATABASE test; CREATE DATABASE test; CREATE $object"
+  backup test-content
+  [[ $(cut -f1 "$media/index.tsv") == test ]] || { echo "FAIL database test with content is not in the backup: $object"; exit 1; }
+  if grep -qF "$left_out" "$work/test-content.log"; then echo "FAIL wrong message: $object"; exit 1; fi
+  "${SQL[@]}" -e 'DROP DATABASE test'
+  restore all > "$work/test-restore.log" 2>&1 || { cat "$work/test-restore.log"; exit 1; }
+  # only the restored object lets this succeed
+  "${SQL[@]}" -e "DROP ${object%% *} test.x"
+done
+echo 'PASS database test with a table, view, routine or event is saved and restored'
 echo 'ALL PASS'

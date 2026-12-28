@@ -30,7 +30,7 @@ DT=$(date +"%d%m%y-%H%M%S")
 branchname='141.00beta01'
 SCRIPT_MAJORVER='141'
 SCRIPT_MINORVER='00'
-SCRIPT_INCREMENTVER='683'
+SCRIPT_INCREMENTVER='684'
 SCRIPT_VERSIONSHORT="${branchname}"
 SCRIPT_VERSION="${SCRIPT_VERSIONSHORT}.b${SCRIPT_INCREMENTVER}"
 SCRIPT_DATE='16/08/25'
@@ -2740,6 +2740,9 @@ elif [ -f /usr/bin/sar ]; then
     systemctl enable sysstat.service
   fi
 fi
+
+# after the last step of a start that changes files
+flush_start_changes
 
 # function checks if persistent config file has low mem variable enabled
 # LOWMEM_INSTALL='y'

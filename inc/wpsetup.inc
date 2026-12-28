@@ -3979,7 +3979,7 @@ if [[ -z "$(crontab -l 2>&1 | grep '/${vhostname}/wp-cron.php')" ]]; then
     mkdir -p /home/nginx/domains/${vhostname}/cronjobs
     cp cronjoblist /home/nginx/domains/${vhostname}/cronjobs/cronjoblist-before-wp-cron.txt
     # only insert cronjob if one doesn't already exist
-    if [[ -z $(grep "${vhostname}/wp-cron.php" cronjoblist) ]]; then
+    if [[ -z $(grep -F "/${vhostname}/wp-cron.php" cronjoblist) ]]; then
       if [[ "$wpcli_ssldefault" = '1' ]] || [[ "$vhostssl" = [yY] ]] || [[ "$vhostssl" = 'le' ]] || [[ "$vhostssl" = 'led' ]] || [[ "$vhostssl" = 'lelive' ]] || [[ "$vhostssl" = 'lelived' ]]; then
         echo "#*/15 * * * * sleep ${DELAY}s > /dev/null 2>&1; curl -skD - -H \"Cookie: wordpress_logged_in\" \"https://${vhostname}/wp-cron.php?doing_wp_cron\" -o /dev/null 2>&1" >> cronjoblist
       else
@@ -3993,6 +3993,9 @@ if [[ -z "$(crontab -l 2>&1 | grep '/${vhostname}/wp-cron.php')" ]]; then
 fi
 
 \wp core install --url=http://${vhostname}${WPSUBDIR} --title="${vhostname}" --admin_email="${WPADMINEMAIL}" --admin_password="${WPADMINPASS}" --admin_name="${WPADMINUSER}" --allow-root || INSTALL_APP=failed
+# there is no WordPress. Later steps set INSTALL_APP=failed too, for a WordPress that does not run
+wp_absent=n
+[[ "$INSTALL_APP" = ok ]] || wp_absent=y
 
 # change admin userid from 1 to a random 6 digit number
 # WP_PREFIX=$(wp eval 'echo $GLOBALS["table_prefix"];')
@@ -4113,7 +4116,7 @@ if [[ "$wpscache" = [nN] ]]; then
       wp_missing+=', the page cache'
       \wp plugin deactivate cache-enabler --allow-root
       cecho "Error: Cache Enabler ${wp_ce_ver:-install} setup failed, the site runs without the page cache" $boldyellow
-      cecho "fix the cause, then run: centmin-cli.sh wpcache migrate ${vhostname}" $boldyellow
+      [[ "$wp_absent" = y ]] || cecho "fix the cause, then run: centmin-cli.sh wpcache migrate ${vhostname}" $boldyellow
     fi
   fi
   if [[ "$WPCLI_CE_QUERYSTRING_INCLUDED" = [yY] ]]; then
@@ -4424,7 +4427,7 @@ if [[ "$wpscache" = [nN] ]]; then
     mkdir -p /home/nginx/domains/${vhostname}/cronjobs
     cp cronjoblist /home/nginx/domains/${vhostname}/cronjobs/cronjoblist-before-wp-cacheenabler.txt
     # only insert cronjob if one doesn't already exist
-    if [[ -z $(grep "$vhostname cacheenabler cron" cronjoblist) ]]; then
+    if [[ -z $(grep -F "\"$vhostname cacheenabler cron\"" cronjoblist) ]]; then
       echo "16 23 * * * echo \"$vhostname cacheenabler cron\" > /dev/null 2>&1; sleep ${DELAY}s > /dev/null 2>&1; rm -rf /home/nginx/domains/${vhostname}/public${WPSUBDIR}/wp-content/cache/cache-enabler/* > /dev/null 2>&1" >> cronjoblist
     fi
     cp cronjoblist /home/nginx/domains/${vhostname}/cronjobs/cronjoblist-after-wp-cacheenabler.txt
@@ -4469,6 +4472,8 @@ if [[ "$INSTALL_FTP" = ok || "$INSTALL_FTP" = nodb ]]; then
   wp_uninstall_ftp="pure-pw userdel $ftpuser >/dev/null 2>&1 && pure-pw mkdb >/dev/null 2>&1"
 fi
 
+# for sed: the cron lines of shop.example.com are not those of example.com
+wp_host_re=${vhostname//./[.]}
 cat > "/root/tools/wp_uninstall_${vhostname}.sh" <<END
 #!/bin/bash
 echo "-------------------------------------------------------------------------"
@@ -4505,18 +4510,24 @@ rm -rf /root/.acme.sh/${vhostname}_ecc
 rm -rf /usr/local/nginx/conf/acmevhostbackup/${vhostname}.ssl.conf-acmebackup-*
 rm -rf /usr/local/nginx/conf/acmevhostbackup/${vhostname}.conf-backup-removal-https-default-*
 ${wp_uninstall_fastcgicache}
-crontab -l > cronjoblist
-sed -i "/wp_updater_${vhostname}.sh/d" cronjoblist
-sed -i "/\/${vhostname}\/wp-cron.php/d" cronjoblist
-sed -i "/$vhostname cacheenabler cron/d" cronjoblist
-crontab cronjoblist
-rm -rf cronjoblist
+# not in a file: the current folder can be one that was deleted above. Only a complete list is loaded, as
+# the cron jobs of everything else on this server are in it too
+cron_failed=n
+if cronjobs=\$(crontab -l); then
+  cronjobs=\$(printf '%s\n' "\$cronjobs" | sed -r -e '/wp_updater_${wp_host_re}[.]sh([^[:alnum:].-]|\$)/d' -e '/\/${wp_host_re}\/wp-cron[.]php/d' -e '/"${wp_host_re} cacheenabler cron"/d') &&
+    printf '%s\n' "\$cronjobs" | crontab - || cron_failed=y
+elif ! crontab -l 2>&1 | grep -q '^no crontab for '; then
+  cron_failed=y
+fi
+if [[ "\$cron_failed" = y ]]; then
+  echo "FAILED: the cron jobs of ${vhostname} are still there. Delete their lines with: crontab -e"
+fi
 ${wp_uninstall_ftp}
 if [ -x /etc/init.d/nginx ]; then
   /etc/init.d/nginx restart
 else
   systemctl restart nginx
-fi
+fi && [[ "\$cron_failed" = n ]]
 END
 
 chmod 0700 /root/tools/wp_uninstall_${vhostname}.sh
@@ -4643,7 +4654,7 @@ ENDA
 
 chmod 0700 /root/tools/wp_updater_${vhostname}.sh
 
-if [[ -z "$(crontab -l 2>&1 | grep wp_updater_${vhostname}.sh)" ]]; then
+if [[ -z "$(crontab -l 2>&1 | grep -F "/wp_updater_${vhostname}.sh ")" ]]; then
     # generate random number of seconds to delay cron start
     # making sure wp_updater for several wordpress nginx installs
     # do not run at very same time during cron scheduling
@@ -5212,7 +5223,16 @@ fi
     echo
   fi
 fi
-if [[ "$wp_ce_failed" = [yY] ]]; then
+if [[ "$wp_absent" = y ]]; then
+  # site_install_leftovers shows the commands for a site that failed too
+  if [[ "$INSTALL_SITE" = ok ]]; then
+    cecho "Error: WordPress was not installed on $vhostname, see the messages above" $boldyellow
+    cecho "fix the cause, then delete this unfinished site and run the install again:" $boldyellow
+    echo " /root/tools/wp_uninstall_${vhostname}.sh"
+    cecho "this script does not delete the database $DB, to delete it too:" $boldyellow
+    echo " mysqladmin drop $DB"
+  fi
+elif [[ "$wp_ce_failed" = [yY] ]]; then
   cecho "Error: Cache Enabler setup failed, $vhostname runs without the page cache" $boldyellow
   cecho "fix the cause, then run: centmin-cli.sh wpcache migrate $vhostname" $boldyellow
 fi
