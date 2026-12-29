@@ -577,6 +577,9 @@ fi
 gethtpasswdsh
 
 PHPCURRENTVER=$(php-config --version | cut -d . -f1,2)
+# old extension dir for the ini path rewrite in autodetectinstallextensions; zopcacheupgrade
+# sets it only when Zend OPcache is chosen, and an empty value stopped menu 5 there
+PHPEXTDIRDOLD=$(/usr/local/bin/php-config --extension-dir 2>/dev/null)
 PHPMU_ALPHAVER=$(echo "$phpver")
 
     phpng_download
