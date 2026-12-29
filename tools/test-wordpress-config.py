@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 if not __debug__:
     sys.exit("WordPress tests require assertions; run test-wordpress-config.sh without Python -O.")
@@ -387,6 +388,16 @@ def check_site_setup():
                 assert (cron.read_text(encoding="utf-8") if cron.exists() else None) == after, (name, before, cron.read_text(encoding="utf-8"))
                 assert ("FAILED: the cron jobs of " + host + " are still there" in result.stdout) == bool(closed), result.stdout
 
+            # without WordPress the run says so at its end, and how to go on
+            at = source.index('cecho "vhost for $vhostname wordpress setup successfully"')
+            ending = source[source.rindex("\nif ", 0, at) + 1:source.index("\nfi\n", at) + 4]
+            tail = source[source.rindex("\nif ", 0, source.index('cecho "vhost for $vhostname already exists"')) + 1:]
+            tail = tail[:tail.index("\nelse\n") + 1] + 'echo "code $?"\n'
+            absent = ("Error: WordPress was not installed on " + host + ", see the messages above\n"
+                      "fix the cause, then delete this unfinished site and run the install again:\n"
+                      " " + str(base) + "/tools/wp_uninstall_" + host + ".sh\n"
+                      "this script does not delete the database wpdb1, to delete it too:\n mysqladmin drop wpdb1\n")
+
             if name == "tools/nvwp.sh":
                 # it adds one cron line, once
                 cron.write_text(others, encoding="utf-8")
@@ -395,6 +406,33 @@ def check_site_setup():
                     assert run("cd " + str(base) + "\n" + add[:add.index("\nfi\n") + 4]).returncode == 0
                     new = cron.read_text(encoding="utf-8")[len(others):].splitlines()
                     assert len(new) == 1 and "/" + host + "/wp-cron.php" in new[0], (name, attempt, new)
+
+                # after a failure no other file of the site, such as its password file, gets into its web folder
+                site, pack = base / "home/domains" / host, base / "good.zip"
+                files = {"index.php": "", "readme.html": "", "wp-content/index.php": "", "wp-config-sample.php": "define( 'DB_NAME', 'x' );\n", "wp-settings.php": "good"}
+                with zipfile.ZipFile(str(pack), "w") as packed:
+                    for file, text in files.items():
+                        packed.writestr("wordpress/" + file, text)
+                (base / "damaged.zip").write_bytes(pack.read_bytes().replace(b"good", b"evil"))
+                executable(base / "bin/wget", '[[ "$WP_FAILS" != download ]] && cp "$ZIP" latest.zip')
+                executable(base / "bin/unzip", 'exec "' + sys.executable + '" -m zipfile -e "$2" .')
+                executable(base / "bin/chown", ":")
+                for fails in ("", "download", "damaged zip", "no web folder"):
+                    shutil.rmtree(str(site), ignore_errors=True)
+                    (site / "log").mkdir(parents=True)
+                    (site / "htpasswd_wplogin").write_text("user:hash\n", encoding="utf-8")
+                    if fails != "no web folder":
+                        (site / "public").mkdir()
+                        (site / "public/index.html").write_text("new site\n", encoding="utf-8")
+                    result = run(part(source, "# wp_absent=y: ", "\nfi # wp install if web root exists\n") + ending + tail, WP_FAILS=fails,
+                                 ZIP=str(base / "damaged.zip" if fails == "damaged zip" else pack), DBUSER="wpuser1", DBPASS="pass1")
+                    found = sorted(str(file.relative_to(site / "public")) for file in (site / "public").rglob("*") if file.is_file())
+                    expected = {"": sorted({"index.html", "wp-config.php", *files} - {"readme.html"}), "no web folder": []}.get(fails, ["index.html"])
+                    assert found == expected, (name, fails, found, result.stderr)
+                    assert ("wordpress setup successfully" in result.stdout, "wordpress setup FAILED" in result.stdout) == (not fails, bool(fails)), result.stdout
+                    assert result.stdout.endswith((absent if fails else "") + "code 0\n") and ("Error: " in result.stdout) == bool(fails), result.stdout
+                    if not fails:
+                        assert "'wpdb1'" in (site / "public/wp-config.php").read_text(encoding="utf-8")
                 continue
 
             # a new site gets its three cron lines, once, beside sites with a similar name
@@ -412,25 +450,15 @@ def check_site_setup():
                 for item, words in zip(new, ("/" + host + "/wp-cron.php", '"' + host + ' cacheenabler cron"', "/wp_updater_" + host + ".sh ")):
                     assert words in item, item
 
-            # without WordPress the run says so at its end, and how to go on
-            at = source.index('cecho "vhost for $vhostname wordpress setup successfully"')
-            ending = source[source.rindex("\nif ", 0, at) + 1:source.index("\nfi\n", at) + 4]
-            tail = source[source.rindex("\n  fi\nfi\n", 0, source.index('cecho "vhost for $vhostname already exists"')) + 9:]
             for fails in ("", "download", "config", "install"):
                 calls.write_text("", encoding="utf-8")
                 result = run(shell_function((ROOT / GENERATORS[0]).read_text(encoding="utf-8"), "wp_purge_notice") + install + ending
-                             + "wp_purge_missing=y\nwp_purge_notice\n" + tail[:tail.index("\nelse\n") + 1] + 'echo "code $?"\n', WP_FAILS=fails)
+                             + "wp_purge_missing=y\nwp_purge_notice\n" + tail, WP_FAILS=fails)
                 assert calls.read_text(encoding="utf-8") == "wp core download\nwp core config\nwp core install\n"
                 for words in ("wordpress setup successfully", "works, but nothing empties its page cache"):
                     assert (words in result.stdout) == (not fails), (name, fails, result.stdout)
-                expected = "code 0\n"
-                if fails:
-                    expected = ("Error: WordPress was not installed on " + host + ", see the messages above\n"
-                                "fix the cause, then delete this unfinished site and run the install again:\n"
-                                " " + str(base) + "/tools/wp_uninstall_" + host + ".sh\n"
-                                "this script does not delete the database wpdb1, to delete it too:\n mysqladmin drop wpdb1\n") + expected
-                    assert "wordpress setup FAILED" in result.stdout, result.stdout
-                assert result.stdout.endswith(expected), (name, fails, result.stdout)
+                assert ("wordpress setup FAILED" in result.stdout) == bool(fails), result.stdout
+                assert result.stdout.endswith((absent if fails else "") + "code 0\n"), (name, fails, result.stdout)
 
             # the mail about the site says it too: in its subject and in its first line
             start, end = source.index("\n{\n", source.index("/wpincludes/${vhostname}/wpinfo.sh\nfi\n")) + 1, source.index("\ncp -a /tmp/setupwp.log ")
@@ -491,7 +519,7 @@ def check_site_setup():
                 for name, text in after.items():
                     assert text in (None, (conf / name).read_text(encoding="utf-8")), (function, (conf / name).read_text(encoding="utf-8"))
     print("PASS: menu 22: one try_files for each cache choice, cron lines and cache zones beside similar names (nginx -t " + ("passed" if nginx_ran else "NOT RUN")
-          + "), the end of a run without WordPress; a start without nginx.conf")
+          + "), the end of a run without WordPress, also of nvwp; a start without nginx.conf")
 
 
 def check_migration():
