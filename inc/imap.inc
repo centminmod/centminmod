@@ -285,7 +285,9 @@ phpimap_pecl_install() {
     "${CMM_PHP_PREFIX:-/usr/local}/bin/phpize" || exit 1
     # the c-client packages are built with Kerberos and SSL support, so both are required;
     # phpize looks for libc-client under lib unless --with-libdir names lib64
-    CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="$php_config" --with-libdir="${LIBDIR:-lib64}" --with-imap${PHP_IMAP_CUSTOM_PATH:+=$PHP_IMAP_CUSTOM_PATH} --with-kerberos --with-imap-ssl || exit 1
+    # installer*.sh leave OPENSSL_LIBS="-L /usr/lib64 ..." set for the first install: PHP's
+    # configure reads that lone -L as an empty path, which then swallows -lc-client
+    OPENSSL_LIBS="${OPENSSL_LIBS//-L \//-L/}" CFLAGS="${COMPILER_CFLAGS} -fPIC -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2" CPPFLAGS="-D_FORTIFY_SOURCE=2" LDFLAGS="-Wl,-z,relro,-z,now -pie" ./configure --with-php-config="$php_config" --with-libdir="${LIBDIR:-lib64}" --with-imap${PHP_IMAP_CUSTOM_PATH:+=$PHP_IMAP_CUSTOM_PATH} --with-kerberos --with-imap-ssl || exit 1
     make${MAKETHREADS} || exit 1
     make install
   ); then
