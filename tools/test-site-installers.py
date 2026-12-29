@@ -34,7 +34,7 @@ SECRETS = ("ADMIN-secret-1", "FTP-secret-2", "PWGEN-secret-3")
 TOOLS = ("awk basename bash cat chmod cp cut date dirname echo env expr find grep head id ln ls mkdir mktemp mv od perl "
          "readlink rm rmdir sed sh sort stat tail touch tr uniq uname wc xargs").split()
 STUBS = ("bc cf-update chkconfig chown cracklib-check crontab csf curl dig dnf dos2unix fail2ban-client "
-         "flock git hostname idn ifconfig ip ipcalc jq mail mysql mysqladmin nginx openssl ping ping6 ps pure-pw pwgen "
+         "flock git hostname idn ifconfig ip ipcalc jq mail mysql mariadb-admin nginx openssl ping ping6 ps pure-pw pwgen "
          "qrencode rpm sendmail service sleep ss sysctl systemctl wget wp yum").split()
 
 # Every stub logs its command line, then fails when it matches a STUB_FAIL line: a shell pattern,
@@ -266,7 +266,7 @@ class Box:
                  "CONFIGSCANBASE=" + str(self.root) + "/etc/centminmod", "SCRIPT_VERSION=141.00beta01 CMSDEBUG=n DT=$(date +%d%m%y-%H%M%S)",
                  "NGINX_VHOSTSSL=y CENTOS_NINE=9 PHP_PID_PATHDIR=/x boldyellow= boldgreen= boldwhite=",
                  "CACHE_ENABLER_LEGACY_CACHE=n VPS_GEOIPCHECK_V4=y VPS_IPSIX_CHECK_DISABLE=y",
-                 "ALIAS_MYSQL=mysql ALIAS_MYSQLADMIN=mysqladmin Reset='tput sgr0'",
+                 "ALIAS_MYSQL=mysql ALIAS_MYSQLADMIN=mariadb-admin Reset='tput sgr0'",
                  "[[ -f $CONFIGSCANBASE/custom_config.inc ]] && . $CONFIGSCANBASE/custom_config.inc",
                  "cecho() { echo -e \"$2$1\"; $Reset; return; }",
                  # as in the real script
@@ -733,7 +733,7 @@ class ControlC(Case):
         self.assertEqual(names, ["one.example.org.conf.failed", "one.example.org.ssl.conf.failed"])
 
     def test_nvwp(self):
-        for when in ("mysqladmin create*", "wp core install*", "systemctl restart php-fpm*"):
+        for when in ("mariadb-admin create*", "wp core install*", "systemctl restart php-fpm*"):
             with self.subTest(when=when):
                 self.fresh()
                 self.loop("tools/nvwp.sh -d $d.example.org -e a@example.org", STUB_KILL=when)
@@ -1439,7 +1439,7 @@ class WordPress(Case):
                 name = re.search(r"^Wordpress DB Name: (\S+)$", run.out, re.M).group(1)
                 self.assertIn("WordPress was not installed on %s, see the messages above\n" % HOST, run.out)
                 self.assertIn("delete this unfinished site and run the install again:\n %s/root/tools/wp_uninstall_%s.sh\n"
-                              "this script does not delete the database %s, to delete it too:\n mysqladmin drop %s\n" % (self.box.root, HOST, name, name), run.out)
+                              "this script does not delete the database %s, to delete it too:\n mariadb-admin drop %s\n" % (self.box.root, HOST, name, name), run.out)
                 self.expect(self.box.nvwp(), 1, site="failed")
                 self.assertEqual(self.uninstall()[0], 0)
                 self.expect(self.box.nvwp(), 0, app="ok", tls="ok")
@@ -1507,7 +1507,7 @@ class WordPress(Case):
                     if "STUB_BAD" in env:
                         self.set_aside(run, [".conf.failed"] + ([] if mode == "n" else [".ssl.conf.failed"]))
                         self.assertRegex(run.out, r"(?m)^ \S+/root/tools/wp_uninstall_%s\.sh$" % HOST)
-                        self.assertRegex(run.out, r"(?m)^ mysqladmin drop wp\S+db_\d+$")
+                        self.assertRegex(run.out, r"(?m)^ mariadb-admin drop wp\S+db_\d+$")
                     self.assertNotIn("acmetool", run.calls)
                     self.assertEqual(self.https_home(run), [])
 
@@ -1712,7 +1712,7 @@ class WordPress(Case):
 
     def test_interrupted(self):
         for env in (dict(STUB_ACME="kill"), dict(STUB_KILL="wp core install*"), dict(STUB_KILL="wp plugin install autoptimize*"),
-                    dict(STUB_KILL="wp option update siteurl*"), dict(STUB_KILL="mysqladmin create*")):
+                    dict(STUB_KILL="wp option update siteurl*"), dict(STUB_KILL="mariadb-admin create*")):
             with self.subTest(env=env):
                 self.fresh()
                 run = self.box.nvwp(ssl="lelive", **env)
@@ -1757,7 +1757,7 @@ class WordPress(Case):
                     run = self.box.run(script, *command, stdin=answers)
                     self.expect(run, (2 if "7" in answers else 1) if extra else 0, site="failed", host=host)
                     self.assertEqual(run.out.count("MENU_RETURNED"), 0 if extra else 1)
-                    self.assertNotRegex(run.calls, r"(?m)^(acmetool|mysqladmin create|crontab)")
+                    self.assertNotRegex(run.calls, r"(?m)^(acmetool|mariadb-admin create|crontab)")
 
     def test_refused_after_the_last_question(self):
         # answers fed to the menu never reach the main menu, and no password is shown for nothing
@@ -1779,7 +1779,7 @@ class WordPress(Case):
                         self.assertIn(text, run.out)
                         self.assertEqual((run.results[0][1:], run.out.count("LEFT=")), (("failed", "none", "none"), 0))
                         self.assertNotRegex(run.out, "FTP (user|pass)[^:]*(entered|generated): ")
-                        self.assertNotRegex(run.calls, r"(?m)^(acmetool|mysqladmin create|crontab|pure|wp |openssl req)")
+                        self.assertNotRegex(run.calls, r"(?m)^(acmetool|mariadb-admin create|crontab|pure|wp |openssl req)")
                         self.assertEqual(self.box.tree(), before)
 
 

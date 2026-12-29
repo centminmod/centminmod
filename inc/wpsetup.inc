@@ -5230,7 +5230,7 @@ if [[ "$wp_absent" = y ]]; then
     cecho "fix the cause, then delete this unfinished site and run the install again:" $boldyellow
     echo " /root/tools/wp_uninstall_${vhostname}.sh"
     cecho "this script does not delete the database $DB, to delete it too:" $boldyellow
-    echo " mysqladmin drop $DB"
+    echo " ${ALIAS_MYSQLADMIN} drop $DB"
   fi
 elif [[ "$wp_ce_failed" = [yY] ]]; then
   cecho "Error: Cache Enabler setup failed, $vhostname runs without the page cache" $boldyellow

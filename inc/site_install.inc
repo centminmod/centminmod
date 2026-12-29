@@ -239,7 +239,7 @@ site_install_leftovers() {
     [[ ! -e "$f" ]] || echo " rm -rf $f"
   done
   [[ "$INSTALL_FTP" != ok && "$INSTALL_FTP" != nodb ]] || echo " pure-pw userdel $ftpuser && pure-pw mkdb"
-  [[ -z "$DB" ]] || echo " mysqladmin drop $DB"
+  [[ -z "$DB" ]] || echo " ${ALIAS_MYSQLADMIN} drop $DB"
   ! crontab -l 2>/dev/null | grep -qF "${cron[@]}" || echo " crontab -l | grep -vF -e '${cron[1]}' -e '${cron[3]}' -e '${cron[5]}' | crontab -"
   echo " nginx -t && service nginx reload"
 }
