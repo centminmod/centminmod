@@ -1782,6 +1782,8 @@ if (\$http_cookie ~* "comment_author|wordpress_[a-f0-9]+|wp-postpass|wordpress_l
 EFF
 
 ######### Wordpress Manual Install no WP-CLI ######################
+# wp_absent=y: there is no WordPress. The end of this run says so
+wp_absent=y
 # only proceed in creating vhost if VHOSTNAME directory exist
 if [[ -d "/home/nginx/domains/${vhostname}/public" ]]; then
 
@@ -1793,11 +1795,13 @@ if [[ -d "/home/nginx/domains/${vhostname}/public" ]]; then
 
   # download wordpress latest zip
   rm -rf latest.zip
-  wget -${ipv_forceopt}v https://wordpress.org/latest.zip
-  unzip -q latest.zip
-  cd wordpress
-  \cp -Rf * /home/nginx/domains/${vhostname}/public
-  rm -rf wordpress
+  # stop at the first failure: outside the folder wordpress, cp would copy htpasswd_wplogin and the logs into public
+  wget -${ipv_forceopt}v https://wordpress.org/latest.zip &&
+    unzip -q latest.zip &&
+    cd wordpress &&
+    \cp -Rf * /home/nginx/domains/${vhostname}/public &&
+    rm -rf wordpress &&
+    wp_absent=n
   cd /home/nginx/domains/${vhostname}/public
   cp wp-config-sample.php wp-config.php
   sed -i "/DB_NAME/s/'[^']*'/'${DB}'/2" wp-config.php
@@ -2067,7 +2071,11 @@ ls -Alhrt /usr/local/nginx/conf/ssl/${vhostname} | awk '{ printf "%-4s%-4s%-8s%-
 fi
 
 cecho "-------------------------------------------------------------" $boldyellow
-cecho "vhost for $vhostname wordpress setup successfully" $boldwhite
+if [[ "$wp_absent" = y ]]; then
+  cecho "vhost for $vhostname wordpress setup FAILED" $boldyellow
+else
+  cecho "vhost for $vhostname wordpress setup successfully" $boldwhite
+fi
 cecho "$vhostname setup info log saved at: " $boldwhite
 cecho "$LOGPATH" $boldwhite
 cecho "-------------------------------------------------------------" $boldyellow
@@ -2094,6 +2102,13 @@ echo ""
       fi
     fi
   fi
+if [[ "$wp_absent" = y ]]; then
+  cecho "Error: WordPress was not installed on $vhostname, see the messages above" $boldyellow
+  cecho "fix the cause, then delete this unfinished site and run the install again:" $boldyellow
+  echo " /root/tools/wp_uninstall_${vhostname}.sh"
+  cecho "this script does not delete the database $DB, to delete it too:" $boldyellow
+  echo " mysqladmin drop $DB"
+fi
 
 else
 
