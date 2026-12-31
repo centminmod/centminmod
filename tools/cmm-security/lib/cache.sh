@@ -143,6 +143,13 @@ $(grep -lE '^[[:space:]]*(install[[:space:]]+(esp4|esp6|rxrpc)[[:space:]]+/bin/f
       [ -e "$_bk" ] && boot_kernels="$boot_kernels|${_bk##*/}"
     done
     state="$state|$boot_kernels"
+  # CVE-2026-157840 and CVE-2026-157642 (CMSEC_GATE_STATE="ipv6") are hidden
+  # while the host has no routable IPv6 address. Their key adds that yes/no
+  # state (the same test as the checks' routable_ipv6_state), so gaining or
+  # losing IPv6 re-runs them; the addresses themselves stay out of the key,
+  # because rotating privacy addresses would re-run them for nothing.
+  elif [ -n "$check_script" ] && grep -q '^CMSEC_GATE_STATE="ipv6"' "$check_script" 2>/dev/null; then
+    state="$state|ipv6=$(awk '$4 == "00" {f = 1} END {print f + 0}' /proc/net/if_inet6 2>/dev/null)"
   # Other checks that cmsec can hide (CMSEC_DISPLAY_GATED: CVE-2026-99362, shown
   # only when an NFS server is in use) also key on the NFS server state, so
   # starting, stopping, enabling or reconfiguring it re-runs them. Other
