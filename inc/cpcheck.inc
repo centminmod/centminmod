@@ -2065,6 +2065,56 @@ update_nginxconf() {
   fi
 }
 
+# NetworkManager sets disable_ipv6 = 0 again for every connection that has IPv6
+# configured, at boot or when the connection starts, so sysctl alone does not last
+# off = disable IPv6 in every connection and save its IPv6 settings
+# on = put the saved settings back, they apply from the next reboot
+nm_ipv6_connections() {
+  local saved='/etc/centminmod/nm-ipv6-saved.conf' external uuid prop value args
+  if [[ "$1" = 'off' ]] && pgrep -x NetworkManager >/dev/null 2>&1; then
+    # leave interfaces NetworkManager only watches, like docker0: connected (externally)
+    external="$(LC_ALL=C nmcli -t -f STATE,CON-UUID dev status 2>/dev/null | awk -F: '/externally/ {print $2}')"
+    for uuid in $(nmcli -t -f UUID,TYPE con show 2>/dev/null | awk -F: '$2 != "loopback" {print $1}' | grep -vxF "${external:-none}"); do
+      value="$(nmcli -g ipv6.method con show uuid "$uuid" 2>/dev/null)"
+      [[ -z "$value" || "$value" = 'disabled' || "$value" = 'ignore' ]] && continue
+      [ -f "$saved" ] && sed -i "/^${uuid}|/d" "$saved"
+      for prop in addresses gateway routes dns dns-search method; do
+        echo "${uuid}|ipv6.${prop}|$(nmcli -e no -g "ipv6.${prop}" con show uuid "$uuid" 2>/dev/null)" >> "$saved"
+      done
+      if nmcli con mod uuid "$uuid" ipv6.addresses '' ipv6.gateway '' ipv6.routes '' ipv6.dns '' ipv6.dns-search '' ipv6.method disabled >/dev/null 2>&1; then
+        echo "IPv6 disabled in NetworkManager connection $uuid (old settings saved in $saved)"
+      else
+        sed -i "/^${uuid}|/d" "$saved"
+      fi
+    done
+  elif [[ "$1" = 'on' && -s "$saved" ]] && pgrep -x NetworkManager >/dev/null 2>&1; then
+    for uuid in $(awk -F'|' '!seen[$1]++ {print $1}' "$saved"); do
+      # leave a connection that was changed by hand since then
+      if [[ "$(nmcli -g ipv6.method con show uuid "$uuid" 2>/dev/null)" = 'disabled' ]]; then
+        args=()
+        while IFS='|' read -r _ prop value; do
+          args+=("$prop" "$value")
+        done < <(grep "^${uuid}|" "$saved")
+        nmcli con mod uuid "$uuid" "${args[@]}" >/dev/null 2>&1 || continue
+        echo "IPv6 settings restored in NetworkManager connection $uuid: reboot to apply them"
+      fi
+      sed -i "/^${uuid}|/d" "$saved"
+    done
+    [ -s "$saved" ] || rm -f "$saved"
+  fi
+}
+
+# CSF IPV6 value while system IPv6 is disabled: keep filtering IPv6 (1) when
+# NetworkManager runs, as it can turn IPv6 back on later, or when an IPv6
+# address other than loopback is still there
+csf_ipv6_when_disabled() {
+  if pgrep -x NetworkManager >/dev/null 2>&1 || grep -qsv ' lo$' /proc/net/if_inet6; then
+    echo 1
+  else
+    echo 0
+  fi
+}
+
 checkipvsix() {
   # set via persistent config file at
   # /etc/centminmod/custom_config.inc as outlined on 
@@ -2095,6 +2145,7 @@ checkipvsix() {
       sed -i 's|net.ipv6.conf.default.disable_ipv6 = .*|net.ipv6.conf.default.disable_ipv6 = 1|' /etc/sysctl.conf
       sysctl -w net.ipv6.conf.default.disable_ipv6=1 >/dev/null 2>&1
     fi
+    nm_ipv6_connections off
     if [[ "$restartpostfix" = [yY] ]]; then
       service postfix restart >/dev/null 2>&1
     fi
@@ -2150,6 +2201,7 @@ ROF
       sed -i 's|net.ipv6.conf.default.disable_ipv6 = .*|net.ipv6.conf.default.disable_ipv6 = 0|' /etc/sysctl.conf
       sysctl -w net.ipv6.conf.default.disable_ipv6=0 >/dev/null 2>&1
     fi
+    nm_ipv6_connections on
     if [[ "$restartpostfix" = [yY] ]]; then
       service postfix restart >/dev/null 2>&1
     fi
@@ -2181,8 +2233,9 @@ ROF
       NGINX_IPV='y'     # for nginx < 1.11.5 IPV6 support
     fi
   elif [[ -f /etc/csf/csf.conf && -f /etc/sysconfig/network && "$(awk -F "=" '/NETWORKING_IPV6/ {print $2}' /etc/sysconfig/network | grep 'yes' >/dev/null 2>&1; echo $?)" != '0' ]] && [[ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" -eq '1' && "$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6)" -eq '1' ]]; then
-    if [[ ! "$(grep 'IPV6 = "0"' /etc/csf/csf.conf)" ]]; then
-      sed -i "s|^IPV6 = .*|IPV6 = \"0\"|" /etc/csf/csf.conf
+    local csf_ipv6="$(csf_ipv6_when_disabled)"
+    if [[ ! "$(grep "IPV6 = \"${csf_ipv6}\"" /etc/csf/csf.conf)" ]]; then
+      sed -i "s|^IPV6 = .*|IPV6 = \"${csf_ipv6}\"|" /etc/csf/csf.conf
       csf -ra >/dev/null 2>&1
     fi
   elif [[ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" -eq '0' && "$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6)" -eq '0' ]]; then
@@ -2193,8 +2246,9 @@ ROF
       NGINX_IPV='y'     # for nginx < 1.11.5 IPV6 support
     fi
   elif [[ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" -eq '1' && "$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6)" -eq '1' ]]; then
-    if [[ ! "$(grep 'IPV6 = "0"' /etc/csf/csf.conf)" ]]; then
-      sed -i "s|^IPV6 = .*|IPV6 = \"0\"|" /etc/csf/csf.conf
+    local csf_ipv6="$(csf_ipv6_when_disabled)"
+    if [[ ! "$(grep "IPV6 = \"${csf_ipv6}\"" /etc/csf/csf.conf)" ]]; then
+      sed -i "s|^IPV6 = .*|IPV6 = \"${csf_ipv6}\"|" /etc/csf/csf.conf
       csf -ra >/dev/null 2>&1
     fi
   fi
