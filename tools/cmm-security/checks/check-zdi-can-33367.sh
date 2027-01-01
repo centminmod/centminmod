@@ -421,15 +421,21 @@ detect_esp_module_state() {
 # Echoes the first modprobe.d file that blocks module $1 with
 # `install <mod> /bin/false` or `blacklist <mod>`, or nothing. Each module is
 # looked up across all files, so esp4 and esp6 may be blocked in different
-# files. The trailing ([[:space:]]|$) stops `blacklist esp4_offload` matching.
+# files. The trailing ([[:space:]]|$) stops `blacklist esp4_offload` matching. Like
+# modprobe, it skips a file when a directory with higher precedence (/etc, then
+# /run, then /usr/lib) has a file of the same name.
 modprobe_block_file() {
-  local mod="$1" d f
-  for d in /etc/modprobe.d /usr/lib/modprobe.d /run/modprobe.d; do
-    [ -d "$d" ] || continue
-    f="$(grep -lE "^[[:space:]]*(install[[:space:]]+${mod}[[:space:]]+/bin/false|blacklist[[:space:]]+${mod})([[:space:]]|\$)" \
-      "$d"/*.conf 2>/dev/null | head -n 1 || true)"
-    [ -n "$f" ] && { printf '%s' "$f"; return 0; }
-  done
+  local mod="$1" f name
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    name="${f##*/}"
+    case "$f" in
+      /run/*) if [ -e "/etc/modprobe.d/$name" ]; then continue; fi ;;
+      /usr/*) if [ -e "/etc/modprobe.d/$name" ] || [ -e "/run/modprobe.d/$name" ]; then continue; fi ;;
+    esac
+    printf '%s' "$f"; return 0
+  done <<<"$(grep -lE "^[[:space:]]*(install[[:space:]]+${mod}[[:space:]]+/bin/false|blacklist[[:space:]]+${mod})([[:space:]]|\$)" \
+    /etc/modprobe.d/*.conf /run/modprobe.d/*.conf /usr/lib/modprobe.d/*.conf 2>/dev/null || true)"
   printf ''
 }
 
@@ -756,6 +762,8 @@ say "rxrpc is not involved in $CVE."
 
 # [Divergence 4] Both esp4 and esp6 must be blocked, in the same or separate files.
 section "== Modprobe blacklist mitigation status =="
+# Checked first: blocking or unloading ESP breaks IPsec, so it is not advised then.
+ipsec_hits="$(detect_ipsec_host)"
 mp_esp4="$(modprobe_block_file esp4)"
 mp_esp6="$(modprobe_block_file esp6)"
 mp_path="$mp_esp4"
@@ -778,8 +786,10 @@ if [ "$blacklisted_count" -eq 2 ] && [ "$loaded_count" -eq 0 ]; then
   J_MITIGATION_ACTIVE="true"
 elif [ "$blacklisted_count" -eq 2 ]; then
   say "Mitigation is PARTIAL: $mp_path blocks esp4 and esp6 but at least one is still loaded."
-  say "rmmod the modules or reboot to fully apply the workaround."
-  record_action "Reboot or run 'rmmod esp4 esp6' to fully apply $mp_path"
+  if [ -z "$ipsec_hits" ]; then
+    say "rmmod the modules or reboot to fully apply the workaround."
+    record_action "Reboot or run 'rmmod esp4 esp6' to fully apply $mp_path"
+  fi
 elif [ "$blacklisted_count" -eq 1 ]; then
   if [ -n "$mp_esp4" ]; then
     say "Mitigation is INCOMPLETE: $mp_esp4 blocks esp4 but nothing blocks esp6."
@@ -787,13 +797,12 @@ elif [ "$blacklisted_count" -eq 1 ]; then
     say "Mitigation is INCOMPLETE: $mp_esp6 blocks esp6 but nothing blocks esp4."
   fi
   say "$CVE requires both esp4 and esp6 to be blocked."
-  record_action "Block both esp4 and esp6 in /etc/modprobe.d, then reboot or rmmod esp4 esp6."
+  [ -n "$ipsec_hits" ] || record_action "Block both esp4 and esp6 in /etc/modprobe.d, then reboot or rmmod esp4 esp6."
 else
   say "Mitigation NOT active: no /etc/modprobe.d, /usr/lib/modprobe.d, or /run/modprobe.d file blocks esp4 or esp6."
 fi
 
 section "== IPsec gateway detection =="
-ipsec_hits="$(detect_ipsec_host)"
 J_IPSEC_DETECTION_REASONS="$ipsec_hits"
 if [ -n "$ipsec_hits" ]; then
   say "This host appears to USE IPsec — detected: $ipsec_hits"
@@ -1050,7 +1059,10 @@ else
     if [ "$FINAL_STATUS" = "vulnerable" ]; then
       if [ "$pending_vendor_nvr" = "true" ]; then
         say "$vendor_label: no fixed kernel version was known to this script as of $BASELINE_VERIFIED_DATE."
-        if [ "$J_MITIGATION_ACTIVE" = "true" ]; then
+        if [ "$J_IPSEC_HOST_DETECTED" = "true" ]; then
+          say "This host uses IPsec, so the modprobe.d workaround is not an option (see step 3)."
+          record_action "Run dnf --refresh upgrade and reboot once $vendor_label ships a fixed kernel."
+        elif [ "$J_MITIGATION_ACTIVE" = "true" ]; then
           say "The esp4/esp6 modprobe.d workaround is active; keep it until your vendor ships a fixed kernel."
           record_action "Keep the esp4/esp6 modprobe.d workaround until $vendor_label ships a fixed kernel; then dnf upgrade and reboot."
         else
@@ -1131,8 +1143,12 @@ say "     dnf --refresh upgrade"
 say "     reboot"
 if [ "$pending_vendor_nvr" = "true" ] && [ "$FINAL_STATUS" = "vulnerable" ]; then
 say "   No fixed $vendor_label kernel version was known to this script as of"
+if [ "$J_IPSEC_HOST_DETECTED" = "true" ]; then
+say "   $BASELINE_VERIFIED_DATE."
+else
 say "   $BASELINE_VERIFIED_DATE. If dnf has nothing to install, use the workaround in"
 say "   step 3 until your vendor ships one."
+fi
 fi
 say "   If you use CloudLinux/KernelCare/livepatch, also confirm with your vendor that"
 say "   their livepatch covers $CVE (kcarectl --patch-info | grep -i 33367)."
