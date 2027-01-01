@@ -53,6 +53,30 @@ cmsec_cache_dir() {
   printf '%s' "$CMSEC_CACHE_BASE"
 }
 
+# Echoes 1 when the host looks like it uses IPsec, else 0: the inputs of the
+# checks' detect_ipsec_host, except that NetworkManager VPN profiles are read
+# from disk instead of with nmcli, because this runs on every dmotd login.
+# Only yes/no, so rekeying or a second tunnel does not re-run the checks.
+cmsec_ipsec_state() {
+  local _f _to=""
+  for _f in /etc/ipsec.conf /etc/ipsec.secrets /etc/ipsec.d/* /etc/swanctl/* \
+            /etc/strongswan/* /etc/strongswan.conf /etc/strongswan.d; do
+    if [ -e "$_f" ]; then printf '1'; return 0; fi
+  done
+  if grep -qs '^type=vpn' /etc/NetworkManager/system-connections/* /run/NetworkManager/system-connections/*; then
+    printf '1'; return 0
+  fi
+  if [ -n "$(ip xfrm policy list 2>/dev/null | head -n 1)$(ip xfrm state list 2>/dev/null | head -n 1)" ]; then
+    printf '1'; return 0
+  fi
+  command -v timeout >/dev/null 2>&1 && _to="timeout 5"
+  if command -v systemctl >/dev/null 2>&1 && \
+     $_to systemctl is-active --quiet strongswan strongswan-starter libreswan ipsec 2>/dev/null; then
+    printf '1'; return 0
+  fi
+  printf '0'
+}
+
 # Compose a state digest. Input changes here force re-evaluation.
 cmsec_cache_state_key() {
   local check_script="${1:-}"
@@ -120,6 +144,12 @@ $(grep -lE '^[[:space:]]*(install[[:space:]]+(esp4|esp6|rxrpc)[[:space:]]+/bin/f
     | sed '/^$/d' | sort -u \
     | xargs -r sha256sum 2>/dev/null \
     | sha256sum | awk '{print $1}' | head -c 16 || true)"
+  # Add every file with the same name as a matched one: a same-named file in
+  # /etc or /run overrides it, even when that file is empty.
+  local _mp_same _mp_name
+  _mp_same="$(printf '%s\n' "$_mp_files" | sed -n 's#.*/##p' | sort -u | while IFS= read -r _mp_name; do
+      ls -d "/etc/modprobe.d/$_mp_name" "/run/modprobe.d/$_mp_name" "/usr/lib/modprobe.d/$_mp_name" 2>/dev/null
+    done || true)"
   # Fold lsmod state for the three modules into the digest, so a manual
   # rmmod / modprobe between sessions invalidates the cache even when the
   # modprobe.d files don't change.
@@ -128,7 +158,7 @@ $(grep -lE '^[[:space:]]*(install[[:space:]]+(esp4|esp6|rxrpc)[[:space:]]+/bin/f
     _mod_loaded="$(awk '$1=="esp4"||$1=="esp6"||$1=="rxrpc" {print $1":1"}' /proc/modules \
                   | sort | tr '\n' ',')"
   fi
-  modprobe_dirtyfrag_digest="$(printf '%s|%s' "$modprobe_dirtyfrag_digest" "$_mod_loaded" \
+  modprobe_dirtyfrag_digest="$(printf '%s|%s%s' "$modprobe_dirtyfrag_digest" "$_mod_loaded" "$_mp_same" \
                                 | sha256sum | awk '{print $1}' | head -c 16)"
   local state
   state="$(printf '%s|%s|%s|%s|%s|%s|%s|%s' \
@@ -150,6 +180,10 @@ $(grep -lE '^[[:space:]]*(install[[:space:]]+(esp4|esp6|rxrpc)[[:space:]]+/bin/f
   # because rotating privacy addresses would re-run them for nothing.
   elif [ -n "$check_script" ] && grep -q '^CMSEC_GATE_STATE="ipv6"' "$check_script" 2>/dev/null; then
     state="$state|ipv6=$(awk '$4 == "00" {f = 1} END {print f + 0}' /proc/net/if_inet6 2>/dev/null)"
+  # CVE-2026-43284, CVE-2026-46300 and ZDI-CAN-33367 advise differently on IPsec
+  # hosts, so starting or stopping IPsec re-runs them.
+  elif [ -n "$check_script" ] && grep -q '^detect_ipsec_host()' "$check_script" 2>/dev/null; then
+    state="$state|ipsec=$(cmsec_ipsec_state)"
   # Other checks that cmsec can hide (CMSEC_DISPLAY_GATED: CVE-2026-99362, shown
   # only when an NFS server is in use) also key on the NFS server state, so
   # starting, stopping, enabling or reconfiguring it re-runs them. Other
